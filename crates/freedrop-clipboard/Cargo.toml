@@ -1,0 +1,46 @@
+[package]
+name = "freedrop-clipboard"
+description = "FreeDrop platform clipboards: Windows, X11, Wayland data-control and a file based test double"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The Windows backend talks to Win32 directly and needs `unsafe`; everything
+# else in this crate (and the rest of the workspace) stays safe.
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+freedrop-core = { path = "../freedrop-core" }
+tracing = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.14", features = ["xfixes"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[dev-dependencies]
+freedrop-net = { path = "../freedrop-net" }
+tempfile = "3"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
+
+# The Wayland tests bring their own in-process mock compositor.
+[target.'cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))'.dev-dependencies]
+wayland-backend = "0.3"

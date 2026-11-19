@@ -1,0 +1,29 @@
+[package]
+name = "freedrop-net"
+description = "FreeDrop network backends: mDNS discovery and QUIC transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+data-encoding = "2.11"
+freedrop-core = { path = "../freedrop-core" }
+getrandom = "0.4"
+if-addrs = "0.15"
+mdns-sd = "0.22"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt", "sync", "time", "net", "macros"] }
+tracing = "0.1"
+
+[dev-dependencies]
+blake3 = "1.8"
+tempfile = "3"
+tokio = { version = "1.54", features = ["rt-multi-thread", "test-util", "io-util"] }

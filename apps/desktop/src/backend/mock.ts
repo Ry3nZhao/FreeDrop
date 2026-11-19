@@ -1,0 +1,606 @@
+import { reactive } from 'vue'
+import type { Backend, DemoControls, DemoPeer, SendOutcome } from './backend'
+import {
+  EVERYONE_DURATION_MS,
+  type BackendEventName,
+  type BackendEvents,
+  type ClipboardStatus,
+  type Device,
+  type PairingState,
+  type Settings,
+  type Transfer,
+  type TransferItem,
+  type Unsubscribe,
+  type VisibilityMode,
+  type VisibilityState,
+} from './types'
+
+/**
+ * Pure-frontend Backend with simulated devices, requests, progress and pairing.
+ * Nothing here is imported by components; they only see the Backend interface
+ * (plus `backend.demo`, which exists only on this implementation).
+ */
+
+const MB = 1024 * 1024
+const PAIRING_TTL_MS = 120_000
+/** Code that pairingJoin accepts. 111111 simulates a timeout, anything else a wrong code. */
+const VALID_JOIN_CODE = '246810'
+const SETTINGS_KEY = 'freedrop.mock.settings'
+
+type Handler = (payload: never) => void
+
+const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
+const rand = (min: number, max: number) => min + Math.random() * (max - min)
+const pick = <T>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)]!
+let counter = 0
+const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}`
+
+function hash(s: string): number {
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|avif|svg)$/i
+
+function basename(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? path
+}
+
+function itemFromPath(path: string): TransferItem {
+  const isFolder = /[\\/]$/.test(path)
+  const name = basename(path)
+  if (isFolder) return { name, kind: 'folder', size: Math.round(20 * MB + (hash(name) % 180) * MB) }
+  const size = Math.round(0.8 * MB + ((hash(name) % 1000) / 1000) * 58 * MB)
+  return { name, kind: IMAGE_EXT.test(name) ? 'image' : 'file', size }
+}
+
+function thumbnailFor(seed: string): string {
+  const h = hash(seed) % 360
+  const svg =
+    `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 120'>` +
+    `<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>` +
+    `<stop offset='0' stop-color='hsl(${h} 70% 62%)'/><stop offset='1' stop-color='hsl(${(h + 60) % 360} 70% 42%)'/>` +
+    `</linearGradient></defs><rect width='160' height='120' fill='url(#g)'/>` +
+    `<circle cx='118' cy='38' r='14' fill='rgba(255,255,255,.55)'/>` +
+    `<path d='M0 120 L52 62 L92 102 L116 80 L160 120Z' fill='rgba(0,0,0,.28)'/></svg>`
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
+}
+
+function loadSettings(): Settings {
+  const defaults: Settings = {
+    deviceName: 'Studio-PC',
+    downloadDir: 'C:\\Users\\you\\Downloads\\FreeDrop',
+    clipboardSync: true,
+    language: 'auto',
+    autostart: false,
+  }
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY)
+    if (raw) return { ...defaults, ...(JSON.parse(raw) as Partial<Settings>) }
+  } catch {
+    /* storage unavailable: fall back to defaults */
+  }
+  return defaults
+}
+
+function makePeer(id: string, name: string, kind: Device['kind'], trust: Device['trust'], online: boolean): DemoPeer {
+  return { device: { id, name, kind, trust, online }, online }
+}
+
+export class MockBackend implements Backend {
+  readonly kind = 'mock' as const
+
+  private listeners = new Map<string, Set<Handler>>()
+  private self: Device
+  private settings: Settings
+  private peers: DemoPeer[]
+  private transfers: Transfer[] = []
+  private visibility: VisibilityState = { mode: 'mine', expiresAt: null }
+  private visibilityTimer: ReturnType<typeof setTimeout> | null = null
+  private pairing: PairingState = { phase: 'idle' }
+  private pairingTimers: ReturnType<typeof setTimeout>[] = []
+  private progressTimers = new Map<string, ReturnType<typeof setInterval>>()
+  private responseTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private pairedCounter = 0
+  private clipboardLastSync: number | null = null
+  readonly demo: DemoControls
+
+  constructor() {
+    this.settings = loadSettings()
+    this.self = { id: 'self', name: this.settings.deviceName, kind: 'windows', trust: 'mine', online: true }
+
+    this.peers = reactive([
+      makePeer('d-pixel', 'Pixel 9', 'android', 'mine', true),
+      makePeer('d-worklaptop', 'Work-Laptop', 'linux', 'mine', true),
+      makePeer('d-tablet', 'Home-Tablet', 'android', 'mine', false),
+      makePeer('d-mia', 'Mia’s Galaxy', 'android', 'known', false),
+      makePeer('d-devbox', 'Dev-Box', 'linux', 'known', false),
+      makePeer('d-guest', 'Guest-Laptop', 'windows', 'stranger', false), // always declines
+      makePeer('d-jordan', 'Jordan’s Redmi', 'android', 'stranger', false),
+      makePeer('d-lounge', 'Lounge-PC', 'windows', 'stranger', false),
+    ]) as DemoPeer[]
+
+    const auto = new URLSearchParams(globalThis.location?.search ?? '').get('auto') !== '0'
+    const state = reactive({ auto, nextOutcome: 'accept' as SendOutcome, clipboardUnsupported: false })
+    const self = this
+    this.demo = {
+      state,
+      peers: this.peers,
+      validJoinCode: VALID_JOIN_CODE,
+      toggleOnline: (id) => {
+        const p = self.peerById(id)
+        if (p) self.setOnline(p, !p.online)
+      },
+      simulateIncoming: (trust, what) => {
+        const candidates = self.peers.filter((p) => p.device.trust === trust)
+        const online = candidates.filter((p) => p.online)
+        const peer = online.length ? pick(online) : pick(candidates)
+        if (!peer.online) self.setOnline(peer, true)
+        return self.incomingFrom(peer, what)
+      },
+      fastForwardVisibility: () => {
+        if (self.visibility.mode !== 'everyone') return
+        self.armVisibility(Date.now() + 10_000)
+      },
+      fastForwardPairing: () => {
+        if (self.pairing.phase !== 'showing_code') return
+        self.armPairingExpiry(Date.now() + 3_000)
+      },
+      simulateClipboardSync: () => {
+        self.clipboardLastSync = Date.now()
+      },
+      simulatePeerJoin: () => {
+        if (self.pairing.phase === 'showing_code') self.finishPairing(self.nextPairedPeer())
+      },
+    }
+
+    // Initial devices fade in one after another so the appear animation is visible on launch.
+    this.after(1_200, () => this.setOnline(this.peerById('d-mia')!, true))
+    this.after(3_200, () => this.setOnline(this.peerById('d-guest')!, true))
+
+    // Seed a bit of history.
+    const ago = (m: number) => Date.now() - m * 60_000
+    const seed = (p: Partial<Transfer> & Pick<Transfer, 'direction' | 'peerId' | 'peerName' | 'items' | 'state'>): Transfer => {
+      const total = p.items.reduce((n, i) => n + i.size, 0)
+      return { id: uid('t'), bytesTotal: total, bytesDone: p.state === 'done' ? total : 0, ...p }
+    }
+    this.transfers = [
+      seed({ direction: 'receive', peerId: 'd-pixel', peerName: 'Pixel 9', items: [{ name: 'IMG_2031.jpg', kind: 'image', size: 3.4 * MB }, { name: 'IMG_2032.jpg', kind: 'image', size: 2.9 * MB }], state: 'done', createdAt: ago(18), savedDir: this.settings.downloadDir }),
+      seed({ direction: 'send', peerId: 'd-mia', peerName: 'Mia’s Galaxy', items: [{ name: 'Trip-plan.pdf', kind: 'file', size: 1.2 * MB }], state: 'done', createdAt: ago(95) }),
+      seed({ direction: 'send', peerId: 'd-guest', peerName: 'Guest-Laptop', items: [{ name: 'setup.zip', kind: 'file', size: 41 * MB }], state: 'declined', createdAt: ago(60 * 5) }),
+      seed({ direction: 'receive', peerId: 'd-worklaptop', peerName: 'Work-Laptop', items: [{ name: 'build-logs', kind: 'folder', size: 88 * MB }], state: 'failed', createdAt: ago(60 * 27), error: 'connection lost' }),
+    ]
+
+    this.scheduleAutoDevices()
+    this.scheduleAutoIncoming()
+  }
+
+  // ------------------------------------------------------------------ helpers
+
+  private after(ms: number, fn: () => void) {
+    return setTimeout(fn, ms)
+  }
+
+  private peerById(id: string): DemoPeer | undefined {
+    return this.peers.find((p) => p.device.id === id)
+  }
+
+  private emit<E extends BackendEventName>(event: E, payload: BackendEvents[E]) {
+    const set = this.listeners.get(event)
+    if (!set) return
+    const copy = payload === undefined ? payload : plain(payload)
+    for (const h of [...set]) (h as (p: BackendEvents[E]) => void)(copy)
+  }
+
+  on<E extends BackendEventName>(event: E, handler: (payload: BackendEvents[E]) => void): Unsubscribe {
+    let set = this.listeners.get(event)
+    if (!set) this.listeners.set(event, (set = new Set()))
+    set.add(handler as Handler)
+    return () => set!.delete(handler as Handler)
+  }
+
+  private setOnline(peer: DemoPeer, online: boolean) {
+    if (peer.online === online) return
+    peer.online = online
+    peer.device.online = online
+    if (!online) {
+      for (const t of this.transfers) {
+        if (t.peerId !== peer.device.id) continue
+        if (t.state === 'waiting' || t.state === 'transferring') this.finish(t, t.direction === 'receive' && t.state === 'waiting' ? 'cancelled' : 'failed', 'peer went offline')
+      }
+    }
+    this.emit('devices_changed', undefined)
+  }
+
+  private update(t: Transfer, patch: Partial<Transfer>) {
+    Object.assign(t, patch)
+    this.emit('transfer_updated', t)
+  }
+
+  private stopTimers(id: string) {
+    const p = this.progressTimers.get(id)
+    if (p) clearInterval(p)
+    this.progressTimers.delete(id)
+    const r = this.responseTimers.get(id)
+    if (r) clearTimeout(r)
+    this.responseTimers.delete(id)
+  }
+
+  private finish(t: Transfer, state: Transfer['state'], error?: string) {
+    this.stopTimers(t.id)
+    this.update(t, { state, error, ...(state === 'done' ? { bytesDone: t.bytesTotal } : {}) })
+  }
+
+  private runProgress(t: Transfer, failAt?: number) {
+    const isText = t.items.every((i) => i.kind === 'text')
+    const duration = isText ? 500 : Math.min(8_000, Math.max(2_500, (t.bytesTotal / (8 * MB)) * 1000))
+    const step = 100
+    this.update(t, { state: 'transferring', bytesDone: 0, error: undefined })
+    const timer = setInterval(() => {
+      const next = Math.min(t.bytesTotal, t.bytesDone + (t.bytesTotal * step) / duration * rand(0.7, 1.3))
+      if (failAt !== undefined && next >= t.bytesTotal * failAt) {
+        this.finish(t, 'failed', 'connection lost')
+        return
+      }
+      if (next >= t.bytesTotal) {
+        if (t.direction === 'receive') t.savedDir = this.settings.downloadDir
+        this.finish(t, 'done')
+        return
+      }
+      this.update(t, { bytesDone: Math.round(next) })
+    }, step)
+    this.progressTimers.set(t.id, timer)
+  }
+
+  // ------------------------------------------------------------------ devices
+
+  async getSelf() {
+    return plain(this.self)
+  }
+
+  async listDevices() {
+    return plain(this.peers.filter((p) => p.online).map((p) => p.device))
+  }
+
+  async listMyDevices() {
+    return plain(this.peers.filter((p) => p.device.trust === 'mine').map((p) => p.device))
+  }
+
+  async removeDevice(deviceId: string) {
+    const p = this.peerById(deviceId)
+    if (!p) return
+    if (p.online) p.device.trust = 'known'
+    else this.peers.splice(this.peers.indexOf(p), 1)
+    this.emit('devices_changed', undefined)
+  }
+
+  // ---------------------------------------------------------------- transfers
+
+  async listTransfers() {
+    return plain(this.transfers)
+  }
+
+  async sendFiles(deviceId: string, paths: string[]) {
+    const items = paths.map(itemFromPath)
+    return this.startSend(deviceId, items, items.find((i) => i.kind === 'image') ? thumbnailFor(items[0]!.name) : undefined)
+  }
+
+  async sendText(deviceId: string, text: string) {
+    const clean = text.trim()
+    const item: TransferItem = { name: clean.slice(0, 60), kind: 'text', size: new TextEncoder().encode(clean).length, text: clean }
+    return this.startSend(deviceId, [item])
+  }
+
+  private startSend(deviceId: string, items: TransferItem[], thumbnail?: string): string {
+    const peer = this.peerById(deviceId)
+    const t: Transfer = {
+      id: uid('t'),
+      direction: 'send',
+      peerId: deviceId,
+      peerName: peer?.device.name ?? 'Unknown',
+      items,
+      state: 'waiting',
+      bytesDone: 0,
+      bytesTotal: items.reduce((n, i) => n + i.size, 0),
+      createdAt: Date.now(),
+      thumbnail,
+    }
+    this.transfers.unshift(t)
+    this.emit('transfer_updated', t)
+
+    if (!peer || !peer.online) {
+      this.responseTimers.set(t.id, this.after(700, () => this.finish(t, 'failed', 'device not reachable')))
+      return t.id
+    }
+
+    const mine = peer.device.trust === 'mine'
+    let outcome: SendOutcome = this.demo.state.nextOutcome
+    if (outcome === 'decline' && mine) outcome = 'accept' // my own devices never decline; keep the demo armed
+    else if (outcome !== 'accept') this.demo.state.nextOutcome = 'accept'
+    if (outcome === 'accept' && peer.device.id === 'd-guest') outcome = 'decline'
+
+    const delay = mine ? 500 : rand(1_300, 2_400)
+    this.responseTimers.set(
+      t.id,
+      this.after(delay, () => {
+        this.responseTimers.delete(t.id)
+        if (outcome === 'decline') this.finish(t, 'declined')
+        else this.runProgress(t, outcome === 'fail' ? 0.55 : undefined)
+      }),
+    )
+    return t.id
+  }
+
+  async respondIncoming(transferId: string, accept: boolean) {
+    const t = this.transfers.find((x) => x.id === transferId)
+    if (!t || t.state !== 'waiting') return
+    this.stopTimers(t.id)
+    if (accept) this.runProgress(t)
+    else this.finish(t, 'declined')
+  }
+
+  async cancelTransfer(transferId: string) {
+    const t = this.transfers.find((x) => x.id === transferId)
+    if (!t || (t.state !== 'waiting' && t.state !== 'transferring')) return
+    this.finish(t, t.direction === 'receive' && t.state === 'waiting' ? 'declined' : 'cancelled')
+  }
+
+  async revealTransfer(transferId: string) {
+    // The real backend opens the file manager here.
+    console.info('[mock] reveal transfer in folder', transferId)
+  }
+
+  private incomingFrom(peer: DemoPeer, what: 'files' | 'images' | 'text' | 'folder'): 'blocked_off' | 'blocked_mine' | null {
+    const mode = this.visibility.mode
+    if (mode === 'off') return 'blocked_off'
+    if (mode === 'mine' && peer.device.trust !== 'mine') return 'blocked_mine'
+
+    let items: TransferItem[]
+    let thumbnail: string | undefined
+    switch (what) {
+      case 'images':
+        items = [
+          { name: 'IMG_2041.jpg', kind: 'image', size: 3.1 * MB },
+          { name: 'IMG_2042.jpg', kind: 'image', size: 2.7 * MB },
+          { name: 'IMG_2043.jpg', kind: 'image', size: 3.4 * MB },
+        ]
+        thumbnail = thumbnailFor(peer.device.id + items[0]!.name)
+        break
+      case 'text': {
+        const text = 'https://example.com/freedrop/demo-link — Meeting moved to 15:30, room B.'
+        items = [{ name: text.slice(0, 60), kind: 'text', size: text.length, text }]
+        break
+      }
+      case 'folder':
+        items = [{ name: 'Project-assets', kind: 'folder', size: 48 * MB }]
+        break
+      default:
+        items = [
+          { name: 'Quarterly report.pdf', kind: 'file', size: 2.4 * MB },
+          { name: 'notes.txt', kind: 'file', size: 12 * 1024 },
+        ]
+    }
+
+    const t: Transfer = {
+      id: uid('t'),
+      direction: 'receive',
+      peerId: peer.device.id,
+      peerName: peer.device.name,
+      items,
+      state: 'waiting',
+      bytesDone: 0,
+      bytesTotal: items.reduce((n, i) => n + i.size, 0),
+      createdAt: Date.now(),
+      thumbnail,
+    }
+    this.transfers.unshift(t)
+
+    if (peer.device.trust === 'mine') {
+      // My own devices are accepted without asking: the UI only ever sees progress.
+      this.runProgress(t)
+    } else {
+      this.emit('incoming_request', t)
+      // The sender gives up after a minute if nobody answers.
+      this.responseTimers.set(t.id, this.after(60_000, () => this.finish(t, 'cancelled')))
+    }
+    return null
+  }
+
+  // --------------------------------------------------------------- visibility
+
+  async getVisibility() {
+    return plain(this.visibility)
+  }
+
+  async setVisibility(mode: VisibilityMode) {
+    if (mode === 'everyone') this.armVisibility(Date.now() + EVERYONE_DURATION_MS)
+    else {
+      if (this.visibilityTimer) clearTimeout(this.visibilityTimer)
+      this.visibilityTimer = null
+      this.visibility = { mode, expiresAt: null }
+      this.emit('visibility_changed', this.visibility)
+    }
+    return plain(this.visibility)
+  }
+
+  private armVisibility(expiresAt: number) {
+    if (this.visibilityTimer) clearTimeout(this.visibilityTimer)
+    this.visibility = { mode: 'everyone', expiresAt }
+    this.visibilityTimer = this.after(Math.max(0, expiresAt - Date.now()), () => {
+      this.visibilityTimer = null
+      this.visibility = { mode: 'mine', expiresAt: null }
+      this.emit('visibility_changed', this.visibility)
+    })
+    this.emit('visibility_changed', this.visibility)
+  }
+
+  // ------------------------------------------------------------------ pairing
+
+  private setPairing(state: PairingState) {
+    this.pairing = state
+    this.emit('pairing_state', state)
+  }
+
+  private clearPairingTimers() {
+    this.pairingTimers.forEach(clearTimeout)
+    this.pairingTimers = []
+  }
+
+  private armPairingExpiry(expiresAt: number) {
+    this.clearPairingTimers()
+    const code = this.pairing.code
+    this.setPairing({ phase: 'showing_code', code, expiresAt })
+    this.pairingTimers.push(
+      this.after(Math.max(0, expiresAt - Date.now()), () => {
+        this.clearPairingTimers()
+        this.setPairing({ phase: 'timeout' })
+      }),
+    )
+  }
+
+  private nextPairedPeer(): Device {
+    const names: [string, Device['kind']][] = [['Redmi Note 14', 'android'], ['Ubuntu-Desktop', 'linux'], ['Surface-Laptop', 'windows']]
+    const [name, kind] = names[this.pairedCounter++ % names.length]!
+    const peer = makePeer(uid('d-paired'), name, kind, 'mine', true)
+    this.peers.push(peer)
+    this.emit('devices_changed', undefined)
+    return plain(peer.device)
+  }
+
+  private finishPairing(peer: Device) {
+    this.clearPairingTimers()
+    this.setPairing({ phase: 'success', peer })
+  }
+
+  async pairingStart() {
+    this.clearPairingTimers()
+    const code = String(Math.floor(rand(0, 1_000_000))).padStart(6, '0')
+    this.pairing = { phase: 'showing_code', code }
+    this.armPairingExpiry(Date.now() + PAIRING_TTL_MS)
+    if (this.demo.state.auto) {
+      // With auto simulation on, "the other device" enters the code after a few seconds.
+      this.pairingTimers.push(
+        this.after(12_000, () => {
+          if (this.pairing.phase === 'showing_code') this.finishPairing(this.nextPairedPeer())
+        }),
+      )
+    }
+    return code
+  }
+
+  async pairingJoin(code: string) {
+    this.clearPairingTimers()
+    this.setPairing({ phase: 'joining' })
+    this.pairingTimers.push(
+      this.after(1_200, () => {
+        if (code === VALID_JOIN_CODE) this.finishPairing(this.nextPairedPeer())
+        else if (code === '111111') this.setPairing({ phase: 'timeout' })
+        else this.setPairing({ phase: 'wrong_code' })
+      }),
+    )
+  }
+
+  async pairingCancel() {
+    this.clearPairingTimers()
+    this.setPairing({ phase: 'idle' })
+  }
+
+  // ----------------------------------------------------------------- settings
+
+  async getSettings() {
+    return { ...this.settings }
+  }
+
+  async setSettings(patch: Partial<Settings>) {
+    this.settings = { ...this.settings, ...patch }
+    this.self.name = this.settings.deviceName
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings))
+    } catch {
+      /* ignore */
+    }
+    return { ...this.settings }
+  }
+
+  async getClipboardStatus(): Promise<ClipboardStatus> {
+    const unsupported = this.demo.state.clipboardUnsupported
+    return {
+      state: unsupported ? 'unsupported' : 'running',
+      supported: !unsupported,
+      enabled: this.settings.clipboardSync,
+      backend: unsupported ? undefined : 'mock',
+      reason: unsupported ? 'This Wayland compositor offers no data-control protocol (demo).' : undefined,
+      lastSyncAt: this.clipboardLastSync ?? undefined,
+      maxBytes: 16 * 1024 * 1024,
+    }
+  }
+
+  async setUiLocale() {
+    /* nothing native to update in the mock */
+  }
+
+  // ------------------------------------------------------------------ pickers
+
+  pickFiles(): Promise<string[]> {
+    return this.pickViaInput(false).then((files) => files.map((f) => `C:\\Users\\you\\Documents\\${f.name}`))
+  }
+
+  async pickFolder(): Promise<string | null> {
+    const files = await this.pickViaInput(true)
+    const first = files[0]
+    if (!first) return null
+    const rel = (first as File & { webkitRelativePath?: string }).webkitRelativePath ?? ''
+    const root = rel.split('/')[0]
+    return root ? `C:\\Users\\you\\Documents\\${root}\\` : null
+  }
+
+  private pickViaInput(folder: boolean): Promise<File[]> {
+    return new Promise((resolve) => {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.multiple = !folder
+      if (folder) input.setAttribute('webkitdirectory', '')
+      input.style.display = 'none'
+      const done = (files: File[]) => {
+        input.remove()
+        resolve(files)
+      }
+      input.addEventListener('change', () => done(Array.from(input.files ?? [])))
+      input.addEventListener('cancel', () => done([]))
+      document.body.appendChild(input)
+      input.click()
+    })
+  }
+
+  // ------------------------------------------------------- auto-simulation loops
+
+  private scheduleAutoDevices() {
+    this.after(rand(14_000, 28_000), () => {
+      if (this.demo.state.auto) {
+        const online = this.peers.filter((p) => p.online)
+        const busy = new Set(this.transfers.filter((t) => t.state === 'waiting' || t.state === 'transferring').map((t) => t.peerId))
+        const candidates = this.peers.filter((p) => !busy.has(p.device.id) && (!p.online || online.length > 2))
+        if (candidates.length) {
+          const p = pick(candidates)
+          this.setOnline(p, !p.online)
+        }
+      }
+      this.scheduleAutoDevices()
+    })
+  }
+
+  private scheduleAutoIncoming() {
+    this.after(rand(55_000, 90_000), () => {
+      if (this.demo.state.auto && this.visibility.mode !== 'off') {
+        const allowed = this.peers.filter((p) => p.online && (this.visibility.mode === 'everyone' || p.device.trust === 'mine'))
+        if (allowed.length) this.incomingFrom(pick(allowed), pick(['files', 'images', 'text', 'folder'] as const))
+      }
+      this.scheduleAutoIncoming()
+    })
+  }
+}

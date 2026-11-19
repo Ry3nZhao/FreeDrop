@@ -1,0 +1,249 @@
+import { computed, reactive, ref } from 'vue'
+import type {
+  Backend,
+  Device,
+  PairingState,
+  Settings,
+  Transfer,
+  VisibilityMode,
+  VisibilityState,
+} from '../backend'
+import { applyLanguage, i18n, resolveLocale } from '../i18n'
+import { installFileDrop } from '../platform/dnd'
+
+/** Turns whatever a Backend call rejected with ({ code, message } from the Rust side, or an Error) into text for the user. */
+export function describeError(e: unknown): string {
+  const { t, te } = i18n.global
+  if (e && typeof e === 'object' && 'code' in e) {
+    const { code, message } = e as { code: string; message?: string }
+    const detail = message ?? code
+    return te(`errors.${code}`) ? t(`errors.${code}`, { detail }) : t('errors.generic', { detail })
+  }
+  return t('errors.generic', { detail: e instanceof Error ? e.message : String(e) })
+}
+
+/** How long a finished/declined/failed transfer keeps decorating the device avatar. */
+const AVATAR_STATUS_MS = 4_000
+/** How long a finished receive toast stays. */
+const RECEIVE_TOAST_MS = 10_000
+
+export interface InfoToast {
+  id: number
+  text: string
+}
+
+const isActive = (t: Transfer) => t.state === 'waiting' || t.state === 'transferring'
+
+function createApp(backend: Backend) {
+  const self = ref<Device | null>(null)
+  const devices = ref<Device[]>([])
+  const myDevices = ref<Device[]>([])
+  const transfers = ref<Transfer[]>([])
+  const visibility = ref<VisibilityState>({ mode: 'mine', expiresAt: null })
+  const settings = ref<Settings | null>(null)
+  const pairing = ref<PairingState>({ phase: 'idle' })
+  const ready = ref(false)
+  const now = ref(Date.now())
+
+  /** Incoming requests that still need a decision, oldest first. */
+  const incomingQueue = ref<string[]>([])
+  /** Receive transfers shown as toasts (progress / completion). */
+  const receiveToasts = ref<string[]>([])
+  const infoToasts = ref<InfoToast[]>([])
+  const finishedAt = reactive<Record<string, number>>({})
+  const drag = reactive<{ active: boolean; overId: string | null }>({ active: false, overId: null })
+  let toastSeq = 0
+
+  setInterval(() => (now.value = Date.now()), 250)
+
+  // ---------------------------------------------------------------- derived
+
+  const nearbyMine = computed(() => devices.value.filter((d) => d.trust === 'mine'))
+  const nearbyOthers = computed(() => devices.value.filter((d) => d.trust !== 'mine'))
+
+  const currentIncoming = computed(() =>
+    incomingQueue.value.map((id) => transfers.value.find((t) => t.id === id)).find((t) => t && t.state === 'waiting'),
+  )
+  const incomingBacklog = computed(() => Math.max(0, incomingQueue.value.length - 1))
+
+  function deviceById(id: string): Device | undefined {
+    return devices.value.find((d) => d.id === id) ?? myDevices.value.find((d) => d.id === id)
+  }
+
+  function peerName(t: Transfer): string {
+    return deviceById(t.peerId)?.name ?? t.peerName ?? i18n.global.t('history.unknownDevice')
+  }
+
+  /** The transfer that should decorate a device avatar right now, if any. */
+  function avatarStatus(peerId: string): Transfer | undefined {
+    const current = now.value
+    return transfers.value.find(
+      (t) => t.peerId === peerId && (isActive(t) || (finishedAt[t.id] !== undefined && current - finishedAt[t.id]! < AVATAR_STATUS_MS)),
+    )
+  }
+
+  // ---------------------------------------------------------------- toasts
+
+  function notify(text: string) {
+    const id = ++toastSeq
+    infoToasts.value.push({ id, text })
+    setTimeout(() => dismissInfo(id), 4_000)
+  }
+  function dismissInfo(id: number) {
+    infoToasts.value = infoToasts.value.filter((t) => t.id !== id)
+  }
+  function dismissReceiveToast(id: string) {
+    receiveToasts.value = receiveToasts.value.filter((x) => x !== id)
+  }
+
+  // ---------------------------------------------------------------- transfers
+
+  function upsertTransfer(t: Transfer) {
+    const i = transfers.value.findIndex((x) => x.id === t.id)
+    const before = i >= 0 ? transfers.value[i]! : undefined
+    if (before && isActive(before) && t.state === 'failed' && t.direction === 'send') {
+      notify(i18n.global.t('errors.sendFailed', { name: peerName(t), detail: t.error ?? '' }))
+    }
+    if (i >= 0) transfers.value[i] = t
+    else transfers.value.unshift(t)
+
+    if (!isActive(t) && finishedAt[t.id] === undefined) finishedAt[t.id] = Date.now()
+
+    if (t.state !== 'waiting') incomingQueue.value = incomingQueue.value.filter((id) => id !== t.id)
+
+    if (t.direction === 'receive') {
+      const tracked = receiveToasts.value.includes(t.id)
+      if (t.state === 'transferring' && !tracked) receiveToasts.value.push(t.id)
+      if (t.state === 'done' || t.state === 'failed') {
+        if (!tracked) receiveToasts.value.push(t.id)
+        setTimeout(() => dismissReceiveToast(t.id), RECEIVE_TOAST_MS)
+      }
+      if (t.state === 'declined' || t.state === 'cancelled') dismissReceiveToast(t.id)
+    }
+  }
+
+  function onIncoming(t: Transfer) {
+    upsertTransfer(t)
+    if (t.state !== 'waiting') return
+    // A request from one of my own devices never asks: accept it, the UI only shows progress.
+    if (deviceById(t.peerId)?.trust === 'mine') {
+      void backend.respondIncoming(t.id, true)
+      return
+    }
+    if (!incomingQueue.value.includes(t.id)) incomingQueue.value.push(t.id)
+  }
+
+  async function guarded<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await fn()
+    } catch (e) {
+      notify(describeError(e))
+      return undefined
+    }
+  }
+
+  const sendFiles = (deviceId: string, paths: string[]) => guarded(() => backend.sendFiles(deviceId, paths))
+  const sendText = (deviceId: string, text: string) => guarded(() => backend.sendText(deviceId, text))
+  const respondIncoming = (id: string, accept: boolean) => guarded(() => backend.respondIncoming(id, accept))
+  const cancelTransfer = (id: string) => guarded(() => backend.cancelTransfer(id))
+  async function revealTransfer(id: string) {
+    await guarded(() => backend.revealTransfer(id))
+    if (backend.kind === 'mock') notify(i18n.global.t('toast.revealMock'))
+  }
+
+  // ---------------------------------------------------------------- visibility & settings
+
+  async function setVisibility(mode: VisibilityMode) {
+    const v = await guarded(() => backend.setVisibility(mode))
+    if (v) visibility.value = v
+  }
+
+  async function updateSettings(patch: Partial<Settings>) {
+    const s = await guarded(() => backend.setSettings(patch))
+    if (!s) return
+    settings.value = s
+    if (patch.language) {
+      applyLanguage(s.language)
+      void backend.setUiLocale(resolveLocale(s.language)).catch(() => {})
+    }
+    if (patch.deviceName && self.value) self.value = { ...self.value, name: s.deviceName }
+  }
+
+  // ---------------------------------------------------------------- pairing / devices
+
+  const pairingStart = () => guarded(() => backend.pairingStart())
+  const pairingJoin = (code: string) => guarded(() => backend.pairingJoin(code))
+  const pairingCancel = () => guarded(() => backend.pairingCancel())
+  const removeDevice = (id: string) => guarded(() => backend.removeDevice(id))
+
+  async function refreshDevices() {
+    const [d, m] = await Promise.all([backend.listDevices(), backend.listMyDevices()])
+    // The core also lists paired devices that are offline; Nearby only shows the ones reachable now.
+    devices.value = d.filter((x) => x.online)
+    myDevices.value = m
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+
+  async function init() {
+    backend.on('devices_changed', () => void refreshDevices())
+    backend.on('transfer_updated', upsertTransfer)
+    backend.on('incoming_request', onIncoming)
+    backend.on('pairing_state', (s) => (pairing.value = s))
+    backend.on('visibility_changed', (v) => (visibility.value = v))
+
+    const [s, st, vis, tr] = await Promise.all([
+      backend.getSelf(),
+      backend.getSettings(),
+      backend.getVisibility(),
+      backend.listTransfers(),
+      refreshDevices(),
+    ])
+    self.value = s
+    settings.value = st
+    visibility.value = vis
+    // Transfers already finished when we start must not flash on the avatars.
+    for (const t of tr) if (!isActive(t)) finishedAt[t.id] = 0
+    transfers.value = tr
+    applyLanguage(st.language)
+    void backend.setUiLocale(resolveLocale(st.language)).catch(() => {})
+    ready.value = true
+
+    installFileDrop({
+      onHover: (active, overId) => {
+        drag.active = active
+        drag.overId = active ? overId : null
+      },
+      onDrop: (deviceId, paths) => void sendFiles(deviceId, paths),
+    })
+  }
+
+  return {
+    backend,
+    // state
+    self, devices, myDevices, transfers, visibility, settings, pairing, ready, now,
+    incomingQueue, receiveToasts, infoToasts, drag,
+    // derived
+    nearbyMine, nearbyOthers, currentIncoming, incomingBacklog,
+    deviceById, peerName, avatarStatus,
+    // actions
+    init, notify, dismissInfo, dismissReceiveToast,
+    sendFiles, sendText, respondIncoming, cancelTransfer, revealTransfer,
+    setVisibility, updateSettings,
+    pairingStart, pairingJoin, pairingCancel, removeDevice,
+  }
+}
+
+export type AppStore = ReturnType<typeof createApp>
+
+let instance: AppStore | null = null
+
+export function initApp(backend: Backend): AppStore {
+  instance = createApp(backend)
+  return instance
+}
+
+export function useApp(): AppStore {
+  if (!instance) throw new Error('app store not initialised')
+  return instance
+}

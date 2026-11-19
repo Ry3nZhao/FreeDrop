@@ -1,0 +1,106 @@
+import type {
+  BackendEventName,
+  BackendEvents,
+  ClipboardStatus,
+  Device,
+  Settings,
+  Transfer,
+  Unsubscribe,
+  VisibilityMode,
+  VisibilityState,
+} from './types'
+
+/**
+ * Everything the UI is allowed to know about the outside world.
+ * Components and stores depend on this interface only; the implementation
+ * (MockBackend or TauriBackend) is chosen once in ./index.ts.
+ *
+ * Operations that mirror Tauri commands use the same names in snake_case
+ * (getSelf -> get_self, sendFiles -> send_files, ...).
+ */
+export interface Backend {
+  readonly kind: 'mock' | 'tauri'
+
+  // --- devices ---------------------------------------------------------
+  getSelf(): Promise<Device>
+  /** Devices currently discoverable on the LAN (mine + known + strangers). */
+  listDevices(): Promise<Device[]>
+  /** Paired "my devices", including the ones that are offline right now. */
+  listMyDevices(): Promise<Device[]>
+  removeDevice(deviceId: string): Promise<void>
+
+  // --- transfers -------------------------------------------------------
+  /** Recent transfers, newest first. */
+  listTransfers(): Promise<Transfer[]>
+  /** Returns the new transfer id. `paths` are absolute local paths; a folder is just its path. */
+  sendFiles(deviceId: string, paths: string[]): Promise<string>
+  sendText(deviceId: string, text: string): Promise<string>
+  respondIncoming(transferId: string, accept: boolean): Promise<void>
+  cancelTransfer(transferId: string): Promise<void>
+  /** Show the received items of a transfer in the system file manager. */
+  revealTransfer(transferId: string): Promise<void>
+
+  // --- visibility ------------------------------------------------------
+  getVisibility(): Promise<VisibilityState>
+  /** Selecting 'everyone' starts a 10 minute window, after which the backend falls back to 'mine'. */
+  setVisibility(mode: VisibilityMode): Promise<VisibilityState>
+
+  // --- pairing ("my devices") -------------------------------------------
+  /** Starts showing a six digit code. Progress arrives through the pairing_state event. */
+  pairingStart(): Promise<string>
+  /** Joins another device that shows `code`. The result arrives through the pairing_state event. */
+  pairingJoin(code: string): Promise<void>
+  pairingCancel(): Promise<void>
+
+  // --- settings --------------------------------------------------------
+  getSettings(): Promise<Settings>
+  setSettings(patch: Partial<Settings>): Promise<Settings>
+
+  /** Real engine state for the settings page: supported?, backend, last sync. */
+  getClipboardStatus(): Promise<ClipboardStatus>
+
+  // --- platform pickers (not core commands; TauriBackend uses the dialog plugin) -----
+  pickFiles(): Promise<string[]>
+  /** Returns null when the user cancelled. */
+  pickFolder(): Promise<string | null>
+
+  /** Tells the shell which language the UI shows ("zh-CN" | "en") so native menus (tray) match. */
+  setUiLocale(locale: string): Promise<void>
+
+  // --- events ----------------------------------------------------------
+  on<E extends BackendEventName>(
+    event: E,
+    handler: (payload: BackendEvents[E]) => void,
+  ): Unsubscribe
+
+  /** Only the MockBackend provides this; the demo panel renders when it is present. */
+  readonly demo?: DemoControls
+}
+
+export type SendOutcome = 'accept' | 'decline' | 'fail'
+
+export interface DemoPeer {
+  device: Device
+  online: boolean
+}
+
+export interface DemoControls {
+  readonly state: { auto: boolean; nextOutcome: SendOutcome; clipboardUnsupported: boolean }
+  readonly peers: readonly DemoPeer[]
+  toggleOnline(deviceId: string): void
+  /** Returns a message key when the request was ignored (blocked by visibility), otherwise null. */
+  simulateIncoming(
+    trust: 'mine' | 'known' | 'stranger',
+    what: 'files' | 'images' | 'text' | 'folder',
+  ): 'blocked_off' | 'blocked_mine' | null
+  /** Jump to the last 10 seconds of the "everyone" window. */
+  fastForwardVisibility(): void
+  /** Jump to the last 3 seconds of the pairing code. */
+  fastForwardPairing(): void
+  /** The other device types the code in correctly. */
+  simulatePeerJoin(): void
+  /** Pretend the other device just copied something (updates the clipboard "last sync"). */
+  simulateClipboardSync(): void
+  /** The code a joining user must type for pairingJoin to succeed. */
+  readonly validJoinCode: string
+}
