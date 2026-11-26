@@ -40,6 +40,7 @@ use crate::visibility::VisibilityController;
 use crate::{Error, Result};
 
 pub(crate) use session::{Route, Session};
+pub use transfer::SendFile;
 
 /// How often the private beacon (and with it the announced service instance)
 /// is replaced.
@@ -293,6 +294,33 @@ impl Node {
             .await
             .map_err(|e| Error::InvalidState(format!("planning task failed: {e}")))??;
         self.inner.start_send(device, plan)
+    }
+
+    /// Like [`send_files`](Self::send_files) for files that have no path:
+    /// the caller hands over open handles (see [`SendFile`]).
+    pub async fn send_open_files(
+        &self,
+        device: DeviceId,
+        files: Vec<SendFile>,
+    ) -> Result<TransferId> {
+        if files.is_empty() {
+            return Err(Error::InvalidInput("nothing to send".into()));
+        }
+        let plan = tokio::task::spawn_blocking(move || transfer::plan_open_files(files))
+            .await
+            .map_err(|e| Error::InvalidState(format!("planning task failed: {e}")))??;
+        self.inner.start_send(device, plan)
+    }
+
+    /// The network changed (another Wi-Fi, a new address, back from sleep).
+    /// Discovery backends announce again and re-check the devices they
+    /// know. Desktop systems notice this by themselves; mobile shells call
+    /// it from their connectivity callbacks.
+    pub async fn network_changed(&self) {
+        for discovery in &self.inner.backends.discoveries {
+            discovery.refresh().await;
+        }
+        self.inner.wake_announcer();
     }
 
     /// Offer a text snippet to a device.
@@ -617,11 +645,18 @@ impl Inner {
                 && !resolved.former
             {
                 online = true;
-                if claimed.is_none() {
+                // Backends without room for a name (Bluetooth LE) claim an
+                // empty one; a named claim from another backend wins.
+                if claimed.as_ref().is_none_or(|(name, _)| name.is_empty())
+                    && resolved.claimed.is_some()
+                {
                     claimed = resolved.claimed.clone();
                 }
             }
         }
+        // A nameless claim still tells the kind of device.
+        let claimed_kind = claimed.as_ref().map(|(_, kind)| *kind);
+        let claimed = claimed.filter(|(name, _)| !name.is_empty());
         let hint = st
             .group
             .as_ref()
@@ -632,10 +667,12 @@ impl Inner {
             .known
             .get(id)
             .map(|known| (known.name.clone(), known.kind));
-        let (name, kind) = hint
-            .or(claimed)
-            .or(known)
-            .unwrap_or_else(|| (format!("Device {}", id.short()), DeviceKind::Unknown));
+        let (name, kind) = hint.or(claimed).or(known).unwrap_or_else(|| {
+            (
+                format!("Device {}", id.short()),
+                claimed_kind.unwrap_or(DeviceKind::Unknown),
+            )
+        });
         Device {
             id: *id,
             name,

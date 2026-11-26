@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AndroidSetup from './components/AndroidSetup.vue'
+import BottomSheet from './components/BottomSheet.vue'
 import DemoPanel from './components/DemoPanel.vue'
 import Icon, { type IconName } from './components/Icon.vue'
 import IncomingCard from './components/IncomingCard.vue'
@@ -9,6 +11,7 @@ import DevicesView from './views/DevicesView.vue'
 import HistoryView from './views/HistoryView.vue'
 import NearbyView from './views/NearbyView.vue'
 import SettingsView from './views/SettingsView.vue'
+import { pushBack } from './platform/back'
 import { useApp } from './stores/app'
 
 const app = useApp()
@@ -23,6 +26,50 @@ const tabs: { key: Tab; icon: IconName }[] = [
   { key: 'settings', icon: 'settings' },
 ]
 const view = computed(() => ({ nearby: NearbyView, history: HistoryView, devices: DevicesView, settings: SettingsView })[tab.value])
+
+// Android "back" on another tab returns to the first one before it leaves the app.
+let releaseTabBack: (() => void) | null = null
+watch(tab, (next, previous) => {
+  if (next !== 'nearby' && previous === 'nearby') releaseTabBack = pushBack(() => (tab.value = 'nearby'))
+  else if (next === 'nearby') {
+    releaseTabBack?.()
+    releaseTabBack = null
+  }
+})
+
+// Something was shared into the app: the device list is where it gets sent.
+watch(
+  () => app.share.value,
+  (share) => {
+    if (share) tab.value = 'nearby'
+  },
+)
+
+// Android first run: explain the permissions once. Everything in it is optional.
+const SETUP_KEY = 'freedrop.android.setupShown'
+const setupOpen = ref(false)
+watch(
+  () => app.ready.value && app.isAndroid.value,
+  (android) => {
+    if (!android) return
+    let shown = false
+    try {
+      shown = localStorage.getItem(SETUP_KEY) === '1'
+    } catch {
+      /* storage unavailable: show it */
+    }
+    setupOpen.value = !shown
+  },
+  { immediate: true },
+)
+function closeSetup() {
+  setupOpen.value = false
+  try {
+    localStorage.setItem(SETUP_KEY, '1')
+  } catch {
+    /* ignore */
+  }
+}
 
 /** Small dot on the History tab while something is in flight. */
 const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting' || x.state === 'transferring'))
@@ -56,6 +103,12 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
     <IncomingCard />
     <ToastHost />
     <DemoPanel />
+
+    <BottomSheet :open="setupOpen" :title="t('android.setupTitle')" @close="closeSetup">
+      <p class="setup-intro muted">{{ t('android.setupIntro') }}</p>
+      <div class="card setup-card"><AndroidSetup /></div>
+      <button class="btn primary block" @click="closeSetup">{{ t('android.setupDone') }}</button>
+    </BottomSheet>
   </div>
 </template>
 
@@ -67,6 +120,16 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
   max-width: 720px;
   margin: 0 auto;
   position: relative;
+  /* Android: display cutout in landscape, and the on-screen keyboard. */
+  padding: 0 var(--safe-right) var(--keyboard, 0px) var(--safe-left);
+}
+.setup-intro {
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.setup-card {
+  margin-bottom: 14px;
+  overflow: hidden;
 }
 .content {
   flex: 1;

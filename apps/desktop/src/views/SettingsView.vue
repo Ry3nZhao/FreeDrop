@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { LanguageSetting } from '../backend'
+import type { ClipboardStatus, LanguageSetting } from '../backend'
+import AndroidSetup from '../components/AndroidSetup.vue'
 import Toggle from '../components/Toggle.vue'
 import Icon from '../components/Icon.vue'
 import { useApp } from '../stores/app'
+import { relativeTime } from '../utils/format'
 
 const app = useApp()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const name = ref(app.settings.value?.deviceName ?? '')
 watch(() => app.settings.value?.deviceName, (v) => (name.value = v ?? ''))
@@ -30,6 +32,46 @@ async function changeDir() {
 }
 
 const version = '0.1.0'
+
+// Real state of the clipboard engine, polled while this page is open.
+const clip = ref<ClipboardStatus | null>(null)
+async function refreshClip() {
+  try {
+    clip.value = await app.backend.getClipboardStatus()
+  } catch {
+    /* the engine state is informational; keep the last known one */
+  }
+}
+let clipTimer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  void refreshClip()
+  if (app.isAndroid.value) void app.refreshAndroid()
+  clipTimer = setInterval(() => {
+    void refreshClip()
+    if (app.isAndroid.value) void app.refreshAndroid()
+  }, 2000)
+})
+onBeforeUnmount(() => clearInterval(clipTimer))
+watch(() => app.settings.value?.clipboardSync, refreshClip)
+
+const clipLine = computed(() => {
+  const c = clip.value
+  if (!c) return null
+  if (c.state === 'unsupported') {
+    return { tone: 'warn', text: t('settings.clipUnsupported', { reason: c.reason ?? '?' }) }
+  }
+  if (c.state === 'stopped') return { tone: '', text: t('settings.clipStopped') }
+  if (!c.enabled) return { tone: '', text: t('settings.clipOff') }
+  const when = c.lastSyncAt ? t('settings.clipLastSync', { when: relativeTime(c.lastSyncAt, locale.value, app.now.value) }) : t('settings.clipNever')
+  return { tone: 'ok', text: `${t('settings.clipRunning', { backend: c.backend ?? '?' })} · ${when}` }
+})
+/** Android: how copies made on this phone reach the other devices right now. */
+const clipAndroid = computed(() => {
+  const a = app.androidStatus.value
+  if (!app.isAndroid.value || !a || !clip.value?.enabled) return null
+  return a.shizukuActive ? t('android.clipViaShizuku') : t('android.clipForeground')
+})
+const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.value.enabled && app.myDevices.value.length === 0)
 </script>
 
 <template>
@@ -54,8 +96,9 @@ const version = '0.1.0'
         <div class="grow">
           <span class="label">{{ t('settings.downloadDir') }}</span>
           <span class="muted hint ellipsis path" :title="app.settings.value.downloadDir">{{ app.settings.value.downloadDir }}</span>
+          <span v-if="app.isAndroid.value" class="muted hint">{{ t('android.downloadHint') }}</span>
         </div>
-        <button class="btn" @click="changeDir"><Icon name="folder" :size="16" />{{ t('settings.change') }}</button>
+        <button v-if="!app.isAndroid.value" class="btn" @click="changeDir"><Icon name="folder" :size="16" />{{ t('settings.change') }}</button>
       </div>
     </section>
 
@@ -71,7 +114,15 @@ const version = '0.1.0'
           @update:model-value="app.updateSettings({ clipboardSync: $event })"
         />
       </div>
-      <div class="item">
+      <div v-if="clipLine" class="item clip-status" :class="clipLine.tone">
+        <div class="grow">
+          <span class="hint">{{ clipLine.text }}</span>
+          <span v-if="clipNoDevices" class="hint muted">{{ t('settings.clipNoDevices') }}</span>
+          <span v-if="clipAndroid" class="hint muted">{{ clipAndroid }}</span>
+        </div>
+      </div>
+      <!-- Launch at login and the tray are desktop features. -->
+      <div v-if="!app.isAndroid.value" class="item">
         <div class="grow">
           <span class="label">{{ t('settings.autostart') }}</span>
           <span class="muted hint">{{ t('settings.autostartHint') }}</span>
@@ -83,6 +134,22 @@ const version = '0.1.0'
         />
       </div>
     </section>
+
+    <template v-if="app.isAndroid.value">
+      <h2 class="section-title">{{ t('android.section') }}</h2>
+      <section class="card group">
+        <div class="item">
+          <div class="grow">
+            <span class="label">{{ t('android.background') }}</span>
+            <span class="muted hint">{{ t('android.backgroundHint') }}</span>
+            <span class="hint" :class="app.androidStatus.value?.backgroundRunning ? 'on' : 'muted'">
+              {{ app.androidStatus.value?.backgroundRunning ? t('android.backgroundOn') : t('android.backgroundOff') }}
+            </span>
+          </div>
+        </div>
+        <AndroidSetup full />
+      </section>
+    </template>
 
     <section class="card group">
       <div class="item">
@@ -119,6 +186,10 @@ const version = '0.1.0'
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+/* The page scrolls; its sections must keep their height instead of being squeezed. */
+.page > * {
+  flex-shrink: 0;
 }
 .page-title {
   font-size: 20px;
@@ -166,6 +237,20 @@ const version = '0.1.0'
 }
 .select {
   min-width: 140px;
+}
+.clip-status {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  background: var(--surface-2);
+}
+.clip-status.ok .hint:first-child {
+  color: var(--success);
+}
+.hint.on {
+  color: var(--success);
+}
+.clip-status.warn .hint:first-child {
+  color: var(--warn);
 }
 .about {
   text-align: center;

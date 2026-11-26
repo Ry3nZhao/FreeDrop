@@ -1,0 +1,8 @@
+{
+  "identifier": "app.freedrop.android",
+  "bundle": {
+    "android": {
+      "minSdkVersion": 29
+    }
+  }
+}

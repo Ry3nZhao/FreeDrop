@@ -7,6 +7,7 @@
 //! | `WindowsClipboard` | Windows | delayed rendering (`WM_RENDERFORMAT`) |
 //! | `X11Clipboard` | Linux/BSD under X11 | selection ownership (`SelectionRequest`) |
 //! | `WaylandClipboard` | Wayland compositors with `ext-data-control-v1` or `wlr-data-control-unstable-v1` | data source `send` |
+//! | `AndroidClipboard` | Android (the app shell supplies the system calls) | images only; text is fetched when announced |
 //! | `FileClipboard` | anywhere | a directory stands in for the clipboard (testing) |
 //!
 //! [`system_backend`] picks the right one for the running session and
@@ -19,7 +20,9 @@ use std::sync::Arc;
 use freedrop_core::Node;
 use freedrop_core::clipboard::{ClipboardBackend, ClipboardStatus};
 
+pub mod android;
 pub mod file;
+pub use android::{AndroidClipboard, AndroidPort, LocalCopy};
 pub use file::FileClipboard;
 
 #[cfg(windows)]

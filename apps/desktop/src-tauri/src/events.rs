@@ -2,13 +2,20 @@
 //! `visibility_changed`), keeps the tray in sync and raises system notifications while the
 //! window is not in front.
 
-use freedrop_core::{Direction, Event, IncomingRequest, Node, Transfer, TransferState};
-use tauri::{AppHandle, Emitter, Manager};
+use freedrop_core::{Event, IncomingRequest, Node, Transfer};
+#[cfg(desktop)]
+use freedrop_core::{Direction, TransferState};
+use tauri::{AppHandle, Emitter};
+#[cfg(desktop)]
+use tauri::Manager;
+#[cfg(desktop)]
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::model;
+#[cfg(desktop)]
 use crate::state::AppState;
+#[cfg(desktop)]
 use crate::tray;
 
 pub fn spawn(app: AppHandle, node: Node) {
@@ -48,24 +55,35 @@ fn handle(app: &AppHandle, event: Event) {
             let _ = app.emit("pairing_state", model::pairing(&state));
         }
         Event::VisibilityChanged(state) => {
+            #[cfg(desktop)]
             tray::sync_visibility(app, state.mode);
             let _ = app.emit("visibility_changed", model::visibility(&state));
         }
     }
 }
 
+// Android raises its notifications on the Kotlin side (they must work without a window).
+#[cfg(not(desktop))]
+fn notify_request(_app: &AppHandle, _t: &Transfer) {}
+
+#[cfg(not(desktop))]
+fn notify_received(_app: &AppHandle, _t: &Transfer) {}
+
+#[cfg(desktop)]
 fn window_in_front(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
         .unwrap_or(false)
 }
 
+#[cfg(desktop)]
 fn show(app: &AppHandle, title: String, body: String) {
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         eprintln!("freedrop: could not show notification: {e}");
     }
 }
 
+#[cfg(desktop)]
 fn summary(t: &Transfer, zh: bool) -> String {
     match t.items.as_slice() {
         [one] => one.name.clone(),
@@ -74,6 +92,7 @@ fn summary(t: &Transfer, zh: bool) -> String {
     }
 }
 
+#[cfg(desktop)]
 fn notify_request(app: &AppHandle, t: &Transfer) {
     if window_in_front(app) {
         return;
@@ -87,6 +106,7 @@ fn notify_request(app: &AppHandle, t: &Transfer) {
     show(app, title, body);
 }
 
+#[cfg(desktop)]
 fn notify_received(app: &AppHandle, t: &Transfer) {
     if t.direction != Direction::Receive || t.state != TransferState::Done {
         return;

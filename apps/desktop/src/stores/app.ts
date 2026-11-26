@@ -1,14 +1,20 @@
 import { computed, reactive, ref } from 'vue'
 import type {
+  AndroidAction,
+  AndroidStatus,
   Backend,
   Device,
   PairingState,
+  PendingShare,
+  Platform,
+  SafeInsets,
   Settings,
   Transfer,
   VisibilityMode,
   VisibilityState,
 } from '../backend'
 import { applyLanguage, i18n, resolveLocale } from '../i18n'
+import { enableBackHandling } from '../platform/back'
 import { installFileDrop } from '../platform/dnd'
 
 /** Turns whatever a Backend call rejected with ({ code, message } from the Rust side, or an Error) into text for the user. */
@@ -44,6 +50,12 @@ function createApp(backend: Backend) {
   const pairing = ref<PairingState>({ phase: 'idle' })
   const ready = ref(false)
   const now = ref(Date.now())
+  const platform = ref<Platform>('web')
+  const isAndroid = computed(() => platform.value === 'android')
+  /** Android: shared into the app from another app, waiting for the user to pick a device. */
+  const share = ref<PendingShare | null>(null)
+  /** Android: permissions, background service, Shizuku. */
+  const androidStatus = ref<AndroidStatus | null>(null)
 
   /** Incoming requests that still need a decision, oldest first. */
   const incomingQueue = ref<string[]>([])
@@ -183,6 +195,60 @@ function createApp(backend: Backend) {
     myDevices.value = m
   }
 
+  // ---------------------------------------------------------------- android
+
+  async function refreshAndroid() {
+    try {
+      androidStatus.value = await backend.android.status()
+    } catch {
+      /* informational: keep the last known state */
+    }
+  }
+
+  async function androidAction(action: AndroidAction) {
+    await guarded(() => backend.android.action(action))
+    // Prompts answer later (android_status event); settings pages answer when the app resumes.
+    void refreshAndroid()
+  }
+
+  async function takeShare() {
+    try {
+      const s = await backend.android.takeShare()
+      if (s && (s.text || s.files.length)) share.value = s
+    } catch {
+      /* nothing shared */
+    }
+  }
+
+  /** Sends what was shared into the app to `deviceId`. */
+  async function sendShare(deviceId: string) {
+    const s = share.value
+    if (!s) return
+    share.value = null
+    if (s.files.length) await sendFiles(deviceId, s.files.map((f) => f.uri))
+    else if (s.text) await sendText(deviceId, s.text)
+  }
+
+  function applyInsets(i: SafeInsets | null) {
+    if (!i) return
+    const style = document.documentElement.style
+    style.setProperty('--inset-top', `${i.top}px`)
+    // With the keyboard up the navigation bar is behind it.
+    style.setProperty('--inset-bottom', `${i.keyboard > 0 ? 0 : i.bottom}px`)
+    style.setProperty('--inset-left', `${i.left}px`)
+    style.setProperty('--inset-right', `${i.right}px`)
+    style.setProperty('--keyboard', `${i.keyboard}px`)
+  }
+
+  async function initAndroid() {
+    enableBackHandling()
+    backend.on('android_share', () => void takeShare())
+    backend.on('android_status', () => void refreshAndroid())
+    backend.on('android_insets', applyInsets)
+    void backend.android.insets().then(applyInsets).catch(() => {})
+    await Promise.all([refreshAndroid(), takeShare()])
+  }
+
   // ---------------------------------------------------------------- lifecycle
 
   async function init() {
@@ -191,6 +257,10 @@ function createApp(backend: Backend) {
     backend.on('incoming_request', onIncoming)
     backend.on('pairing_state', (s) => (pairing.value = s))
     backend.on('visibility_changed', (v) => (visibility.value = v))
+
+    platform.value = await backend.getPlatform().catch(() => 'web' as Platform)
+    document.documentElement.dataset.platform = platform.value
+    if (isAndroid.value) await initAndroid()
 
     const [s, st, vis, tr] = await Promise.all([
       backend.getSelf(),
@@ -209,7 +279,8 @@ function createApp(backend: Backend) {
     void backend.setUiLocale(resolveLocale(st.language)).catch(() => {})
     ready.value = true
 
-    installFileDrop({
+    // No file drag & drop on a phone.
+    if (!isAndroid.value) installFileDrop({
       onHover: (active, overId) => {
         drag.active = active
         drag.overId = active ? overId : null
@@ -222,6 +293,7 @@ function createApp(backend: Backend) {
     backend,
     // state
     self, devices, myDevices, transfers, visibility, settings, pairing, ready, now,
+    platform, isAndroid, share, androidStatus,
     incomingQueue, receiveToasts, infoToasts, drag,
     // derived
     nearbyMine, nearbyOthers, currentIncoming, incomingBacklog,
@@ -231,6 +303,7 @@ function createApp(backend: Backend) {
     sendFiles, sendText, respondIncoming, cancelTransfer, revealTransfer,
     setVisibility, updateSettings,
     pairingStart, pairingJoin, pairingCancel, removeDevice,
+    refreshAndroid, androidAction, sendShare,
   }
 }
 

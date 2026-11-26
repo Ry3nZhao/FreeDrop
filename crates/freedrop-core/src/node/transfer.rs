@@ -59,7 +59,25 @@ const MAX_PENDING_REQUESTS: usize = 8;
 enum Source {
     None,
     File(PathBuf),
+    /// A file the caller opened itself (see [`SendFile`]); taken when sent.
+    Opened(Mutex<Option<fs::File>>),
     Text(Arc<[u8]>),
+}
+
+/// A file to send that is identified by an open handle instead of a path.
+///
+/// This is how content that has no path travels, for example a document an
+/// Android app was granted through a `content://` URI: the platform layer
+/// opens it and passes the handle on. The content is streamed from the
+/// handle exactly like a file opened by path.
+#[derive(Debug)]
+pub struct SendFile {
+    /// Name the receiver sees (and stores the file under, after sanitising).
+    pub name: String,
+    /// A regular file opened for reading, positioned at the start.
+    pub file: fs::File,
+    /// Modification time, seconds since the Unix epoch.
+    pub mtime: Option<i64>,
 }
 
 struct PlanEntry {
@@ -177,6 +195,60 @@ pub(crate) fn plan_files(paths: &[PathBuf]) -> Result<SendPlan> {
     {
         plan.thumbnail = make_thumbnail(only);
     }
+    Ok(plan)
+}
+
+/// Build the plan for files given as open handles. Blocking (reads metadata).
+pub(crate) fn plan_open_files(files: Vec<SendFile>) -> Result<SendPlan> {
+    if files.len() > MAX_ITEMS {
+        return Err(Error::InvalidInput(format!(
+            "at most {MAX_ITEMS} items per transfer"
+        )));
+    }
+    let mut plan = SendPlan {
+        items: Vec::new(),
+        entries: Vec::new(),
+        total: 0,
+        text_preview: None,
+        thumbnail: None,
+    };
+    for (index, source) in files.into_iter().enumerate() {
+        let meta = source
+            .file
+            .metadata()
+            .map_err(|e| Error::InvalidInput(format!("cannot read {}: {e}", source.name)))?;
+        if !meta.is_file() {
+            // Pipes and sockets have no size to announce.
+            return Err(Error::InvalidInput(format!(
+                "{} is not a regular file",
+                source.name
+            )));
+        }
+        if source.name.is_empty() {
+            return Err(Error::InvalidInput("a file has no name".into()));
+        }
+        plan.entries.push(PlanEntry {
+            header: TransferEntry {
+                item: index as u32,
+                path: Vec::new(),
+                kind: EntryKind::File,
+                size: meta.len(),
+                mtime: source.mtime.or_else(|| mtime_of(&meta)),
+            },
+            source: Source::Opened(Mutex::new(Some(source.file))),
+        });
+        plan.items.push(OfferItem {
+            name: source.name,
+            kind: ItemKind::File,
+            size: meta.len(),
+            files: 1,
+        });
+    }
+    plan.total = plan
+        .items
+        .iter()
+        .try_fold(0u64, |sum, item| sum.checked_add(item.size))
+        .ok_or_else(|| Error::InvalidInput("transfer is too large".into()))?;
     Ok(plan)
 }
 
@@ -507,13 +579,29 @@ async fn send_work(
                 bytes += data.len() as u64;
                 progress.add(data.len());
             }
-            Source::File(path) => {
-                let mut file = tokio::fs::File::open(path).await?;
+            Source::File(_) | Source::Opened(_) => {
+                let (mut file, label) = match &entry.source {
+                    Source::File(path) => (
+                        tokio::fs::File::open(path).await?,
+                        path.display().to_string(),
+                    ),
+                    Source::Opened(slot) => {
+                        let file = slot
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .take()
+                            .ok_or_else(|| {
+                                Error::InvalidState("a file handle was already used".into())
+                            })?;
+                        let name = plan.items[entry.header.item as usize].name.clone();
+                        (tokio::fs::File::from_std(file), name)
+                    }
+                    _ => unreachable!(),
+                };
                 let mut remaining = entry.header.size;
                 if file.metadata().await?.len() != remaining {
                     return Err(Error::InvalidState(format!(
-                        "{} changed while it was being sent",
-                        path.display()
+                        "{label} changed while it was being sent"
                     )));
                 }
                 while remaining > 0 {
@@ -521,8 +609,7 @@ async fn send_work(
                     let n = file.read(&mut buf[..want]).await?;
                     if n == 0 {
                         return Err(Error::InvalidState(format!(
-                            "{} shrank while it was being sent",
-                            path.display()
+                            "{label} shrank while it was being sent"
                         )));
                     }
                     hasher.update(&buf[..n]);

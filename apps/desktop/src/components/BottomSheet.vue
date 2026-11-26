@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { pushBack } from '../platform/back'
 
 // Boolean props default to false when absent in Vue, so the default must be explicit.
 const props = withDefaults(defineProps<{ open: boolean; title?: string; dismissible?: boolean }>(), { dismissible: true })
@@ -9,7 +10,30 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && props.open && props.dismissible) emit('close')
 }
 onMounted(() => window.addEventListener('keydown', onKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+
+// Android "back" closes the sheet (a no-op registration on other platforms).
+let releaseBack: (() => void) | null = null
+function armBack() {
+  releaseBack = pushBack(() => {
+    if (props.dismissible) emit('close')
+    else armBack() // stays open: keep swallowing "back"
+  })
+}
+watch(
+  () => props.open,
+  (open) => {
+    if (open) armBack()
+    else {
+      releaseBack?.()
+      releaseBack = null
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  releaseBack?.()
+})
 </script>
 
 <template>
@@ -36,6 +60,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   justify-content: center;
   background: var(--backdrop);
   backdrop-filter: blur(3px);
+  /* Android: keep the sheet above the on-screen keyboard and inside the display cutout. */
+  padding: 0 var(--safe-right) var(--keyboard, 0px) var(--safe-left);
 }
 .sheet {
   width: min(100%, 460px);

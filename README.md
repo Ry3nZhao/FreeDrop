@@ -3,8 +3,10 @@
 在 Windows、Linux、Android 之间像 AirDrop 一样收发文件，并在自己的设备之间共享剪贴板。
 同一局域网内用 mDNS 互相发现，用 QUIC 直连传输，不经过任何服务器，也不需要账号。
 
-当前阶段（S1）包含核心库和命令行工具；桌面界面在 `apps/desktop/`（独立构建，不属于这个 Cargo 工作区）。
-协议是自研的，说明见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
+当前阶段（S1）包含核心库和命令行工具；界面在 `apps/desktop/`（独立构建，不属于这个 Cargo 工作区），
+同一份代码既是 Windows / Linux 的桌面应用，也是 Android 应用。
+协议是自研的，说明见 [docs/PROTOCOL.md](docs/PROTOCOL.md)；Android 端的结构、构建、权限和剪贴板的实现方式见
+[docs/ANDROID.md](docs/ANDROID.md)（Android 端目前只验证了构建，尚未在真机上运行）。
 
 ## 目录
 
@@ -13,10 +15,11 @@ crates/
   freedrop-core/   设备身份、配对与“我的设备”组、协议消息、传输状态机、可见性、
                    Discovery / Transport 接口、对外门面 Node 和事件流（不依赖任何界面或网络库）
   freedrop-net/    S1 的两个后端：mDNS 发现、QUIC 传输
-  freedrop-clipboard/  各平台的系统剪贴板（Windows、X11、Wayland data-control）和测试用的文件版假剪贴板
+  freedrop-clipboard/  各平台的系统剪贴板（Windows、X11、Wayland data-control、Android 的逻辑部分）和测试用的文件版假剪贴板
   freedrop-cli/    命令行工具 freedrop，用来不带界面地调通协议
 docs/PROTOCOL.md   协议说明
-apps/              界面（另行构建）
+docs/ANDROID.md    Android 端说明
+apps/desktop/      界面与应用外壳（Tauri 2 + Vue 3）：桌面端和 Android 端，另行构建
 ```
 
 `freedrop-core` 的门面与界面约定的接口一一对应：
@@ -24,7 +27,7 @@ apps/              界面（另行构建）
 | 约定 | `freedrop_core::Node` |
 |------|-----------------------|
 | `get_self` / `list_devices` / `list_my_devices` | 同名方法 |
-| `send_files(device_id, paths)` / `send_text(device_id, text)` | 同名方法，返回 `TransferId` |
+| `send_files(device_id, paths)` / `send_text(device_id, text)` | 同名方法，返回 `TransferId`；没有路径的文件（Android 的内容 URI）用 `send_open_files(device_id, Vec<SendFile>)` 按已打开的句柄发送 |
 | `respond_incoming(transfer_id, accept)` / `cancel_transfer(transfer_id)` | 同名方法 |
 | `get_visibility` / `set_visibility` | 同名方法，`VisibilityState { mode, everyone_until }` |
 | `pairing_start() -> code` / `pairing_join(code)` / `pairing_cancel` | 同名方法 |
@@ -180,7 +183,8 @@ cargo test -p freedrop-clipboard --test x11                                     
 
 - 已实现：身份、发现、三档可见性、六位码配对、“我的设备”组（加入、同步、移除）、文件/文件夹/文本传输、
   确认与自动接受、进度、取消、整体校验、路径清洗与防覆盖；桌面端共享剪贴板（文本和图片）。
-- 未实现：断点续传、BLE 发现、无共同网络的直连、Android 外壳（含 Android 剪贴板）。
+- Android 端（`apps/desktop` 的 Android 目标）：已实现并能编译打包，**尚未在真机上验证**，详见 `docs/ANDROID.md`。
+- 未实现：断点续传、无共同网络的直连。BLE 发现只有 Windows 后端，默认关闭（见 `docs/PROTOCOL.md` 第 11 节）。
 - 只使用 IPv4。
 - 设备异常退出后，其他设备可能在一段时间内仍把它显示为在线（mDNS 缓存），向它发送失败后会被剔除。
 - 更多安全方面的说明见协议文档的“安全考虑与已知限制”。

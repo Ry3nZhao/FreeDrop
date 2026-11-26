@@ -17,8 +17,12 @@
   --shadow: 0 8px 28px rgba(15, 20, 40, 0.14);
   --backdrop: rgba(12, 16, 28, 0.38);
   --radius: 14px;
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* --inset-* are set from the native side on Android (system bars, cutout), where older
+     WebViews do not report them through env(). */
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--inset-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--inset-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--inset-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--inset-right, 0px));
   font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Noto Sans', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
   font-size: 14px;
   line-height: 1.45;
@@ -96,6 +100,15 @@ h2,
 h3,
 p {
   margin: 0;
+}
+
+/* Phones: finger-sized controls, no text-size surprises in landscape. */
+html[data-platform='android'] {
+  -webkit-text-size-adjust: 100%;
+  font-size: 15px;
+}
+html[data-platform='android'] .btn {
+  min-height: 44px;
 }
 
 .btn {

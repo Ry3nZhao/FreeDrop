@@ -36,6 +36,6 @@ pub use error::{Error, Result};
 pub use id::{DeviceId, PublicKey, TransferId};
 pub use identity::Identity;
 pub use model::*;
-pub use node::{Backends, Node};
+pub use node::{Backends, Node, SendFile};
 pub use store::{Profile, ProfileConfig};
 pub use util::now_unix_ms;

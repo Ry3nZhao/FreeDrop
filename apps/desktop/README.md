@@ -1,4 +1,7 @@
-# FreeDrop desktop UI
+# FreeDrop app (desktop and Android)
+
+One Tauri 2 project for Windows, Linux and Android (the directory keeps its original name).
+Android specifics - structure, build, permissions, clipboard - are in [`docs/ANDROID.md`](../../docs/ANDROID.md).
 
 Tauri 2 + Vue 3 + TypeScript + Vite. Inside the Tauri window it runs on the real core library
 (`crates/freedrop-core` + `crates/freedrop-net`, linked as path dependencies); in a plain browser (`pnpm dev`) it runs on fake data.
@@ -16,6 +19,19 @@ cargo tauri build      # installers (msi + nsis) in src-tauri/target/release/bun
 
 `cargo tauri dev/build` start Vite through `node ./node_modules/vite/bin/vite.js`, so they do not need `pnpm` on PATH.
 
+Android (needs `JAVA_HOME`, `ANDROID_HOME`, the NDK and the four Rust Android targets):
+
+```powershell
+node scripts/android-build.mjs                     # universal debug APK (four ABIs)
+node scripts/android-build.mjs --targets aarch64   # arm64 only
+node scripts/android-build.mjs --check             # cargo check for the four targets
+```
+
+The script exists because `cargo tauri android build` symlinks the native library into the Gradle project, which
+Windows refuses without Developer Mode; it copies instead. With Developer Mode (or on Linux/macOS) the Tauri CLI works too.
+The APK lands in `src-tauri/gen/android/app/build/outputs/apk/`. `pnpm dev` with `?platform=android` in the URL
+previews the Android variant of the UI on fake data.
+
 ## Backends
 
 The UI only talks to the `Backend` interface (`src/backend/backend.ts`); `src/backend/index.ts` picks the implementation:
@@ -31,6 +47,9 @@ Force one with `VITE_FREEDROP_BACKEND=mock|tauri` (see `.env`) or `?backend=mock
 ## Rust side (`src-tauri/src`)
 
 - `lib.rs` — starts the core node (data dir = Tauri app data dir), plugins (single instance, autostart, dialog, notification, opener), close-to-tray.
+  On Android the node is started by the application class instead and outlives the window.
+- `android.rs` — Android only: the JNI bridge to the Kotlin side in `gen/android` (foreground service, notifications,
+  MediaStore, clipboard, Shizuku), see `docs/ANDROID.md`.
 - `commands.rs` — every UI command, a thin adapter over `freedrop_core::Node`. `model.rs` converts the core's snake_case model to the UI's camelCase
   shapes (`src/backend/types.ts`); `error.rs` turns core errors into `{ code, message }` rejections which the UI shows translated.
 - `events.rs` — forwards the core event stream to the four contract events + `visibility_changed`, keeps the tray in sync, raises system
@@ -67,6 +86,9 @@ Pairing in the mock: enter `246810` to succeed, `111111` to time out, anything e
 - `src/backend/` — types, `Backend` interface, `MockBackend`, `TauriBackend`
 - `src/stores/app.ts` — state built on top of `Backend` (events -> reactive state)
 - `src/platform/dnd.ts` — file drag & drop (Tauri native drop events inside the app, HTML5 events in a browser)
+- `src/platform/back.ts` — Android back gesture (sheets and tabs push a history entry)
+- `src/components/AndroidSetup.vue` — Android permissions, battery optimisation and Shizuku status
 - `src/views/`, `src/components/` — UI; they never import mock code
 - `src/i18n/` — `zh-CN` and `en`
-- `src-tauri/` — Rust shell
+- `src-tauri/` — Rust shell; `src-tauri/gen/android/` — the Android project (manifest, Kotlin sources, Gradle), maintained by hand
+- `scripts/android-build.mjs` — Android build without symlinks

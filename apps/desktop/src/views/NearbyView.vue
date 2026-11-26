@@ -14,6 +14,20 @@ const { t } = useI18n()
 const sendTo = ref<Device | null>(null)
 const empty = computed(() => app.devices.value.length === 0)
 const offMode = computed(() => app.visibility.value.mode === 'off')
+
+/** Android: what another app shared into FreeDrop; tapping a device sends it. */
+const shareSummary = computed(() => {
+  const s = app.share.value
+  if (!s) return null
+  if (s.files.length === 1) return s.files[0]!.name
+  if (s.files.length > 1) return t('share.files', { count: s.files.length })
+  return s.text ? t('share.text', { text: s.text.replace(/\s+/g, ' ').slice(0, 60) }) : null
+})
+
+function activate(d: Device) {
+  if (app.share.value) void app.sendShare(d.id)
+  else sendTo.value = d
+}
 </script>
 
 <template>
@@ -27,6 +41,15 @@ const offMode = computed(() => app.visibility.value.mode === 'off')
         </div>
       </div>
     </header>
+
+    <div v-if="shareSummary" class="share card" role="status">
+      <Icon name="send" :size="18" />
+      <div class="share-text">
+        <strong class="ellipsis">{{ shareSummary }}</strong>
+        <span class="muted small">{{ empty ? t('share.waiting') : t('share.pick') }}</span>
+      </div>
+      <button class="btn ghost" @click="app.share.value = null">{{ t('send.cancel') }}</button>
+    </div>
 
     <div class="scroll">
       <div class="stage" :class="{ 'is-dragging': app.drag.active }">
@@ -50,7 +73,7 @@ const offMode = computed(() => app.visibility.value.mode === 'off')
                   :transfer="app.avatarStatus(d.id)"
                   :drop-target="app.drag.overId === d.id"
                   :dragging="app.drag.active"
-                  @activate="sendTo = d"
+                  @activate="activate(d)"
                   @cancel="app.cancelTransfer"
                 />
               </TransitionGroup>
@@ -66,7 +89,7 @@ const offMode = computed(() => app.visibility.value.mode === 'off')
                   :transfer="app.avatarStatus(d.id)"
                   :drop-target="app.drag.overId === d.id"
                   :dragging="app.drag.active"
-                  @activate="sendTo = d"
+                  @activate="activate(d)"
                   @cancel="app.cancelTransfer"
                 />
               </TransitionGroup>
@@ -75,7 +98,7 @@ const offMode = computed(() => app.visibility.value.mode === 'off')
         </Transition>
       </div>
 
-      <p class="hint muted">{{ t('nearby.dropHint') }}</p>
+      <p class="hint muted">{{ app.isAndroid.value ? t('nearby.tapHint') : t('nearby.dropHint') }}</p>
     </div>
 
     <footer class="foot"><VisibilitySwitch /></footer>
@@ -108,6 +131,24 @@ const offMode = computed(() => app.visibility.value.mode === 'off')
 }
 .small {
   font-size: 11.5px;
+}
+.share {
+  margin: 8px 14px 0;
+  padding: 8px 6px 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.share-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+  color: var(--text);
 }
 .pulse {
   position: relative;

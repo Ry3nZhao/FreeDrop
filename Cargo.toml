@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/freedrop-core",
     "crates/freedrop-net",
+    "crates/freedrop-ble",
     "crates/freedrop-clipboard",
     "crates/freedrop-cli",
 ]

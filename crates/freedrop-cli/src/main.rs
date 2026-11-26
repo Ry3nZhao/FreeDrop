@@ -52,6 +52,10 @@ struct Global {
     /// Set the directory received files are saved to (stored).
     #[arg(long, global = true, value_name = "DIR")]
     download_dir: Option<PathBuf>,
+    /// Also announce and look for devices over Bluetooth LE (experimental:
+    /// devices seen only this way are listed but cannot be reached yet).
+    #[arg(long, global = true, env = "FREEDROP_BLE")]
+    ble: bool,
     /// More log output on stderr (-v info, -vv debug, -vvv trace).
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -133,6 +137,17 @@ enum Command {
     },
     /// Remove a paired device (or this device itself, to leave the group).
     Remove { device: String },
+    /// Check Bluetooth LE discovery on this machine: advertise this device
+    /// and print every FreeDrop advertisement heard.
+    BleProbe {
+        /// Seconds to run.
+        #[arg(long, default_value_t = 20)]
+        seconds: u64,
+        /// What to advertise: `everyone` puts the device ID on air, `mine`
+        /// a random stand-in for a beacon.
+        #[arg(long, value_enum, default_value_t = VisibilityArg::Everyone)]
+        r#as: VisibilityArg,
+    },
     /// Show or change settings.
     Settings {
         /// New device name.
@@ -243,6 +258,7 @@ async fn start_node(global: &Global) -> Result<Node> {
         profile_config(global),
         NetConfig {
             port: global.port,
+            ble: global.ble,
             ..NetConfig::default()
         },
     )
@@ -319,6 +335,10 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 if settings.clipboard_sync { "on" } else { "off" }
             );
             Ok(ExitCode::SUCCESS)
+        }
+        Command::BleProbe { seconds, r#as } => {
+            let profile = Profile::open(profile_config(&global))?;
+            ble_probe(&profile, seconds, r#as).await
         }
         Command::Devices { wait, json } => {
             let node = start_node(&global).await?;
@@ -531,4 +551,81 @@ async fn follow_transfer(
             };
         }
     }
+}
+
+/// Run Bluetooth LE discovery on its own and report what the radio does.
+async fn ble_probe(profile: &Profile, seconds: u64, mode: VisibilityArg) -> Result<ExitCode> {
+    use freedrop_ble::advert::Advert;
+    use freedrop_ble::{AdvertisingStatus, BleDiscovery};
+    use freedrop_core::backend::{AdIdentity, Announcement, Discovery, DiscoveryEvent};
+
+    let identity = match mode {
+        VisibilityArg::Everyone => AdIdentity::Public {
+            id: profile.identity().device_id(),
+            name: profile.settings().device_name.clone(),
+            kind: freedrop_core::DeviceKind::current(),
+        },
+        // Not a real beacon (that takes a device group); it only has to look
+        // like one on air.
+        VisibilityArg::Mine => AdIdentity::Private {
+            beacon: freedrop_core::beacon::Beacon::new(&[0u8; 32], &profile.identity().device_id())
+                .to_bytes()
+                .to_vec(),
+        },
+        VisibilityArg::Off => AdIdentity::Anonymous,
+    };
+    let announcement = Announcement {
+        identity,
+        pairing: false,
+        proto: 1,
+        endpoints: vec![],
+    };
+    let payload = Advert::from_announcement(&announcement)
+        .context("this announcement cannot be advertised")?
+        .encode();
+    let hex: String = payload.iter().map(|byte| format!("{byte:02x}")).collect();
+    println!("payload ({} bytes): {hex}", payload.len());
+
+    let ble = BleDiscovery::new()?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    ble.start(tx).await?;
+    ble.announce(Some(announcement)).await?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut last: Option<(AdvertisingStatus, bool)> = None;
+    let mut heard = 0usize;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => break,
+            _ = tick.tick() => {
+                let now = (ble.advertising_status(), ble.scanning());
+                if last.as_ref() != Some(&now) {
+                    println!("advertising: {:?}, scanning: {}", now.0, now.1);
+                    last = Some(now);
+                }
+            }
+            event = rx.recv() => match event {
+                Some(DiscoveryEvent::Found(sighting)) => {
+                    heard += 1;
+                    println!(
+                        "found {} {:?} pairing={} proto={} at {:?}",
+                        sighting.key, sighting.identity, sighting.pairing, sighting.proto,
+                        sighting.addrs
+                    );
+                }
+                Some(DiscoveryEvent::Lost(key)) => println!("lost  {key}"),
+                None => break,
+            },
+        }
+    }
+    let status = ble.advertising_status();
+    let scanning = ble.scanning();
+    ble.shutdown().await;
+    println!("heard {heard} FreeDrop advertisement(s) from other devices");
+    Ok(if status == AdvertisingStatus::On && scanning {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }

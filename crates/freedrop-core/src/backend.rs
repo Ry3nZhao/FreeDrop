@@ -97,6 +97,11 @@ pub trait Discovery: Send + Sync + 'static {
     /// device is gone. The default does nothing.
     async fn suspect(&self, _key: &str) {}
 
+    /// The local network changed. Backends should make the current
+    /// announcement reach the new network promptly and re-check what they
+    /// have cached. The default does nothing.
+    async fn refresh(&self) {}
+
     /// Stop everything and withdraw the announcement.
     async fn shutdown(&self);
 }

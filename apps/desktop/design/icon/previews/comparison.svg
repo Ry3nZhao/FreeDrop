@@ -1,0 +1,374 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1800" width="1800" height="1800">
+  <rect width="1800" height="1800" fill="#f3f4f7"/>
+  <rect x="900" width="900" height="1800" fill="#101216"/>
+  <svg x="90" y="172" width="256" height="256" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga0256" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga0256)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="406" y="252" width="96" height="96" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga096" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga096)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="562" y="276" width="48" height="48" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga048" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga048)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="670" y="284" width="32" height="32" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga032" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga032)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="762" y="292" width="16" height="16" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga016" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga016)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="990" y="172" width="256" height="256" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga1256" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga1256)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="1306" y="252" width="96" height="96" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga196" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga196)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="1462" y="276" width="48" height="48" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga148" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga148)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="1570" y="284" width="32" height="32" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga132" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga132)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="1662" y="292" width="16" height="16" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ga116" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#ga116)"/>
+    <path fill="#ffffff" d="M512 183C462 280 362 375 362 463a150 150 0 0 0 300 0C662 375 562 280 512 183Z"/>
+    <path d="M307.200 606.400A250 250 0 0 0 716.800 606.400" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round"/>
+    <path d="M225.300 663.800A350 350 0 0 0 798.700 663.800" fill="none" stroke="#ffffff" stroke-width="58" stroke-linecap="round" opacity="0.62"/>
+  </svg>
+  <svg x="90" y="772" width="256" height="256" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb0256" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb0256)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="406" y="852" width="96" height="96" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb096" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb096)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="562" y="876" width="48" height="48" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb048" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb048)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="670" y="884" width="32" height="32" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb032" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb032)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="762" y="892" width="16" height="16" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb016" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb016)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="990" y="772" width="256" height="256" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb1256" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb1256)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="1306" y="852" width="96" height="96" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb196" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb196)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="1462" y="876" width="48" height="48" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb148" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb148)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="1570" y="884" width="32" height="32" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb132" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb132)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="1662" y="892" width="16" height="16" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gb116" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gb116)"/>
+    <circle cx="292" cy="664" r="96" fill="#ffffff"/>
+    <circle cx="732" cy="664" r="96" fill="#ffffff"/>
+    <path d="M292 480C292 246 732 246 732 476" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round"/>
+    <path d="M646 398L732 484L818 398" fill="none" stroke="#ffffff" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg x="90" y="1372" width="256" height="256" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc0256" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc0256)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="406" y="1452" width="96" height="96" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc096" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc096)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="562" y="1476" width="48" height="48" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc048" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc048)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="670" y="1484" width="32" height="32" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc032" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc032)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="762" y="1492" width="16" height="16" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc016" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc016)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="990" y="1372" width="256" height="256" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc1256" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc1256)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="1306" y="1452" width="96" height="96" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc196" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc196)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="1462" y="1476" width="48" height="48" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc148" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc148)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="1570" y="1484" width="32" height="32" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc132" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc132)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+  <svg x="1662" y="1492" width="16" height="16" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gc116" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a4ff"/>
+      <stop offset="1" stop-color="#2a5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#gc116)"/>
+    <path d="M368 750V274H672" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M368 512H520" fill="none" stroke="#ffffff" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="672" cy="512" r="56" fill="#ffffff"/>
+  </svg>
+</svg>

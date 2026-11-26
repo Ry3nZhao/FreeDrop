@@ -1,0 +1,476 @@
+package app.freedrop.android
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+
+/**
+ * The Bluetooth LE radio of the core's "ble" discovery backend (crate `freedrop-ble`, module
+ * `bridge`): it advertises the payload the core hands over and reports FreeDrop advertisements
+ * of other devices back. What the bytes mean is the core's business; see docs/PROTOCOL.md §11.
+ *
+ * The core only says what it wants ([advertise], [scan]). Whether that is possible changes
+ * underneath it - Bluetooth is switched off and on, the permission is granted later, the app
+ * goes to the background - so the wishes are remembered and [reconcile] makes the radio match
+ * them whenever something changed. All state is confined to the main thread, which is also
+ * where the system delivers the advertising and scan callbacks.
+ *
+ * Off unless enabled (see [enabled]): until devices found over Bluetooth can also be connected
+ * to, the core is started without this backend and nothing here touches the radio.
+ */
+@SuppressLint("MissingPermission") // checked in blocker(); calls are wrapped for the races that remain
+object BleRadio {
+  /** Bluetooth SIG test company identifier and first payload byte; see `freedrop-ble::advert`. */
+  private const val COMPANY_ID = 0xFFFF
+  private const val MAGIC = 0xFD.toByte()
+
+  private const val PREFS = "freedrop"
+  private const val KEY_ENABLED = "ble"
+  /** `adb shell am start -n app.freedrop.android/.MainActivity --es freedrop.ble on|off|status` */
+  private const val DEBUG_EXTRA = "freedrop.ble"
+  private const val PERMISSION_REQUEST = 0xB1E
+
+  /** After a failure the system reported, try again this much later. */
+  private const val RETRY_MS = 60_000L
+  /**
+   * Android turns a scan that has been running for a long time into one that only listens in
+   * on other apps' scans. A scan is therefore replaced by a fresh one well before that.
+   */
+  private const val SCAN_REFRESH_MS = 20 * 60_000L
+  /** The system ignores an app that starts more than 5 scans in 30 seconds. Stay below. */
+  private const val SCAN_BUDGET = 4
+  private const val SCAN_BUDGET_MS = 30_000L
+
+  private val main = Handler(Looper.getMainLooper())
+  private lateinit var app: Context
+
+  // What the core wants.
+  private var engaged = false
+  private var payload: ByteArray? = null
+  private var scanWanted = false
+
+  // What the radio does.
+  private var advert: Advert? = null
+  private var advertFailure: Failure? = null
+  private var advertBlocker: String? = null
+  private var scan: Scan? = null
+  private var scanBlocker: String? = null
+  private var scanRetryAt = 0L
+  private val scanStarts = ArrayDeque<Long>()
+  private var startedActivities = 0
+  private var reported = ""
+
+  private class Failure(val payload: ByteArray, val reason: String, val retryAt: Long)
+
+  private class Advert(val payload: ByteArray) : AdvertiseCallback() {
+    var onAir = false
+
+    override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+      if (advert !== this) return
+      onAir = true
+      report()
+    }
+
+    override fun onStartFailure(errorCode: Int) {
+      if (advert !== this) return
+      advert = null
+      val (reason, permanent) = when (errorCode) {
+        ADVERTISE_FAILED_DATA_TOO_LARGE -> "the advertisement is too large" to true
+        ADVERTISE_FAILED_TOO_MANY_ADVERTISERS -> "too many apps are advertising" to false
+        ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "this device cannot advertise" to true
+        ADVERTISE_FAILED_ALREADY_STARTED -> "the advertisement was already started" to false
+        else -> "the Bluetooth stack reported error $errorCode" to false
+      }
+      Log.w(Native.TAG, "ble: advertising failed: $reason")
+      val retryAt = if (permanent) Long.MAX_VALUE else SystemClock.elapsedRealtime() + RETRY_MS
+      advertFailure = Failure(payload, reason, retryAt)
+      reconcile()
+    }
+  }
+
+  private class Scan(val mode: Int, val scanner: BluetoothLeScanner, val startedAt: Long) : ScanCallback() {
+    override fun onScanResult(callbackType: Int, result: ScanResult) = deliver(result)
+
+    override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach(::deliver)
+
+    override fun onScanFailed(errorCode: Int) {
+      if (scan !== this) return
+      scan = null
+      Log.w(Native.TAG, "ble: scanning failed with error $errorCode")
+      scanRetryAt = SystemClock.elapsedRealtime() + RETRY_MS
+      reconcile()
+    }
+  }
+
+  // -------------------------------------------------------------------------- set-up
+
+  /** Whether the core is started with Bluetooth discovery. Read once per process start. */
+  fun enabled(context: Context): Boolean =
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
+
+  /** Before the core is started. Cheap: the radio is not touched until the core asks. */
+  fun init(context: Context) {
+    if (::app.isInitialized) return
+    app = context.applicationContext
+    (app as Application).registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+      override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+      override fun onActivityStarted(activity: Activity) {
+        startedActivities++
+        if (engaged) reconcile()
+      }
+      override fun onActivityResumed(activity: Activity) {
+        debugIntent(activity)
+        // Back from a permission dialog or from the system settings.
+        if (engaged) reconcile()
+      }
+      override fun onActivityPaused(activity: Activity) = Unit
+      override fun onActivityStopped(activity: Activity) {
+        startedActivities = maxOf(0, startedActivities - 1)
+        if (engaged) reconcile()
+      }
+      override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+      override fun onActivityDestroyed(activity: Activity) = Unit
+    })
+  }
+
+  /** The first command of the core: from now on Bluetooth being switched on or off matters. */
+  private fun engage() {
+    if (engaged) return
+    engaged = true
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(context: Context, intent: Intent) {
+        val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+        if (state == BluetoothAdapter.STATE_ON || state == BluetoothAdapter.STATE_OFF) {
+          Log.i(Native.TAG, "ble: Bluetooth is ${if (state == BluetoothAdapter.STATE_ON) "on" else "off"}")
+          // The system stopped whatever was running; the old callbacks are dead.
+          advert = null
+          scan = null
+          advertFailure = null
+          scanRetryAt = 0
+          reconcile()
+        }
+      }
+    }
+    ContextCompat.registerReceiver(
+      app, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+    )
+  }
+
+  // -------------------------------------------------------------------------- from the core
+
+  /** `ble.advertise`: the payload as hex digits, or empty to stop. Any thread. */
+  fun advertise(hex: String) {
+    val bytes = if (hex.isEmpty()) null else ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    main.post {
+      engage()
+      payload = bytes
+      reconcile()
+    }
+  }
+
+  /** `ble.scan`: "1" to scan, anything else to stop. Any thread. */
+  fun scan(on: Boolean) {
+    main.post {
+      engage()
+      scanWanted = on
+      reconcile()
+    }
+  }
+
+  /** Something the radio depends on may have changed (core state, permissions). Any thread. */
+  fun sync() {
+    main.post { if (engaged) reconcile() }
+  }
+
+  // -------------------------------------------------------------------------- reconciliation
+
+  private val reconcileTask = Runnable { reconcile() }
+
+  private fun adapter(): BluetoothAdapter? =
+    (app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+  private fun granted(permission: String) =
+    ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
+
+  /** Why the radio cannot be used for this right now, or null. */
+  private fun blocker(adapter: BluetoothAdapter?, on: Boolean, permission: String): String? = when {
+    adapter == null -> "this device has no Bluetooth"
+    Build.VERSION.SDK_INT >= 31 && !granted(permission) -> "the Nearby devices permission is missing"
+    !on -> "Bluetooth is off"
+    else -> null
+  }
+
+  private fun reconcile() {
+    main.removeCallbacks(reconcileTask)
+    val now = SystemClock.elapsedRealtime()
+    val adapter = adapter()
+    val on = try {
+      adapter?.isEnabled == true
+    } catch (_: Exception) {
+      false
+    }
+    var wakeAt = Long.MAX_VALUE
+
+    // ---- advertising
+    val wanted = payload
+    advertBlocker = if (wanted == null) null else blocker(adapter, on, Manifest.permission.BLUETOOTH_ADVERTISE)
+    val target = if (advertBlocker == null) wanted else null
+    advert?.let { current ->
+      if (target == null || !current.payload.contentEquals(target)) {
+        stopAdvertising(adapter, current)
+        advert = null
+      }
+    }
+    advertFailure?.let { if (target == null || !it.payload.contentEquals(target)) advertFailure = null }
+    if (target != null && advert == null) {
+      val failure = advertFailure
+      if (failure == null || failure.retryAt <= now) {
+        advertFailure = null
+        startAdvertising(adapter!!, target, now)
+      }
+      advertFailure?.let { wakeAt = minOf(wakeAt, it.retryAt) }
+    }
+
+    // ---- scanning
+    // Worth the battery only while somebody could act on the result: the window is open, or
+    // the device is meant to be reachable in the background (the foreground service's rule).
+    val foreground = startedActivities > 0
+    val listening = scanWanted && (foreground || CoreState.wantsService)
+    scanBlocker = when {
+      !listening -> null
+      // Before Android 12 scanning takes the location permission, which FreeDrop never asks for.
+      Build.VERSION.SDK_INT < 31 -> "scanning needs Android 12 or later"
+      else -> blocker(adapter, on, Manifest.permission.BLUETOOTH_SCAN)
+    }
+    val mode = when {
+      !listening || scanBlocker != null -> null
+      foreground -> ScanSettings.SCAN_MODE_BALANCED
+      else -> ScanSettings.SCAN_MODE_LOW_POWER
+    }
+    while (scanStarts.isNotEmpty() && now - scanStarts.first() >= SCAN_BUDGET_MS) scanStarts.removeFirst()
+    val mayStart = scanStarts.size < SCAN_BUDGET
+    scan?.let { current ->
+      val replace = mode != null && (current.mode != mode || now - current.startedAt >= SCAN_REFRESH_MS)
+      // Rather keep a scan in the wrong mode for a moment than have none.
+      if (mode == null || (replace && mayStart)) {
+        stopScanning(current)
+        scan = null
+      } else if (replace) {
+        wakeAt = minOf(wakeAt, scanStarts.first() + SCAN_BUDGET_MS)
+      }
+    }
+    if (mode != null && scan == null) {
+      when {
+        scanRetryAt > now -> wakeAt = minOf(wakeAt, scanRetryAt)
+        !mayStart -> wakeAt = minOf(wakeAt, scanStarts.first() + SCAN_BUDGET_MS)
+        else -> startScanning(adapter!!, mode, now)
+      }
+    }
+    scan?.let { wakeAt = minOf(wakeAt, it.startedAt + SCAN_REFRESH_MS) }
+
+    if (wakeAt != Long.MAX_VALUE) main.postDelayed(reconcileTask, maxOf(1_000L, wakeAt - now))
+    report()
+  }
+
+  private fun startAdvertising(adapter: BluetoothAdapter, payload: ByteArray, now: Long) {
+    try {
+      val advertiser = adapter.bluetoothLeAdvertiser
+      if (advertiser == null) {
+        advertFailure = Failure(payload, "this device cannot advertise", now + RETRY_MS)
+        return
+      }
+      // Not connectable: there is nothing to connect to yet. No timeout: it runs until stopped.
+      val settings = AdvertiseSettings.Builder()
+        .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+        .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+        .setConnectable(false)
+        .setTimeout(0)
+        .build()
+      // The payload fills a legacy advertisement; no room for the device name or the TX power.
+      val data = AdvertiseData.Builder()
+        .setIncludeDeviceName(false)
+        .setIncludeTxPowerLevel(false)
+        .addManufacturerData(COMPANY_ID, payload)
+        .build()
+      val callback = Advert(payload)
+      advert = callback
+      advertiser.startAdvertising(settings, data, callback)
+      Log.i(Native.TAG, "ble: advertising ${payload.size} bytes")
+    } catch (e: Exception) {
+      // Bluetooth went off or the permission was revoked between the check and the call.
+      Log.w(Native.TAG, "ble: cannot advertise", e)
+      advert = null
+      advertFailure = Failure(payload, e.message ?: e.javaClass.simpleName, now + RETRY_MS)
+    }
+  }
+
+  private fun stopAdvertising(adapter: BluetoothAdapter?, callback: Advert) {
+    try {
+      adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback)
+      Log.i(Native.TAG, "ble: advertising stopped")
+    } catch (e: Exception) {
+      Log.d(Native.TAG, "ble: stopping the advertisement: $e")
+    }
+  }
+
+  private fun startScanning(adapter: BluetoothAdapter, mode: Int, now: Long) {
+    try {
+      val scanner = adapter.bluetoothLeScanner
+      if (scanner == null) {
+        scanRetryAt = now + RETRY_MS
+        return
+      }
+      // Manufacturer data of our company ID starting with the magic byte. A filtered scan keeps
+      // running with the screen off, and the controller drops everybody else's advertisements.
+      val filter = ScanFilter.Builder()
+        .setManufacturerData(COMPANY_ID, byteArrayOf(MAGIC), byteArrayOf(0xFF.toByte()))
+        .build()
+      val settings = ScanSettings.Builder()
+        .setScanMode(mode)
+        .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+        .setReportDelay(0)
+        .build()
+      val callback = Scan(mode, scanner, now)
+      scan = callback
+      scanStarts.addLast(now)
+      scanner.startScan(listOf(filter), settings, callback)
+      Log.i(Native.TAG, "ble: scanning (${if (mode == ScanSettings.SCAN_MODE_BALANCED) "balanced" else "low power"})")
+    } catch (e: Exception) {
+      Log.w(Native.TAG, "ble: cannot scan", e)
+      scan = null
+      scanRetryAt = now + RETRY_MS
+    }
+  }
+
+  private fun stopScanning(callback: Scan) {
+    try {
+      callback.scanner.stopScan(callback)
+      Log.i(Native.TAG, "ble: scanning stopped")
+    } catch (e: Exception) {
+      Log.d(Native.TAG, "ble: stopping the scan: $e")
+    }
+  }
+
+  private fun deliver(result: ScanResult) {
+    val data = result.scanRecord?.getManufacturerSpecificData(COMPANY_ID) ?: return
+    if (data.isEmpty() || data[0] != MAGIC) return
+    val address = try {
+      result.device.address.replace(":", "").toLong(16)
+    } catch (_: Exception) {
+      return
+    }
+    try {
+      Native.bleReceived(data, address)
+    } catch (t: Throwable) {
+      Log.w(Native.TAG, "ble: delivering an advertisement failed", t)
+    }
+  }
+
+  // -------------------------------------------------------------------------- reporting
+
+  /** "off" | "starting" | "on" | "failed: <reason>" - mirrors `freedrop_ble::AdvertisingStatus`. */
+  private fun advertising(): String {
+    val current = advert
+    return when {
+      payload == null -> "off"
+      advertBlocker != null -> "failed: $advertBlocker"
+      current != null -> if (current.onAir) "on" else "starting"
+      else -> "failed: ${advertFailure?.reason ?: "not started"}"
+    }
+  }
+
+  private fun report() {
+    val advertising = advertising()
+    val scanning = scan != null
+    val summary = "$advertising/$scanning/${scanBlocker ?: ""}"
+    if (summary == reported) return
+    reported = summary
+    Log.i(Native.TAG, "ble: advertising=$advertising scanning=$scanning" + (scanBlocker?.let { " (not scanning: $it)" } ?: ""))
+    try {
+      Native.bleStatus(advertising, scanning)
+    } catch (t: Throwable) {
+      Log.w(Native.TAG, "ble: reporting the status failed", t)
+    }
+  }
+
+  // -------------------------------------------------------------------------- permission, UI, debugging
+
+  private fun missingPermissions(): Array<String> {
+    if (Build.VERSION.SDK_INT < 31) return emptyArray()
+    return arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_SCAN)
+      .filter { !granted(it) }
+      .toTypedArray()
+  }
+
+  /** Ask for the Bluetooth half of "Nearby devices". The answer is picked up when the window resumes. */
+  fun requestPermissions(activity: Activity) {
+    val missing = missingPermissions()
+    if (missing.isNotEmpty()) ActivityCompat.requestPermissions(activity, missing, PERMISSION_REQUEST)
+  }
+
+  /** For the UI's status request and for `--es freedrop.ble status`. Main thread. */
+  fun status(): JSONObject {
+    val adapter = adapter()
+    val bluetooth = when {
+      adapter == null -> "none"
+      try { adapter.isEnabled } catch (_: Exception) { false } -> "on"
+      else -> "off"
+    }
+    return JSONObject()
+      .put("enabled", enabled(app))
+      // Enabling takes effect when the process starts the core the next time.
+      .put("running", engaged)
+      .put("bluetooth", bluetooth)
+      .put("permission", if (missingPermissions().isEmpty()) "granted" else "denied")
+      .put("advertising", if (engaged) advertising() else "off")
+      .put("scanning", scan != null)
+      .put("scanBlocker", scanBlocker ?: JSONObject.NULL)
+  }
+
+  /**
+   * The switch, for now a debugging entry of debuggable builds only:
+   *
+   *     adb shell am start -n app.freedrop.android/.MainActivity --es freedrop.ble on
+   *     adb shell am force-stop app.freedrop.android     (then start the app again)
+   *
+   * "on" / "off" store the setting (and "on" asks for the permission); "status" only logs.
+   */
+  private fun debugIntent(activity: Activity) {
+    val intent = activity.intent ?: return
+    val command = intent.getStringExtra(DEBUG_EXTRA) ?: return
+    intent.removeExtra(DEBUG_EXTRA)
+    if (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+    if (command == "on" || command == "off") {
+      app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, command == "on").apply()
+      if (command == "on") requestPermissions(activity)
+      if ((command == "on") != engaged) Log.i(Native.TAG, "ble: switched $command; takes effect when the app is restarted")
+    }
+    Log.i(Native.TAG, "ble: status ${status()}")
+  }
+}

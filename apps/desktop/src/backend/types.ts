@@ -114,6 +114,57 @@ export interface PairingState {
   reason?: string
 }
 
+/** Where the UI runs; 'web' is a plain browser (mock). */
+export type Platform = 'android' | 'windows' | 'linux' | 'macos' | 'web'
+
+// --- Android only -----------------------------------------------------------
+
+/** One file another app shared with FreeDrop (a content URI; pass `uri` to sendFiles). */
+export interface ShareItem {
+  uri: string
+  name: string
+  /** bytes, -1 when the source does not say */
+  size: number
+  mime: string
+}
+
+/** What was shared into the app and waits for the user to pick a device. */
+export interface PendingShare {
+  text: string | null
+  files: ShareItem[]
+}
+
+/** 'denied' can still be asked for; 'blocked' can only be changed in system settings. */
+export type PermissionState = 'granted' | 'denied' | 'blocked' | 'not_needed'
+export type ShizukuState = 'not_installed' | 'not_running' | 'not_authorized' | 'authorized'
+
+export interface AndroidStatus {
+  sdk: number
+  notifications: PermissionState
+  nearbyWifi: PermissionState
+  /** exempt from battery optimisation */
+  batteryExempt: boolean
+  /** the foreground service is running */
+  backgroundRunning: boolean
+  shizuku: ShizukuState
+  /** the Shizuku clipboard helper is running */
+  shizukuActive: boolean
+  shizukuError: string | null
+  /** why the core could not start, if it did not */
+  coreError: string | null
+}
+
+export type AndroidAction = 'notifications' | 'nearby_wifi' | 'battery' | 'shizuku' | 'app_settings'
+
+/** Room taken by system bars / cutout / keyboard, in CSS pixels. */
+export interface SafeInsets {
+  top: number
+  bottom: number
+  left: number
+  right: number
+  keyboard: number
+}
+
 /** Event name -> payload. `devices_changed` carries no payload: re-fetch the lists. */
 export interface BackendEvents {
   devices_changed: undefined
@@ -123,6 +174,11 @@ export interface BackendEvents {
   pairing_state: PairingState
   /** Not in the first contract draft: lets the tray / core change visibility and tell the UI. */
   visibility_changed: VisibilityState
+  /** Android: something was shared into the app (fetch it with android.takeShare). */
+  android_share: undefined
+  /** Android: permissions / Shizuku / background state may have changed. */
+  android_status: undefined
+  android_insets: SafeInsets
 }
 
 export type BackendEventName = keyof BackendEvents

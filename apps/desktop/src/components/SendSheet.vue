@@ -54,12 +54,13 @@ async function sendText() {
 
 <template>
   <BottomSheet :open="!!device" :title="t('send.title', { name: (device ?? lastDevice)?.name ?? '' })" @close="emit('close')">
-    <div class="actions">
+    <div class="actions" :class="{ single: app.isAndroid.value }">
       <button class="act" @click="pickFiles">
         <span class="ico"><Icon name="file" :size="22" /></span>
         <span>{{ t('send.files') }}</span>
       </button>
-      <button class="act" @click="pickFolder">
+      <!-- Android's document picker hands out files, not folder paths. -->
+      <button v-if="!app.isAndroid.value" class="act" @click="pickFolder">
         <span class="ico"><Icon name="folder" :size="22" /></span>
         <span>{{ t('send.folder') }}</span>
       </button>
@@ -88,6 +89,9 @@ async function sendText() {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
   margin-bottom: 16px;
+}
+.actions.single {
+  grid-template-columns: 1fr;
 }
 .act {
   display: flex;

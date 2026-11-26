@@ -1,12 +1,16 @@
 import { reactive } from 'vue'
-import type { Backend, DemoControls, DemoPeer, SendOutcome } from './backend'
+import type { AndroidBridge, Backend, DemoControls, DemoPeer, SendOutcome } from './backend'
 import {
   EVERYONE_DURATION_MS,
+  type AndroidAction,
+  type AndroidStatus,
   type BackendEventName,
   type BackendEvents,
   type ClipboardStatus,
   type Device,
   type PairingState,
+  type PendingShare,
+  type Platform,
   type Settings,
   type Transfer,
   type TransferItem,
@@ -94,6 +98,55 @@ function makePeer(id: string, name: string, kind: Device['kind'], trust: Device[
 
 export class MockBackend implements Backend {
   readonly kind = 'mock' as const
+
+  /** `?platform=android` previews the Android variant of the UI in a browser. */
+  private fakeAndroid = new URLSearchParams(window.location.search).get('platform') === 'android'
+  private androidState: AndroidStatus = {
+    sdk: 35,
+    notifications: 'denied',
+    nearbyWifi: 'denied',
+    batteryExempt: false,
+    backgroundRunning: true,
+    shizuku: 'not_installed',
+    shizukuActive: false,
+    shizukuError: null,
+    coreError: null,
+  }
+  private pendingShare: PendingShare | null = this.fakeAndroid
+    ? {
+        text: null,
+        files: [
+          { uri: 'content://media/external/images/media/1', name: 'IMG_2041.jpg', size: 3_400_000, mime: 'image/jpeg' },
+          { uri: 'content://media/external/images/media/2', name: 'IMG_2042.jpg', size: 2_900_000, mime: 'image/jpeg' },
+        ],
+      }
+    : null
+
+  async getPlatform(): Promise<Platform> {
+    return this.fakeAndroid ? 'android' : 'web'
+  }
+
+  readonly android: AndroidBridge = {
+    status: async () => ({ ...this.androidState }),
+    action: async (action: AndroidAction) => {
+      const s = this.androidState
+      if (action === 'notifications') s.notifications = 'granted'
+      else if (action === 'nearby_wifi') s.nearbyWifi = s.nearbyWifi === 'denied' ? 'blocked' : 'granted'
+      else if (action === 'battery') s.batteryExempt = true
+      else if (action === 'shizuku') {
+        const order: AndroidStatus['shizuku'][] = ['not_installed', 'not_running', 'not_authorized', 'authorized']
+        s.shizuku = order[Math.min(order.indexOf(s.shizuku) + 1, order.length - 1)]!
+        s.shizukuActive = s.shizuku === 'authorized'
+      }
+      this.emit('android_status', undefined)
+    },
+    takeShare: async () => {
+      const share = this.pendingShare
+      this.pendingShare = null
+      return share
+    },
+    insets: async () => null,
+  }
 
   private listeners = new Map<string, Set<Handler>>()
   private self: Device

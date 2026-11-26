@@ -25,7 +25,8 @@ pub struct AppState {
     pub prefs: Mutex<UiPrefs>,
     /// Language the UI currently shows ("zh-CN" | "en"); used for tray and notification texts.
     pub locale: Mutex<String>,
-    /// Transfers we already raised a "received" notification for.
+    /// Transfers we already raised a "received" notification for (desktop; Android notifies natively).
+    #[cfg_attr(not(desktop), allow(dead_code))]
     pub notified: Mutex<HashSet<String>>,
 }
 
@@ -47,6 +48,7 @@ impl AppState {
         std::fs::write(self.data_dir.join("ui.json"), json)
     }
 
+    #[cfg_attr(not(desktop), allow(dead_code))]
     pub fn locale(&self) -> String {
         self.locale.lock().unwrap().clone()
     }

@@ -10,7 +10,7 @@ use std::time::Duration;
 use freedrop_core::memory::MemoryHub;
 use freedrop_core::{
     Backends, Device, DeviceId, Direction, Error, Event, ItemKind, Node, PairingState, Profile,
-    ProfileConfig, Transfer, TransferId, TransferState, Trust, Visibility,
+    ProfileConfig, SendFile, Transfer, TransferId, TransferState, Trust, Visibility,
 };
 use freedrop_net::QuicTransport;
 use tempfile::TempDir;
@@ -466,6 +466,74 @@ async fn paired_devices_auto_accept_folders_and_text() {
     assert_eq!(received.items[0].kind, ItemKind::Text);
     assert!(received.saved_paths.is_empty());
     assert_eq!(bob.finished(id).await.state, TransferState::Done);
+}
+
+/// Files without a path (Android content URIs) are sent from open handles
+/// under the name the caller gives them.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_handles_are_sent_under_the_given_names() {
+    let hub = MemoryHub::new();
+    let mut alice = Peer::start(&hub, "Alice").await;
+    let mut bob = Peer::start(&hub, "Bob").await;
+    pair(&mut alice, &mut bob).await;
+
+    let big = pseudo_random(2 * 1024 * 1024 + 17, 11);
+    let first = alice.scratch("1234");
+    let second = alice.scratch("5678");
+    fs::write(&first, &big).unwrap();
+    fs::write(&second, b"").unwrap();
+    let files = vec![
+        SendFile {
+            name: "holiday photo.jpg".into(),
+            file: fs::File::open(&first).unwrap(),
+            mtime: Some(1_700_000_000),
+        },
+        SendFile {
+            name: "empty.txt".into(),
+            file: fs::File::open(&second).unwrap(),
+            mtime: None,
+        },
+    ];
+    // The handles are all the sender needs; the paths may disappear.
+    #[cfg(unix)]
+    {
+        fs::remove_file(&first).unwrap();
+        fs::remove_file(&second).unwrap();
+    }
+
+    let id = alice.node.send_open_files(bob.id(), files).await.unwrap();
+    let sent = alice.node.get_transfer(&id).unwrap();
+    assert_eq!(sent.items[0].name, "holiday photo.jpg");
+    assert_eq!(sent.bytes_total, big.len() as u64);
+    let received = bob.finished(id).await;
+    assert_eq!(received.state, TransferState::Done, "{:?}", received.error);
+    assert_eq!(alice.finished(id).await.state, TransferState::Done);
+    assert_eq!(
+        received.saved_paths,
+        vec![
+            bob.downloads().join("holiday photo.jpg"),
+            bob.downloads().join("empty.txt")
+        ]
+    );
+    assert_eq!(fs::read(&received.saved_paths[0]).unwrap(), big);
+    assert_eq!(fs::read(&received.saved_paths[1]).unwrap(), b"");
+
+    // Nothing to send, or a file without a name, is refused up front.
+    assert!(matches!(
+        alice.node.send_open_files(bob.id(), Vec::new()).await,
+        Err(Error::InvalidInput(_))
+    ));
+    let third = alice.scratch("third");
+    fs::write(&third, b"x").unwrap();
+    let unnamed = SendFile {
+        name: String::new(),
+        file: fs::File::open(&third).unwrap(),
+        mtime: None,
+    };
+    assert!(matches!(
+        alice.node.send_open_files(bob.id(), vec![unnamed]).await,
+        Err(Error::InvalidInput(_))
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -7,21 +7,26 @@
 //!   commands: get_self, list_devices, list_my_devices, remove_device, list_transfers,
 //!             send_files, send_text, respond_incoming, cancel_transfer, reveal_transfer,
 //!             get_visibility, set_visibility, pairing_start, pairing_join, pairing_cancel,
-//!             get_settings, set_settings, set_ui_locale
+//!             get_settings, set_settings, set_ui_locale, get_clipboard_status,
+//!             get_platform, android_call
 //!   events:   devices_changed, transfer_updated, incoming_request, pairing_state,
 //!             visibility_changed          (emitted by events.rs)
 
 use std::path::PathBuf;
 
-use freedrop_core::{Device, DeviceId, Error, Settings, Transfer, TransferId, Trust, Visibility};
+#[cfg(not(target_os = "android"))]
+use freedrop_core::Transfer;
+use freedrop_core::{Device, DeviceId, Error, Settings, TransferId, Trust, Visibility};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, State};
+#[cfg(desktop)]
 use tauri_plugin_opener::OpenerExt;
 
 use crate::error::{CmdError, CmdResult};
 use crate::model;
 use crate::state::AppState;
+#[cfg(desktop)]
 use crate::tray;
 
 fn device_id(text: &str) -> CmdResult<DeviceId> {
@@ -69,8 +74,18 @@ pub fn list_transfers(state: State<'_, AppState>) -> Vec<model::UiTransfer> {
 #[tauri::command]
 pub async fn send_files(state: State<'_, AppState>, device_id: String, paths: Vec<String>) -> CmdResult<String> {
     let node = state.node.clone();
+    let device = self::device_id(&device_id)?;
+    // Android hands out `content://` URIs (share sheet, document picker) instead of paths.
+    #[cfg(target_os = "android")]
+    if paths.iter().any(|p| p.starts_with("content://")) {
+        let files = tauri::async_runtime::spawn_blocking(move || crate::android::open_uris(&paths))
+            .await
+            .map_err(|e| CmdError::new("io", e.to_string()))?
+            .map_err(|e| CmdError::new("io", e))?;
+        return Ok(node.send_open_files(device, files).await?.to_string());
+    }
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    let id = node.send_files(self::device_id(&device_id)?, paths).await?;
+    let id = node.send_files(device, paths).await?;
     Ok(id.to_string())
 }
 
@@ -81,19 +96,36 @@ pub async fn send_text(state: State<'_, AppState>, device_id: String, text: Stri
     Ok(id.to_string())
 }
 
+// The core's facade calls may spawn tasks (`tokio::spawn`), which panics outside a Tokio runtime.
+// Sync commands run on the main thread, so every command that changes core state is `async`
+// (Tauri runs those on its Tokio runtime).
 #[tauri::command]
-pub fn respond_incoming(state: State<'_, AppState>, transfer_id: String, accept: bool) -> CmdResult<()> {
+pub async fn respond_incoming(state: State<'_, AppState>, transfer_id: String, accept: bool) -> CmdResult<()> {
     state.node.respond_incoming(self::transfer_id(&transfer_id)?, accept)?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn cancel_transfer(state: State<'_, AppState>, transfer_id: String) -> CmdResult<()> {
+pub async fn cancel_transfer(state: State<'_, AppState>, transfer_id: String) -> CmdResult<()> {
     state.node.cancel_transfer(self::transfer_id(&transfer_id)?)?;
     Ok(())
 }
 
+/// Android: received items were published through MediaStore; Kotlin knows their URIs and opens
+/// the item (or the system's Downloads view when there are several).
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn reveal_transfer(transfer_id: String) -> CmdResult<()> {
+    self::transfer_id(&transfer_id)?;
+    tauri::async_runtime::spawn_blocking(move || crate::android::call("ui.open_received", &transfer_id))
+        .await
+        .map_err(|e| CmdError::new("io", e.to_string()))?
+        .map_err(|e| CmdError::new("io", e))?;
+    Ok(())
+}
+
 /// Open the file manager with the first received item selected (or the download folder).
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub fn reveal_transfer(app: AppHandle, state: State<'_, AppState>, transfer_id: String) -> CmdResult<()> {
     let transfer: Transfer = state
@@ -131,7 +163,7 @@ pub fn get_visibility(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn set_visibility(state: State<'_, AppState>, mode: String) -> CmdResult<Value> {
+pub async fn set_visibility(state: State<'_, AppState>, mode: String) -> CmdResult<Value> {
     // The core emits `visibility_changed`; events.rs updates the tray and tells the UI.
     Ok(model::visibility(&state.node.set_visibility(parse_mode(&mode)?)))
 }
@@ -139,7 +171,7 @@ pub fn set_visibility(state: State<'_, AppState>, mode: String) -> CmdResult<Val
 // ---------------------------------------------------------------------------- pairing
 
 #[tauri::command]
-pub fn pairing_start(state: State<'_, AppState>) -> CmdResult<String> {
+pub async fn pairing_start(state: State<'_, AppState>) -> CmdResult<String> {
     Ok(state.node.pairing_start()?)
 }
 
@@ -156,8 +188,9 @@ pub async fn pairing_join(state: State<'_, AppState>, code: String) -> CmdResult
 }
 
 #[tauri::command]
-pub fn pairing_cancel(state: State<'_, AppState>) {
+pub async fn pairing_cancel(state: State<'_, AppState>) -> CmdResult<()> {
     state.node.pairing_cancel();
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------- settings
@@ -200,6 +233,10 @@ fn merged_settings(app: &AppHandle, state: &AppState) -> UiSettings {
     let core: Settings = state.node.get_settings();
     UiSettings {
         device_name: core.device_name,
+        // Android: the core's directory is only a staging area; the user sees the shared collections.
+        #[cfg(target_os = "android")]
+        download_dir: "Download/FreeDrop".into(),
+        #[cfg(not(target_os = "android"))]
         download_dir: core.download_dir.to_string_lossy().into_owned(),
         clipboard_sync: core.clipboard_sync,
         language: state.prefs.lock().unwrap().language.clone(),
@@ -216,12 +253,13 @@ pub fn get_settings(app: AppHandle, state: State<'_, AppState>) -> UiSettings {
 /// device name, download directory and clipboard switch go to the core (which persists them);
 /// language is kept in ui.json; autostart is the operating system's login item.
 #[tauri::command]
-pub fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: Value) -> CmdResult<UiSettings> {
+pub async fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: Value) -> CmdResult<UiSettings> {
     let current = state.node.get_settings();
     let mut next = current.clone();
     if let Some(name) = patch.get("deviceName").and_then(Value::as_str) {
         next.device_name = name.to_owned();
     }
+    #[cfg(not(target_os = "android"))]
     if let Some(dir) = patch.get("downloadDir").and_then(Value::as_str) {
         next.download_dir = PathBuf::from(dir);
     }
@@ -287,5 +325,38 @@ pub fn get_clipboard_status(state: State<'_, AppState>) -> UiClipboardStatus {
 #[tauri::command]
 pub fn set_ui_locale(app: AppHandle, state: State<'_, AppState>, locale: String) {
     *state.locale.lock().unwrap() = locale.clone();
+    #[cfg(desktop)]
     tray::apply_locale(&app, &locale);
+    #[cfg(not(desktop))]
+    let _ = app;
+    // Notifications are raised by the Kotlin side, in the language the UI shows.
+    #[cfg(target_os = "android")]
+    let _ = crate::android::call("locale", &locale);
+}
+
+/// "android" | "windows" | "linux" | "macos": lets the UI hide what a platform does not have.
+#[tauri::command]
+pub fn get_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+/// Android only: UI requests handled by the Kotlin side (`Native.fromCore`), e.g. permission
+/// status and prompts, the pending share, Shizuku. Only `ui.*` kinds are let through.
+#[tauri::command]
+pub async fn android_call(kind: String, payload: Option<String>) -> CmdResult<String> {
+    if !kind.starts_with("ui.") {
+        return Err(CmdError::new("invalid_input", format!("not a UI request: {kind}")));
+    }
+    #[cfg(target_os = "android")]
+    {
+        tauri::async_runtime::spawn_blocking(move || crate::android::call(&kind, payload.as_deref().unwrap_or("")))
+            .await
+            .map_err(|e| CmdError::new("io", e.to_string()))?
+            .map_err(|e| CmdError::new("io", e))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = payload;
+        Err(CmdError::new("invalid_state", "only available on Android"))
+    }
 }

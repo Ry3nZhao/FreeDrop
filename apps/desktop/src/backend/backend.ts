@@ -1,8 +1,13 @@
 import type {
+  AndroidAction,
+  AndroidStatus,
   BackendEventName,
   BackendEvents,
   ClipboardStatus,
   Device,
+  PendingShare,
+  Platform,
+  SafeInsets,
   Settings,
   Transfer,
   Unsubscribe,
@@ -18,8 +23,22 @@ import type {
  * Operations that mirror Tauri commands use the same names in snake_case
  * (getSelf -> get_self, sendFiles -> send_files, ...).
  */
+/** What only exists on Android (permissions, share sheet, Shizuku, system insets). */
+export interface AndroidBridge {
+  status(): Promise<AndroidStatus>
+  /** Starts a system prompt or opens a settings page; the result shows up in status(). */
+  action(action: AndroidAction): Promise<void>
+  /** Takes what was shared into the app, if anything (it is handed out once). */
+  takeShare(): Promise<PendingShare | null>
+  insets(): Promise<SafeInsets | null>
+}
+
 export interface Backend {
   readonly kind: 'mock' | 'tauri'
+
+  getPlatform(): Promise<Platform>
+  /** Only use when getPlatform() resolved to 'android'. */
+  readonly android: AndroidBridge
 
   // --- devices ---------------------------------------------------------
   getSelf(): Promise<Device>
@@ -32,7 +51,10 @@ export interface Backend {
   // --- transfers -------------------------------------------------------
   /** Recent transfers, newest first. */
   listTransfers(): Promise<Transfer[]>
-  /** Returns the new transfer id. `paths` are absolute local paths; a folder is just its path. */
+  /**
+   * Returns the new transfer id. `paths` are absolute local paths; a folder is just its path.
+   * On Android they are `content://` URIs (from pickFiles or a share).
+   */
   sendFiles(deviceId: string, paths: string[]): Promise<string>
   sendText(deviceId: string, text: string): Promise<string>
   respondIncoming(transferId: string, accept: boolean): Promise<void>

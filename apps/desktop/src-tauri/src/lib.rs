@@ -1,15 +1,23 @@
+#[cfg(target_os = "android")]
+mod android;
 mod commands;
 mod error;
 mod events;
 mod model;
 mod state;
+#[cfg(desktop)]
 mod tray;
 
+#[cfg(not(target_os = "android"))]
 use std::path::PathBuf;
 
+#[cfg(not(target_os = "android"))]
 use freedrop_core::ProfileConfig;
+#[cfg(not(target_os = "android"))]
 use freedrop_net::NetConfig;
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Manager, RunEvent};
+#[cfg(desktop)]
+use tauri::WindowEvent;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use state::AppState;
@@ -18,6 +26,7 @@ use state::AppState;
 ///   FREEDROP_DATA_DIR      use this data directory instead of the app data directory
 ///   FREEDROP_PORT          UDP port for QUIC (default: any free port)
 ///   FREEDROP_DOWNLOAD_DIR  set (and persist) the download directory
+#[cfg(not(target_os = "android"))]
 fn start_core(app: &tauri::App) -> Result<AppState, String> {
     let data_dir = match std::env::var_os("FREEDROP_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
@@ -42,8 +51,18 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     Ok(AppState::new(node, data_dir))
 }
 
+/// Android: the application class already started the node (it must also run while no
+/// activity exists, under the foreground service); see `android.rs`.
+#[cfg(target_os = "android")]
+fn start_core(app: &tauri::App) -> Result<AppState, String> {
+    let (node, data_dir) = android::node()?;
+    android::attach_app(app.handle().clone());
+    Ok(AppState::new(node, data_dir))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
 
     // Must be the first plugin: a second launch wakes the running window and exits.
@@ -56,12 +75,11 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
         ));
+        builder = builder.plugin(tauri_plugin_notification::init()).plugin(tauri_plugin_opener::init());
     }
 
     let app = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_self,
             commands::list_devices,
@@ -82,6 +100,8 @@ pub fn run() {
             commands::set_settings,
             commands::set_ui_locale,
             commands::get_clipboard_status,
+            commands::get_platform,
+            commands::android_call,
         ])
         .setup(|app| {
             let state = match start_core(app) {
@@ -126,10 +146,14 @@ pub fn run() {
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            // On Android the node outlives the window (foreground service).
+            #[cfg(desktop)]
             if let Some(state) = app.try_state::<AppState>() {
                 let node = state.node.clone();
                 tauri::async_runtime::block_on(async move { node.shutdown().await });
             }
+            #[cfg(not(desktop))]
+            let _ = app;
         }
     });
 }

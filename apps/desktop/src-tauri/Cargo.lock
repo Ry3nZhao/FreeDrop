@@ -1401,6 +1401,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "freedrop-ble"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "freedrop-core",
+ "tokio",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "freedrop-clipboard"
 version = "0.1.0"
 dependencies = [
@@ -1445,9 +1456,11 @@ name = "freedrop-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "freedrop-ble",
  "freedrop-clipboard",
  "freedrop-core",
  "freedrop-net",
+ "jni",
  "serde",
  "serde_json",
  "tauri",
@@ -1458,6 +1471,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1466,6 +1480,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "data-encoding",
+ "freedrop-ble",
  "freedrop-core",
  "getrandom 0.4.3",
  "if-addrs",
@@ -1473,6 +1488,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "rustls",
+ "socket2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

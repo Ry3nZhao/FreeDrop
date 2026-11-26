@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status bar icon: a drop above two ripple arcs, matching the app icon
+     (monochrome; the system tints it). Source: apps/desktop/design/icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2.36C10.54,5.2 7.61,7.99 7.61,10.56a4.39,4.39 0,0 0,8.78 0C16.39,7.99 13.46,5.2 12,2.36z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.7"
+        android:pathData="M6,14.77a7.32,7.32 0,0 0,12 0" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.7"
+        android:pathData="M3.6,16.45a10.25,10.25 0,0 0,16.8 0" />
+</vector>

@@ -1,12 +1,17 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
-import type { Backend } from './backend'
+import type { AndroidBridge, Backend } from './backend'
 import type {
+  AndroidAction,
+  AndroidStatus,
   BackendEventName,
   BackendEvents,
   ClipboardStatus,
   Device,
+  PendingShare,
+  Platform,
+  SafeInsets,
   Settings,
   Transfer,
   Unsubscribe,
@@ -21,6 +26,24 @@ import type {
  */
 export class TauriBackend implements Backend {
   readonly kind = 'tauri' as const
+
+  getPlatform = () => invoke<Platform>('get_platform')
+
+  /** Requests answered by the Kotlin side (see `android_call` in commands.rs). */
+  readonly android: AndroidBridge = {
+    status: async () => JSON.parse(await invoke<string>('android_call', { kind: 'ui.status' })) as AndroidStatus,
+    action: async (action: AndroidAction) => {
+      await invoke<string>('android_call', { kind: 'ui.action', payload: action })
+    },
+    takeShare: async () => {
+      const raw = await invoke<string>('android_call', { kind: 'ui.take_share' })
+      return raw ? (JSON.parse(raw) as PendingShare) : null
+    },
+    insets: async () => {
+      const value = JSON.parse(await invoke<string>('android_call', { kind: 'ui.insets' })) as Partial<SafeInsets>
+      return typeof value.top === 'number' ? (value as SafeInsets) : null
+    },
+  }
 
   getSelf = () => invoke<Device>('get_self')
   listDevices = () => invoke<Device[]>('list_devices')

@@ -46,7 +46,11 @@ pub fn show_main_window(app: &AppHandle) {
 
 fn set_visibility(app: &AppHandle, mode: Visibility) {
     // The core emits `visibility_changed`, which updates the checkmarks and tells the UI.
-    app.state::<AppState>().node.set_visibility(mode);
+    // Menu events arrive on the main thread; the core needs a Tokio runtime context.
+    let node = app.state::<AppState>().node.clone();
+    tauri::async_runtime::spawn(async move {
+        node.set_visibility(mode);
+    });
 }
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {

@@ -89,7 +89,12 @@ function simulate(what: What) {
           <button class="chip plain" @click="demo.fastForwardVisibility()">{{ t('demo.ffVisibility') }}</button>
           <button class="chip plain" @click="demo.fastForwardPairing()">{{ t('demo.ffPairing') }}</button>
           <button class="chip plain" @click="demo.simulatePeerJoin()">{{ t('demo.peerJoin') }}</button>
+          <button class="chip plain" @click="demo.simulateClipboardSync()">{{ t('demo.clipSync') }}</button>
         </div>
+        <label class="auto">
+          <input v-model="demo.state.clipboardUnsupported" type="checkbox" />
+          <span>{{ t('demo.clipUnsupported') }}</span>
+        </label>
         <p class="note muted">{{ t('demo.joinCodes') }}</p>
       </div>
     </BottomSheet>

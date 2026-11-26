@@ -4,7 +4,10 @@
 //! * [`QuicTransport`] - QUIC (TLS 1.3) connections authenticated with the
 //!   devices' long-term keys.
 //!
-//! Both implement the backend traits of `freedrop-core`, which are
+//! Bluetooth LE discovery lives in the crate `freedrop-ble` and is added by
+//! [`start_node`] on request.
+//!
+//! All implement the backend traits of `freedrop-core`, which are
 //! re-exported here as [`Discovery`] and [`Transport`]. Further backends
 //! (Bluetooth LE discovery, Wi-Fi Direct transport, ...) implement the same
 //! traits and are handed to the node next to these.
@@ -13,6 +16,7 @@ pub mod mdns;
 pub mod quic;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 
 pub use freedrop_core::backend::{Connection, Discovery, Transport};
 use freedrop_core::{Backends, Node, Profile, ProfileConfig, Result};
@@ -26,6 +30,10 @@ pub struct NetConfig {
     pub port: u16,
     /// Local address to bind to.
     pub bind: IpAddr,
+    /// Also announce and look for devices over Bluetooth LE. Off by default:
+    /// devices found this way cannot be reached yet unless they are also
+    /// found on the network.
+    pub ble: bool,
 }
 
 impl Default for NetConfig {
@@ -33,20 +41,28 @@ impl Default for NetConfig {
         NetConfig {
             port: 0,
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            ble: false,
         }
     }
 }
 
 /// Open the profile and start a node with the standard backends (mDNS and
-/// QUIC). Must be called from within a Tokio runtime.
+/// QUIC, plus Bluetooth LE discovery if asked for and available). Must be
+/// called from within a Tokio runtime.
 pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> {
     let profile = Profile::open(profile)?;
     let transport = QuicTransport::bind(profile.identity(), SocketAddr::new(net.bind, net.port))?;
-    let discovery = MdnsDiscovery::new()?;
+    let mut discoveries: Vec<Arc<dyn Discovery>> = vec![Arc::new(MdnsDiscovery::new()?)];
+    if net.ble {
+        match freedrop_ble::BleDiscovery::new() {
+            Ok(ble) => discoveries.push(Arc::new(ble)),
+            Err(err) => tracing::warn!("continuing without Bluetooth LE discovery: {err}"),
+        }
+    }
     Node::start(
         profile,
         Backends {
-            discoveries: vec![std::sync::Arc::new(discovery)],
+            discoveries,
             transports: vec![transport],
         },
     )

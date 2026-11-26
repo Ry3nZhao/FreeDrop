@@ -20,6 +20,11 @@ pub const NONCE_LEN: usize = 8;
 pub const TAG_LEN: usize = 16;
 /// Encoded beacon size: nonce followed by tag.
 pub const BEACON_LEN: usize = NONCE_LEN + TAG_LEN;
+/// Tag bytes kept in the short form used where space is scarce (Bluetooth LE
+/// advertisements). 96 bits are still far out of reach of guessing.
+pub const SHORT_TAG_LEN: usize = 12;
+/// Encoded size of the short form: nonce followed by the truncated tag.
+pub const SHORT_BEACON_LEN: usize = NONCE_LEN + SHORT_TAG_LEN;
 /// Encoded knock size: client nonce followed by tag.
 pub const KNOCK_LEN: usize = NONCE_LEN + TAG_LEN;
 
@@ -27,7 +32,10 @@ pub const KNOCK_LEN: usize = NONCE_LEN + TAG_LEN;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Beacon {
     pub nonce: [u8; NONCE_LEN],
+    /// The tag; in a beacon parsed from the short form only the first
+    /// `tag_len` bytes are meaningful and the rest is zero.
     pub tag: [u8; TAG_LEN],
+    tag_len: usize,
 }
 
 fn beacon_tag(secret: &[u8; 32], device: &DeviceId, nonce: &[u8; NONCE_LEN]) -> [u8; TAG_LEN] {
@@ -48,12 +56,22 @@ impl Beacon {
         Beacon {
             nonce,
             tag: beacon_tag(secret, device, &nonce),
+            tag_len: TAG_LEN,
         }
     }
 
     /// Does this beacon belong to `device` under `secret`?
     pub fn matches(&self, secret: &[u8; 32], device: &DeviceId) -> bool {
-        ct_eq(&beacon_tag(secret, device, &self.nonce), &self.tag)
+        let expected = beacon_tag(secret, device, &self.nonce);
+        ct_eq(&expected[..self.tag_len], &self.tag[..self.tag_len])
+    }
+
+    /// The short form: the nonce and the first [`SHORT_TAG_LEN`] tag bytes.
+    pub fn to_short_bytes(&self) -> [u8; SHORT_BEACON_LEN] {
+        let mut out = [0u8; SHORT_BEACON_LEN];
+        out[..NONCE_LEN].copy_from_slice(&self.nonce);
+        out[NONCE_LEN..].copy_from_slice(&self.tag[..SHORT_TAG_LEN]);
+        out
     }
 
     pub fn to_bytes(&self) -> [u8; BEACON_LEN] {
@@ -63,15 +81,22 @@ impl Beacon {
         out
     }
 
+    /// Parse the full or the short form.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != BEACON_LEN {
-            return None;
-        }
+        let tag_len = match bytes.len() {
+            BEACON_LEN => TAG_LEN,
+            SHORT_BEACON_LEN => SHORT_TAG_LEN,
+            _ => return None,
+        };
         let mut nonce = [0u8; NONCE_LEN];
         let mut tag = [0u8; TAG_LEN];
         nonce.copy_from_slice(&bytes[..NONCE_LEN]);
-        tag.copy_from_slice(&bytes[NONCE_LEN..]);
-        Some(Beacon { nonce, tag })
+        tag[..tag_len].copy_from_slice(&bytes[NONCE_LEN..]);
+        Some(Beacon {
+            nonce,
+            tag,
+            tag_len,
+        })
     }
 }
 
@@ -151,6 +176,24 @@ mod tests {
         let beacon = Beacon::new(&[3u8; 32], &id(4));
         assert_eq!(Beacon::from_bytes(&beacon.to_bytes()), Some(beacon));
         assert_eq!(Beacon::from_bytes(&[0u8; 5]), None);
+    }
+
+    #[test]
+    fn short_form_is_recognised_like_the_full_one() {
+        let secret = [3u8; 32];
+        let full = Beacon::new(&secret, &id(4));
+        let short = Beacon::from_bytes(&full.to_short_bytes()).unwrap();
+        assert_eq!(short.nonce, full.nonce);
+        assert!(short.matches(&secret, &id(4)));
+        assert!(!short.matches(&secret, &id(5)));
+        assert!(!short.matches(&[4u8; 32], &id(4)));
+        let mut forged = full.to_short_bytes();
+        forged[SHORT_BEACON_LEN - 1] ^= 1;
+        assert!(
+            !Beacon::from_bytes(&forged)
+                .unwrap()
+                .matches(&secret, &id(4))
+        );
     }
 
     #[test]
