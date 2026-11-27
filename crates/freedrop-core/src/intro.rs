@@ -1,0 +1,243 @@
+//! Introduction: asking a device how it can be reached.
+//!
+//! A device found through a backend that cannot tell network addresses
+//! (Bluetooth LE) is asked for them over that backend's side channel, see
+//! [`crate::backend::Introducer`]. This module defines the two messages. They
+//! are small binary records rather than the framed messages of
+//! [`crate::proto`] because they have to fit a single GATT attribute value.
+//!
+//! ```text
+//! request   = version(1) || field*
+//! response  = version(1) || status(1) || field*
+//! field     = type(1) || length(1) || value(length)
+//! ```
+//!
+//! Fields of an unknown type are skipped, so new ones can be added without a
+//! new version. A message with another version is rejected as a whole.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use crate::backend::MAX_INTRODUCTION_LEN;
+use crate::{Error, Result};
+
+/// Version of the message layout.
+pub const VERSION: u8 = 1;
+
+/// Most addresses taken from a response.
+pub const MAX_ADDRS: usize = 8;
+
+const STATUS_OK: u8 = 0;
+const STATUS_REFUSED: u8 = 1;
+
+/// Request field: the knock, see [`crate::beacon::make_knock`].
+const FIELD_KNOCK: u8 = 1;
+/// Response field: IPv4 address (4 bytes) and UDP port (2 bytes, big endian)
+/// of a QUIC endpoint. May repeat, best first.
+const FIELD_QUIC_V4: u8 = 1;
+
+/// "How can I reach you?"
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    /// Proof of group membership for devices in `mine` visibility. It is
+    /// spent by this request; the connection that follows needs a new one.
+    pub knock: Option<Vec<u8>>,
+}
+
+/// The answer to a [`Request`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// The device does not talk to the asker (same verdict as for a
+    /// connection attempt).
+    Refused,
+    /// QUIC endpoints of the device on the networks it is connected to.
+    /// Empty if it has no network at all.
+    Reachable(Vec<SocketAddr>),
+}
+
+fn put_field(out: &mut Vec<u8>, kind: u8, value: &[u8]) {
+    debug_assert!(value.len() <= usize::from(u8::MAX));
+    out.push(kind);
+    out.push(value.len() as u8);
+    out.extend_from_slice(value);
+}
+
+/// Iterate the fields of `bytes`; a truncated field ends the message.
+fn fields(mut bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let (&kind, rest) = bytes.split_first()?;
+        let (&len, rest) = rest.split_first()?;
+        let value = rest.get(..usize::from(len))?;
+        bytes = &rest[usize::from(len)..];
+        Some((kind, value))
+    })
+}
+
+fn body(bytes: &[u8]) -> Result<&[u8]> {
+    match bytes.split_first() {
+        Some((&VERSION, rest)) if bytes.len() <= MAX_INTRODUCTION_LEN => Ok(rest),
+        _ => Err(Error::Protocol("unusable introduction message".into())),
+    }
+}
+
+impl Request {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = vec![VERSION];
+        if let Some(knock) = &self.knock {
+            put_field(&mut out, FIELD_KNOCK, knock);
+        }
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut request = Request::default();
+        for (kind, value) in fields(body(bytes)?) {
+            if kind == FIELD_KNOCK {
+                request.knock = Some(value.to_vec());
+            }
+        }
+        Ok(request)
+    }
+}
+
+/// Whether we are willing to dial an address a device named for itself.
+///
+/// The response is not authenticated, so it must not be able to point us at
+/// arbitrary hosts: only addresses that cannot lie beyond the local networks
+/// are used.
+fn is_local_scope(ip: Ipv4Addr) -> bool {
+    let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+    ip.is_private() || ip.is_link_local() || ip.is_loopback() || shared
+}
+
+impl Response {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Response::Refused => vec![VERSION, STATUS_REFUSED],
+            Response::Reachable(addrs) => {
+                let mut out = vec![VERSION, STATUS_OK];
+                let v4 = addrs.iter().filter_map(|addr| match addr {
+                    SocketAddr::V4(v4) => Some(v4),
+                    SocketAddr::V6(_) => None,
+                });
+                for addr in v4.take(MAX_ADDRS) {
+                    let mut value = addr.ip().octets().to_vec();
+                    value.extend_from_slice(&addr.port().to_be_bytes());
+                    put_field(&mut out, FIELD_QUIC_V4, &value);
+                }
+                out
+            }
+        }
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let Some((&status, rest)) = body(bytes)?.split_first() else {
+            return Err(Error::Protocol("introduction response without status".into()));
+        };
+        if status != STATUS_OK {
+            return Ok(Response::Refused);
+        }
+        let mut addrs = Vec::new();
+        for (kind, value) in fields(rest) {
+            if kind == FIELD_QUIC_V4
+                && let &[a, b, c, d, hi, lo] = value
+            {
+                let ip = Ipv4Addr::new(a, b, c, d);
+                let port = u16::from_be_bytes([hi, lo]);
+                let addr = SocketAddr::new(IpAddr::V4(ip), port);
+                if is_local_scope(ip) && port != 0 && !addrs.contains(&addr) && addrs.len() < MAX_ADDRS {
+                    addrs.push(addr);
+                }
+            }
+        }
+        Ok(Response::Reachable(addrs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(text: &str) -> SocketAddr {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn request_round_trip() {
+        for request in [
+            Request::default(),
+            Request {
+                knock: Some(vec![7; 24]),
+            },
+        ] {
+            assert_eq!(Request::decode(&request.encode()).unwrap(), request);
+        }
+    }
+
+    #[test]
+    fn response_round_trip() {
+        let reachable = Response::Reachable(vec![addr("192.168.1.20:47001"), addr("10.0.0.3:5000")]);
+        assert_eq!(Response::decode(&reachable.encode()).unwrap(), reachable);
+        assert_eq!(
+            Response::decode(&Response::Refused.encode()).unwrap(),
+            Response::Refused
+        );
+        let nowhere = Response::Reachable(Vec::new());
+        assert_eq!(Response::decode(&nowhere.encode()).unwrap(), nowhere);
+    }
+
+    #[test]
+    fn unknown_fields_are_skipped_and_truncation_ends_the_message() {
+        let mut bytes = vec![VERSION, 0, 200, 3, 1, 2, 3];
+        bytes.extend_from_slice(&[FIELD_QUIC_V4, 6, 192, 168, 0, 9, 0x12, 0x34]);
+        bytes.extend_from_slice(&[FIELD_QUIC_V4, 6, 192, 168]);
+        assert_eq!(
+            Response::decode(&bytes).unwrap(),
+            Response::Reachable(vec![addr("192.168.0.9:4660")])
+        );
+        let request = [VERSION, 99, 1, 0, FIELD_KNOCK, 2, 5, 6];
+        assert_eq!(
+            Request::decode(&request).unwrap().knock.as_deref(),
+            Some(&[5u8, 6][..])
+        );
+    }
+
+    #[test]
+    fn other_versions_and_oversized_messages_are_rejected() {
+        assert!(Request::decode(&[]).is_err());
+        assert!(Request::decode(&[VERSION + 1]).is_err());
+        assert!(Response::decode(&[VERSION]).is_err());
+        assert!(Request::decode(&vec![VERSION; MAX_INTRODUCTION_LEN + 1]).is_err());
+    }
+
+    #[test]
+    fn addresses_beyond_the_local_networks_are_dropped() {
+        let response = Response::Reachable(vec![
+            addr("8.8.8.8:53"),
+            addr("192.168.1.2:0"),
+            addr("100.64.1.1:9"),
+            addr("169.254.3.4:9"),
+            addr("172.16.5.6:9"),
+            addr("172.16.5.6:9"),
+        ]);
+        assert_eq!(
+            Response::decode(&response.encode()).unwrap(),
+            Response::Reachable(vec![
+                addr("100.64.1.1:9"),
+                addr("169.254.3.4:9"),
+                addr("172.16.5.6:9"),
+            ])
+        );
+    }
+
+    #[test]
+    fn at_most_max_addrs_are_used() {
+        let many: Vec<SocketAddr> = (0..20u8)
+            .map(|n| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, n)), 1))
+            .collect();
+        let Response::Reachable(addrs) = Response::decode(&Response::Reachable(many).encode()).unwrap()
+        else {
+            panic!("refused");
+        };
+        assert_eq!(addrs.len(), MAX_ADDRS);
+    }
+}

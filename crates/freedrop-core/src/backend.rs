@@ -167,6 +167,13 @@ pub trait Transport: Send + Sync + 'static {
     /// Local endpoints to announce.
     fn local_endpoints(&self) -> Vec<PeerAddr>;
 
+    /// Local endpoints in the form another device can dial right now, i.e.
+    /// with the addresses of the interfaces filled in. This is what an
+    /// [`Introducer`] hands out. The default is [`Self::local_endpoints`].
+    fn reachable_endpoints(&self) -> Vec<PeerAddr> {
+        self.local_endpoints()
+    }
+
     /// Can this transport dial `addr`?
     fn supports(&self, addr: &PeerAddr) -> bool;
 
@@ -184,6 +191,47 @@ pub trait Transport: Send + Sync + 'static {
     /// Wait for the next admitted, fully authenticated incoming connection.
     /// Returns `None` after shutdown.
     async fn accept(&self) -> Option<Arc<dyn Connection>>;
+
+    async fn shutdown(&self);
+}
+
+/// Largest introduction request or response, in bytes. Chosen to fit one
+/// Bluetooth GATT attribute value.
+pub const MAX_INTRODUCTION_LEN: usize = 512;
+
+/// Answers introduction requests on behalf of the local device. Installed by
+/// the node, see [`Introducer::set_handler`].
+pub trait IntroductionHandler: Send + Sync + 'static {
+    /// The response to `request`. Both are opaque to the backend; their
+    /// format is defined in [`crate::intro`].
+    fn answer(&self, request: &[u8]) -> Vec<u8>;
+}
+
+/// A side channel over which a device that was discovered without a usable
+/// network address can be asked how to reach it.
+///
+/// Some discovery backends report addresses no transport can dial (Bluetooth
+/// LE reports the advertiser's radio address). An introducer understands such
+/// an address, carries one request to the device behind it and brings back
+/// the response. It is a courier only: the channel is neither encrypted nor
+/// authenticated by it, and nothing learned through it is trusted beyond
+/// "try these addresses" - who the device is gets settled by the transport
+/// handshake afterwards.
+#[async_trait]
+pub trait Introducer: Send + Sync + 'static {
+    /// Short backend name, e.g. `"ble"`.
+    fn name(&self) -> &'static str;
+
+    /// Can this introducer ask the device at `addr`?
+    fn supports(&self, addr: &PeerAddr) -> bool;
+
+    /// Install what answers incoming requests. Until one is installed
+    /// requests are not answered.
+    fn set_handler(&self, handler: Arc<dyn IntroductionHandler>);
+
+    /// Deliver `request` (at most [`MAX_INTRODUCTION_LEN`] bytes) to the
+    /// device at `addr` and return its response.
+    async fn ask(&self, addr: &PeerAddr, request: &[u8]) -> Result<Vec<u8>>;
 
     async fn shutdown(&self);
 }

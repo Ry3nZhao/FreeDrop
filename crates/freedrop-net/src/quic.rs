@@ -380,6 +380,23 @@ impl Transport for QuicTransport {
         vec![PeerAddr::Quic(self.local)]
     }
 
+    fn reachable_endpoints(&self) -> Vec<PeerAddr> {
+        if !self.local.ip().is_unspecified() {
+            return vec![PeerAddr::Quic(self.local)];
+        }
+        // Bound to every interface: one endpoint per interface address.
+        if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|interface| match interface.addr {
+                if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => Some(PeerAddr::Quic(
+                    SocketAddr::new(IpAddr::V4(v4.ip), self.local.port()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn supports(&self, addr: &PeerAddr) -> bool {
         // The socket is IPv4; see README for the IPv6 status.
         matches!(addr, PeerAddr::Quic(addr) if addr.is_ipv4() == self.local.is_ipv4())

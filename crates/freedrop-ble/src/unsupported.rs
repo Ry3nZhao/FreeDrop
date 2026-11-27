@@ -1,7 +1,9 @@
 //! Placeholder for platforms without a Bluetooth LE backend yet.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use freedrop_core::backend::{Announcement, Discovery, DiscoveryEvent};
+use freedrop_core::backend::{Announcement, Discovery, DiscoveryEvent, Introducer};
 use freedrop_core::{Error, Result};
 use tokio::sync::mpsc;
 
@@ -24,6 +26,11 @@ impl BleDiscovery {
 
     pub fn scanning(&self) -> bool {
         false
+    }
+
+    pub fn introducer(&self) -> Arc<dyn Introducer> {
+        // `new` never succeeds, so there is nobody to call this.
+        unreachable!("no Bluetooth LE backend on this platform")
     }
 }
 

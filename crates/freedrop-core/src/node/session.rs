@@ -8,7 +8,9 @@ use tracing::debug;
 
 use super::{Inner, clip, pair, sync, transfer};
 use crate::backend::{BiStream, ConnectOptions, Connection, PeerAddr};
+use crate::beacon;
 use crate::id::{DeviceId, PublicKey};
+use crate::intro;
 use crate::proto::{self, ErrorMsg, Hello, Message, close, errcode, kind};
 use crate::{Error, Result};
 
@@ -16,6 +18,9 @@ use crate::{Error, Result};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long the side that sent the last message waits for the peer to close.
 const LINGER: Duration = Duration::from_secs(3);
+/// Upper bound for asking a device how to reach it. Side channels are slow:
+/// a Bluetooth LE connection alone can take several seconds.
+const INTRODUCTION_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One way to reach a device.
 #[derive(Clone, Debug)]
@@ -24,7 +29,19 @@ pub(crate) struct Route {
     pub key: String,
     pub addrs: Vec<PeerAddr>,
     pub expected: Option<DeviceId>,
-    pub knock: Option<Vec<u8>>,
+    /// What knocks are made from: the group secret that recognised the
+    /// device and the nonce of its beacon.
+    pub knock: Option<([u8; 32], [u8; beacon::NONCE_LEN])>,
+}
+
+impl Route {
+    /// A new knock. Each is good for one attempt only, so every connection
+    /// and every introduction takes its own.
+    fn fresh_knock(&self) -> Option<Vec<u8>> {
+        let (secret, nonce) = self.knock.as_ref()?;
+        let server = self.expected.as_ref()?;
+        Some(beacon::make_knock(secret, server, nonce).to_vec())
+    }
 }
 
 /// An established connection after the `Hello` exchange.
@@ -107,6 +124,11 @@ impl Inner {
         if routes.is_empty() {
             return Err(Error::Offline);
         }
+        // Routes that need an introduction first are slower; keep them for
+        // when nothing else works.
+        let (direct, indirect): (Vec<Route>, Vec<Route>) =
+            routes.into_iter().partition(|route| self.dialable(route));
+        let routes = [direct, indirect].concat();
         let mut last = Error::Offline;
         for route in &routes {
             match self.connect_route(route).await {
@@ -117,13 +139,77 @@ impl Inner {
         Err(last)
     }
 
+    /// Does the route have an address a transport can dial as it is?
+    fn dialable(&self, route: &Route) -> bool {
+        route.addrs.iter().any(|addr| {
+            self.backends
+                .transports
+                .iter()
+                .any(|transport| transport.supports(addr))
+        })
+    }
+
+    /// Ask the device behind a route that has no dialable address how to
+    /// reach it.
+    async fn introduce(&self, route: &Route) -> Result<Vec<PeerAddr>> {
+        let mut last = Error::Transport("no transport can reach this device".into());
+        for introducer in &self.backends.introducers {
+            for addr in route.addrs.iter().filter(|addr| introducer.supports(addr)) {
+                let request = intro::Request {
+                    knock: route.fresh_knock(),
+                };
+                let asked = tokio::time::timeout(
+                    INTRODUCTION_TIMEOUT,
+                    introducer.ask(addr, &request.encode()),
+                )
+                .await
+                .unwrap_or(Err(Error::Timeout));
+                match asked.and_then(|response| intro::Response::decode(&response)) {
+                    Ok(intro::Response::Reachable(addrs)) if !addrs.is_empty() => {
+                        debug!("{} introduced {addrs:?}", introducer.name());
+                        return Ok(addrs.into_iter().map(PeerAddr::Quic).collect());
+                    }
+                    Ok(intro::Response::Reachable(_)) => {
+                        last = Error::Transport("the device is not on any network".into());
+                    }
+                    Ok(intro::Response::Refused) => {
+                        last = Error::Transport("the device refused the introduction".into());
+                    }
+                    Err(err) => {
+                        debug!("introduction over {} failed: {err}", introducer.name());
+                        last = err;
+                    }
+                }
+            }
+        }
+        Err(last)
+    }
+
     /// Connect along one route and greet the peer.
     pub(crate) async fn connect_route(self: &Arc<Self>, route: &Route) -> Result<Session> {
+        let result = self.connect_route_inner(route).await;
+        if matches!(result, Err(Error::Transport(_) | Error::Timeout)) {
+            // The announcement may be stale (device left without saying
+            // goodbye); ask the discovery backends to re-check it.
+            for discovery in &self.backends.discoveries {
+                discovery.suspect(&route.key).await;
+            }
+        }
+        result
+    }
+
+    async fn connect_route_inner(self: &Arc<Self>, route: &Route) -> Result<Session> {
+        let introduced;
+        let candidates = if self.dialable(route) {
+            &route.addrs
+        } else {
+            introduced = self.introduce(route).await?;
+            &introduced
+        };
         let attempt = async {
             let mut last = Error::Transport("no transport can reach this device".into());
             for transport in &self.backends.transports {
-                let addrs: Vec<PeerAddr> = route
-                    .addrs
+                let addrs: Vec<PeerAddr> = candidates
                     .iter()
                     .filter(|addr| transport.supports(addr))
                     .cloned()
@@ -133,7 +219,7 @@ impl Inner {
                 }
                 let options = ConnectOptions {
                     expected_peer: route.expected,
-                    knock: route.knock.clone(),
+                    knock: route.fresh_knock(),
                 };
                 match transport.connect(&addrs, options).await {
                     Ok(conn) => return self.greet(conn).await,
@@ -142,17 +228,9 @@ impl Inner {
             }
             Err(last)
         };
-        let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, attempt)
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, attempt)
             .await
-            .unwrap_or(Err(Error::Timeout));
-        if matches!(result, Err(Error::Transport(_) | Error::Timeout)) {
-            // The announcement may be stale (device left without saying
-            // goodbye); ask the discovery backends to re-check it.
-            for discovery in &self.backends.discoveries {
-                discovery.suspect(&route.key).await;
-            }
-        }
-        result
+            .unwrap_or(Err(Error::Timeout))
     }
 
     /// Initiator side of the `Hello` exchange.

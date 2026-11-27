@@ -256,7 +256,8 @@ cargo test -p freedrop-clipboard --test x11                                     
 - Android 端（`apps/desktop` 的 Android 目标）：已在一台真机上验证。系统的省电策略需要设为“无限制”，
   否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
 - 未实现：断点续传、无共同网络的直连。蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭，
-  只靠蓝牙看到的设备目前还连不上（见 `docs/PROTOCOL.md` 第 11 节）。
+  只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接，前提是两台设备在同一个网络里
+  （已在 Windows 和 Android 真机之间实测；没有共同网络时还连不上，见 `docs/PROTOCOL.md` 第 11 节）。
 - 图片剪贴板在 Android 与电脑之间尚未实测。
 - 只使用 IPv4。
 - 设备异常退出后，其他设备可能在一段时间内仍把它显示为在线（mDNS 缓存），向它发送失败后会被剔除。

@@ -20,6 +20,7 @@ pub mod error;
 pub mod group;
 pub mod id;
 pub mod identity;
+pub mod intro;
 pub mod memory;
 pub mod model;
 pub mod node;

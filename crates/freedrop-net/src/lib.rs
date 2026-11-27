@@ -30,10 +30,12 @@ pub struct NetConfig {
     pub port: u16,
     /// Local address to bind to.
     pub bind: IpAddr,
-    /// Also announce and look for devices over Bluetooth LE. Off by default:
-    /// devices found this way cannot be reached yet unless they are also
-    /// found on the network.
+    /// Also announce and look for devices over Bluetooth LE. Off by default
+    /// until it has been tried out on real devices.
     pub ble: bool,
+    /// Look for devices with mDNS. On by default; off is for testing other
+    /// discovery backends on a network where mDNS would find devices first.
+    pub mdns: bool,
 }
 
 impl Default for NetConfig {
@@ -42,6 +44,7 @@ impl Default for NetConfig {
             port: 0,
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             ble: false,
+            mdns: true,
         }
     }
 }
@@ -52,10 +55,19 @@ impl Default for NetConfig {
 pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> {
     let profile = Profile::open(profile)?;
     let transport = QuicTransport::bind(profile.identity(), SocketAddr::new(net.bind, net.port))?;
-    let mut discoveries: Vec<Arc<dyn Discovery>> = vec![Arc::new(MdnsDiscovery::new()?)];
+    let mut discoveries: Vec<Arc<dyn Discovery>> = Vec::new();
+    if net.mdns {
+        discoveries.push(Arc::new(MdnsDiscovery::new()?));
+    }
+    let mut introducers = Vec::new();
     if net.ble {
         match freedrop_ble::BleDiscovery::new() {
-            Ok(ble) => discoveries.push(Arc::new(ble)),
+            Ok(ble) => {
+                // Devices seen over Bluetooth only are asked for their
+                // network address over Bluetooth, too.
+                introducers.push(ble.introducer());
+                discoveries.push(Arc::new(ble));
+            }
             Err(err) => tracing::warn!("continuing without Bluetooth LE discovery: {err}"),
         }
     }
@@ -64,6 +76,7 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
         Backends {
             discoveries,
             transports: vec![transport],
+            introducers,
         },
     )
     .await

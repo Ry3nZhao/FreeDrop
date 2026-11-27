@@ -87,6 +87,7 @@ pub(crate) async fn run(
 
 struct Entry {
     address: u64,
+    payload: Vec<u8>,
     deadline: Instant,
 }
 
@@ -128,7 +129,8 @@ impl Tracker {
         let advert = Advert::decode(payload)?;
         // Only the bytes that were understood make up the key, so trailing
         // garbage cannot be used to flood the list with copies.
-        let key = key_for(&advert.encode());
+        let payload = advert.encode();
+        let key = key_for(&payload);
         let deadline = now + EXPIRY;
         if let Some(entry) = self.seen.get_mut(&key) {
             entry.deadline = deadline;
@@ -137,7 +139,14 @@ impl Tracker {
             }
             entry.address = address;
         } else {
-            self.seen.insert(key.clone(), Entry { address, deadline });
+            self.seen.insert(
+                key.clone(),
+                Entry {
+                    address,
+                    payload,
+                    deadline,
+                },
+            );
         }
         Some(DiscoveryEvent::Found(Sighting {
             key,
@@ -149,6 +158,14 @@ impl Tracker {
                 address: format_address(address),
             }],
         }))
+    }
+
+    /// The payload last heard from `address`, if the device is still around.
+    pub fn payload_from(&self, address: u64) -> Option<Vec<u8>> {
+        self.seen
+            .values()
+            .find(|entry| entry.address == address)
+            .map(|entry| entry.payload.clone())
     }
 
     /// Drop everything not heard from in time.

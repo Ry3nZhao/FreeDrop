@@ -53,9 +53,14 @@ struct Global {
     #[arg(long, global = true, value_name = "DIR")]
     download_dir: Option<PathBuf>,
     /// Also announce and look for devices over Bluetooth LE (experimental:
-    /// devices seen only this way are listed but cannot be reached yet).
+    /// devices seen only this way are asked for their network address over
+    /// Bluetooth, which needs a shared network).
     #[arg(long, global = true, env = "FREEDROP_BLE")]
     ble: bool,
+    /// Do not look for devices with mDNS (for testing Bluetooth discovery
+    /// on a network where mDNS would find them first).
+    #[arg(long, global = true, hide = true)]
+    no_mdns: bool,
     /// More log output on stderr (-v info, -vv debug, -vvv trace).
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -263,6 +268,7 @@ async fn start_node(global: &Global) -> Result<Node> {
         NetConfig {
             port: global.port,
             ble: global.ble,
+            mdns: !global.no_mdns,
             ..NetConfig::default()
         },
     )

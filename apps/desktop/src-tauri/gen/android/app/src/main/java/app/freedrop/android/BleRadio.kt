@@ -24,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelUuid
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ActivityCompat
@@ -41,8 +42,12 @@ import org.json.JSONObject
  * them whenever something changed. All state is confined to the main thread, which is also
  * where the system delivers the advertising and scan callbacks.
  *
- * Off unless enabled (see [enabled]): until devices found over Bluetooth can also be connected
- * to, the core is started without this backend and nothing here touches the radio.
+ * While it advertises it also accepts connections, if it may ([BleGatt]): that is how another
+ * device asks this one for its network address. Without the permission to connect the
+ * advertisement goes out as before, not connectable.
+ *
+ * Off unless enabled (see [enabled]): the core is then started without this backend and nothing
+ * here touches the radio.
  */
 @SuppressLint("MissingPermission") // checked in blocker(); calls are wrapped for the races that remain
 object BleRadio {
@@ -106,7 +111,7 @@ object BleRadio {
 
   private class Failure(val payload: ByteArray, val reason: String, val retryAt: Long)
 
-  private class Advert(val payload: ByteArray) : AdvertiseCallback() {
+  private class Advert(val payload: ByteArray, val connectable: Boolean) : AdvertiseCallback() {
     var onAir = false
 
     override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
@@ -194,6 +199,7 @@ object BleRadio {
           // dead - but see leftoverAdverts.
           advert?.let { leftoverAdverts += it }
           advert = null
+          BleGatt.forget()
           scan?.let { leftoverScans += it }
           scan = null
           advertFailure = null
@@ -279,8 +285,10 @@ object BleRadio {
     val wanted = payload
     advertBlocker = if (wanted == null) null else blocker(adapter, on, Manifest.permission.BLUETOOTH_ADVERTISE)
     val target = if (advertBlocker == null) wanted else null
+    // Connections are accepted while advertising, if the permission for it is there.
+    val connectable = BleGatt.serve(app, target != null && (Build.VERSION.SDK_INT < 31 || granted(Manifest.permission.BLUETOOTH_CONNECT)))
     advert?.let { current ->
-      if (target == null || !current.payload.contentEquals(target)) {
+      if (target == null || !current.payload.contentEquals(target) || current.connectable != connectable) {
         stopAdvertising(adapter, current)
         if (!enabled) leftoverAdverts += current
         advert = null
@@ -291,7 +299,7 @@ object BleRadio {
       val failure = advertFailure
       if (failure == null || failure.retryAt <= now) {
         advertFailure = null
-        startAdvertising(adapter!!, target, now)
+        startAdvertising(adapter!!, target, connectable, now)
       }
       advertFailure?.let { wakeAt = minOf(wakeAt, it.retryAt) }
     }
@@ -340,20 +348,20 @@ object BleRadio {
     report()
   }
 
-  private fun startAdvertising(adapter: BluetoothAdapter, payload: ByteArray, now: Long) {
+  private fun startAdvertising(adapter: BluetoothAdapter, payload: ByteArray, connectable: Boolean, now: Long) {
     try {
       val advertiser = adapter.bluetoothLeAdvertiser
       if (advertiser == null) {
         advertFailure = Failure(payload, "this device cannot advertise", now + RETRY_MS)
         return
       }
-      // Not connectable: there is nothing to connect to yet. No timeout: it runs until stopped.
+      // Connectable when the GATT server is open. No timeout: it runs until stopped.
       // Every 100 ms ("low latency"): a Windows scanner hears only a few percent of what is
       // sent, in bursts, and at 250 ms it lost sight of this device for more than 15 s.
       val settings = AdvertiseSettings.Builder()
         .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
         .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
-        .setConnectable(false)
+        .setConnectable(connectable)
         .setTimeout(0)
         .build()
       // The payload fills a legacy advertisement; no room for the device name or the TX power.
@@ -362,10 +370,10 @@ object BleRadio {
         .setIncludeTxPowerLevel(false)
         .addManufacturerData(COMPANY_ID, payload)
         .build()
-      val callback = Advert(payload)
+      val callback = Advert(payload, connectable)
       advert = callback
       advertiser.startAdvertising(settings, data, callback)
-      Log.i(Native.TAG, "ble: advertising ${payload.size} bytes: ${payload.joinToString("") { "%02x".format(it) }}")
+      Log.i(Native.TAG, "ble: advertising ${payload.size} bytes${if (connectable) " (connectable)" else ""}: ${payload.joinToString("") { "%02x".format(it) }}")
     } catch (e: Exception) {
       // Bluetooth went off or the permission was revoked between the check and the call.
       Log.w(Native.TAG, "ble: cannot advertise", e)
@@ -397,6 +405,9 @@ object BleRadio {
       val filter = ScanFilter.Builder()
         .setManufacturerData(COMPANY_ID, byteArrayOf(MAGIC), byteArrayOf(0xFF.toByte()))
         .build()
+      // And whoever advertises the FreeDrop GATT service: a device may accept connections at
+      // another address than the one its payload comes from (Windows does).
+      val servers = ScanFilter.Builder().setServiceUuid(ParcelUuid(BleGatt.SERVICE)).build()
       val settings = ScanSettings.Builder()
         .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
         .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
@@ -405,7 +416,7 @@ object BleRadio {
       val callback = Scan(scanner, now)
       scan = callback
       scanStarts.addLast(now)
-      scanner.startScan(listOf(filter), settings, callback)
+      scanner.startScan(listOf(filter, servers), settings, callback)
       Log.i(Native.TAG, "ble: scanning")
     } catch (e: Exception) {
       Log.w(Native.TAG, "ble: cannot scan", e)
@@ -424,13 +435,17 @@ object BleRadio {
   }
 
   private fun deliver(result: ScanResult) {
-    val data = result.scanRecord?.getManufacturerSpecificData(COMPANY_ID) ?: return
-    if (data.isEmpty() || data[0] != MAGIC) return
     val address = try {
       result.device.address.replace(":", "").toLong(16)
     } catch (_: Exception) {
       return
     }
+    val record = result.scanRecord ?: return
+    val data = record.getManufacturerSpecificData(COMPANY_ID)?.takeIf { it.isNotEmpty() && it[0] == MAGIC }
+    val server = record.serviceUuids?.any { it.uuid == BleGatt.SERVICE } == true
+    if (data == null && !server) return
+    BleGatt.heard(address, result.device, result.isConnectable, server, result.rssi)
+    if (data == null) return
     // Several lines a second per device: only with `adb shell setprop log.tag.FreeDrop VERBOSE`.
     if (Log.isLoggable(Native.TAG, Log.VERBOSE)) {
       Log.v(Native.TAG, "ble: heard ${data.size} bytes from ${result.device.address} at ${result.rssi} dBm")
@@ -440,6 +455,17 @@ object BleRadio {
     } catch (t: Throwable) {
       Log.w(Native.TAG, "ble: delivering an advertisement failed", t)
     }
+  }
+
+  /** `ble.exchange`: "<address as hex>:<bytes to write as hex>"; returns what was read, as hex. Core thread; blocks. */
+  fun exchange(request: String): String {
+    val (address, hex) = request.split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+    if (Build.VERSION.SDK_INT >= 31 && !granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+      throw IllegalStateException("the Nearby devices permission is missing")
+    }
+    val written = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    val answer = BleGatt.exchange(app, address.toLong(16), written)
+    return answer.joinToString("") { "%02x".format(it) }
   }
 
   // -------------------------------------------------------------------------- reporting
@@ -473,7 +499,7 @@ object BleRadio {
 
   private fun missingPermissions(): Array<String> {
     if (Build.VERSION.SDK_INT < 31) return emptyArray()
-    return arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_SCAN)
+    return arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
       .filter { !granted(it) }
       .toTypedArray()
   }
@@ -500,6 +526,7 @@ object BleRadio {
       .put("permission", if (missingPermissions().isEmpty()) "granted" else "denied")
       .put("advertising", if (engaged) advertising() else "off")
       .put("scanning", scan != null)
+      .put("connectable", advert?.connectable == true)
       .put("scanBlocker", scanBlocker ?: JSONObject.NULL)
   }
 

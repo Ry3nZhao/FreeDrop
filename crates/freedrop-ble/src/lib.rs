@@ -4,13 +4,15 @@
 //! find each other without sharing a network. The advertisement carries the
 //! same information as the mDNS announcement, squeezed into 24 bytes (see
 //! [`advert`]); it does not carry a network address. A device found this way
-//! is reported with a `ble` address, and reaching it takes a transport that
-//! can turn that into a link (planned: a GATT exchange that either reveals
-//! the peer's address on a shared network or sets up a Wi-Fi Direct group).
+//! is reported with a `ble` address and is asked for its network address
+//! over a short GATT connection (see [`gatt`]). Planned: setting up a Wi-Fi
+//! Direct group the same way when the devices share no network.
 //!
 //! * [`advert`] - the advertisement format, shared by all platforms.
 //! * [`tracker`] - turns the stream of received advertisements into
 //!   `Found` / `Lost` events.
+//! * [`gatt`] - the exchange that asks a device for its network address,
+//!   shared by all platforms.
 //! * [`BleDiscovery`] - the platform backend: WinRT on Windows; on Android
 //!   the [`bridge`] driven by the application's own radio (see
 //!   [`install_radio`]). Other platforms report that they are unsupported.
@@ -19,12 +21,15 @@
 
 pub mod advert;
 pub mod bridge;
+pub mod gatt;
 pub mod tracker;
 
 pub use bridge::{BridgedDiscovery, Radio, RadioSink};
 
 #[cfg(windows)]
 mod winrt;
+#[cfg(windows)]
+mod winrt_gatt;
 #[cfg(windows)]
 pub use winrt::BleDiscovery;
 

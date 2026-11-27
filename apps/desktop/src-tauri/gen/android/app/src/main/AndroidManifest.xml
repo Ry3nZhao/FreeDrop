@@ -16,13 +16,14 @@
         tools:targetApi="33" />
     <!-- Bluetooth LE discovery (experimental, off by default; docs/ANDROID.md). Runtime permissions
          of the same "Nearby devices" group on Android 12+. Scan results are only used to find
-         FreeDrop devices, never to derive location. BLUETOOTH_CONNECT is not requested: nothing
-         connects over Bluetooth yet. -->
+         FreeDrop devices, never to derive location. BLUETOOTH_CONNECT is for the short unpaired
+         connection over which two devices tell each other their network address. -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="31" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Android 10 / 11: advertising takes the old install-time pair. Scanning would take the
          location permission there, so those versions advertise but do not scan. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />

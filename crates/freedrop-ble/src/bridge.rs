@@ -7,6 +7,10 @@
 //! (advertise this payload, scan or do not) and reports back through the
 //! [`RadioSink`] it is given.
 //!
+//! The radio also carries the GATT exchange of [`crate::gatt`]: while it
+//! advertises it accepts connections and passes what clients write and read
+//! to the sink, and it connects out when asked to ([`Radio::exchange`]).
+//!
 //! The radio is expected to follow its commands as well as it can and to
 //! keep doing so on its own: if Bluetooth is switched off or a permission is
 //! missing it reports that through the sink and resumes when the obstacle is
@@ -17,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use freedrop_core::backend::{Announcement, Discovery, DiscoveryEvent};
+use freedrop_core::backend::{Announcement, Discovery, DiscoveryEvent, Introducer};
 use freedrop_core::{Error, Result};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -25,6 +29,7 @@ use tracing::{debug, warn};
 
 use crate::AdvertisingStatus;
 use crate::advert::Advert;
+use crate::gatt::{BleIntroducer, Exchanges, GattClient};
 use crate::tracker::{self, Reception, ScanState, lock};
 
 /// The platform's Bluetooth LE advertiser and scanner.
@@ -45,10 +50,46 @@ pub trait Radio: Send + Sync + 'static {
     /// [`crate::advert::COMPANY_ID`] starts with [`crate::advert::MAGIC`],
     /// or stop scanning.
     fn scan(&self, on: bool) -> std::result::Result<(), String>;
+
+    /// Connect to the device at `address`, write `written` to the FreeDrop
+    /// characteristic ([`crate::gatt`]), read the characteristic back and
+    /// disconnect. Blocks, and gives up on its own after a few seconds.
+    fn exchange(&self, _address: u64, _written: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        Err("this radio cannot connect to other devices".into())
+    }
+
+    /// Whether advertisements from `address` accept connections, if known.
+    fn connectable(&self, _address: u64) -> Option<bool> {
+        None
+    }
+
+    /// Addresses recently seen advertising [`crate::gatt::SERVICE_UUID`],
+    /// nearest first.
+    fn servers(&self) -> Vec<u64> {
+        Vec::new()
+    }
+}
+
+/// The radio as the client half of [`crate::gatt`].
+struct RadioClient(Arc<dyn Radio>);
+
+impl GattClient for RadioClient {
+    fn exchange(&self, address: u64, written: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        self.0.exchange(address, written)
+    }
+
+    fn connectable(&self, address: u64) -> Option<bool> {
+        self.0.connectable(address)
+    }
+
+    fn servers(&self) -> Vec<u64> {
+        self.0.servers()
+    }
 }
 
 struct Shared {
     scan: Arc<ScanState>,
+    exchanges: Arc<Exchanges>,
     advertising: Mutex<AdvertisingStatus>,
     scanning: AtomicBool,
     /// Where receptions go while discovery is started.
@@ -99,6 +140,24 @@ impl RadioSink {
             debug!("scanning: {on}");
         }
     }
+
+    /// A connected device wrote `bytes` at `offset` of the FreeDrop
+    /// characteristic. `client` names the connection. Returns whether the
+    /// write is to be acknowledged or rejected.
+    pub fn written(&self, client: &str, offset: usize, bytes: &[u8]) -> bool {
+        self.0.exchanges.written(client, offset, bytes)
+    }
+
+    /// A connected device reads the FreeDrop characteristic from `offset`:
+    /// the bytes to send it.
+    pub fn read(&self, client: &str, offset: usize) -> Vec<u8> {
+        self.0.exchanges.read(client, offset)
+    }
+
+    /// The connection named `client` ended.
+    pub fn gone(&self, client: &str) {
+        self.0.exchanges.gone(client);
+    }
 }
 
 /// Bluetooth LE implementation of [`Discovery`] on top of a [`Radio`].
@@ -113,8 +172,10 @@ impl BridgedDiscovery {
     /// Prepare the backend. The radio gets its sink right away and its first
     /// command with [`Discovery::start`] or [`Discovery::announce`].
     pub fn with_radio(radio: Arc<dyn Radio>) -> Self {
+        let scan: Arc<ScanState> = Arc::default();
         let shared = Arc::new(Shared {
-            scan: Arc::default(),
+            exchanges: Arc::new(Exchanges::new(scan.clone())),
+            scan,
             advertising: Mutex::new(AdvertisingStatus::Off),
             scanning: AtomicBool::new(false),
             receptions: Mutex::new(None),
@@ -136,6 +197,16 @@ impl BridgedDiscovery {
     /// Is the scanner running?
     pub fn scanning(&self) -> bool {
         self.shared.scanning.load(Ordering::SeqCst)
+    }
+
+    /// The side channel to devices found by this backend: asks them over a
+    /// Bluetooth connection how to reach them, and answers when asked.
+    pub fn introducer(&self) -> Arc<dyn Introducer> {
+        Arc::new(BleIntroducer::new(
+            self.shared.scan.clone(),
+            self.shared.exchanges.clone(),
+            Arc::new(RadioClient(self.radio.clone())),
+        ))
     }
 }
 

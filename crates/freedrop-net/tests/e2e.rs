@@ -45,11 +45,14 @@ impl Peer {
         )
         .unwrap();
         let addr = transport.local_addr();
+        let discovery = hub.discovery();
+        let introducer = discovery.introducer();
         let node = Node::start(
             profile,
             Backends {
-                discoveries: vec![Arc::new(hub.discovery())],
+                discoveries: vec![Arc::new(discovery)],
                 transports: vec![transport],
+                introducers: vec![Arc::new(introducer)],
             },
         )
         .await
@@ -1057,6 +1060,56 @@ async fn strangers_cannot_connect_in_mine_mode_or_pair_without_a_code() {
         .await
         .unwrap();
     assert_eq!(bob.finished(text_id).await.state, TransferState::Done);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_found_without_an_address_are_asked_for_one() {
+    use freedrop_core::backend::{Introducer, PeerAddr};
+    use freedrop_core::intro::{Request, Response};
+
+    // Like Bluetooth LE: sightings say who is there but not where.
+    let hub = MemoryHub::without_addresses();
+    let mut alice = Peer::start(&hub, "Alice").await;
+    let mut bob = Peer::start(&hub, "Bob").await;
+
+    // Pairing works through an introduction (the host admits everyone while
+    // it shows a code) ...
+    pair(&mut alice, &mut bob).await;
+    let after_pairing = hub.introductions();
+    assert!(after_pairing > 0);
+
+    // ... and so does a transfer in `mine` mode, where both the introduction
+    // and the connection after it need a knock of their own.
+    let id = bob
+        .node
+        .send_text(alice.id(), "over the side channel".into())
+        .await
+        .unwrap();
+    assert_eq!(bob.finished(id).await.state, TransferState::Done);
+    assert_eq!(alice.finished(id).await.state, TransferState::Done);
+    assert!(hub.introductions() > after_pairing);
+
+    // A stranger asking gets nothing in `mine` mode, with or without a
+    // made-up knock.
+    let stranger = hub.discovery().introducer();
+    let ask = async |participant: &str, knock: Option<Vec<u8>>| {
+        let addr = PeerAddr::Other {
+            transport: "memory".into(),
+            address: participant.into(),
+        };
+        let response = stranger.ask(&addr, &Request { knock }.encode()).await;
+        Response::decode(&response.unwrap()).unwrap()
+    };
+    for participant in ["1", "2"] {
+        for knock in [None, Some(vec![0x42u8; 24])] {
+            assert_eq!(ask(participant, knock).await, Response::Refused);
+        }
+    }
+
+    // Visible to everyone, Alice (the first participant) tells where she is.
+    alice.node.set_visibility(Visibility::Everyone);
+    assert_eq!(ask("1", None).await, Response::Reachable(vec![alice.addr]));
+    assert_eq!(ask("2", None).await, Response::Refused);
 }
 
 // ------------------------------------------------------------- clipboard

@@ -7,7 +7,8 @@ import org.json.JSONObject
 /**
  * The bridge to the Rust side (src-tauri/src/android.rs).
  *
- *   Kotlin -> Rust   [start], [toCore], [clipboardCopied], [clipboardImage], [bleReceived], [bleStatus]
+ *   Kotlin -> Rust   [start], [toCore], [clipboardCopied], [clipboardImage], [bleReceived], [bleStatus],
+ *                    [bleWritten], [bleRead], [bleGone]
  *   Rust -> Kotlin   [fromCore]
  *
  * Payloads are JSON or plain strings. The core runs in this process for as long as the process
@@ -35,6 +36,12 @@ object Native {
   @JvmStatic external fun bleReceived(payload: ByteArray, address: Long)
   /** What the radio does: "off" | "starting" | "on" | "failed: reason", and whether it scans. */
   @JvmStatic external fun bleStatus(advertising: String, scanning: Boolean)
+  /** GATT server: `client` wrote `value` at `offset` of the characteristic. False: reject the write. */
+  @JvmStatic external fun bleWritten(client: String, offset: Int, value: ByteArray): Boolean
+  /** GATT server: what `client` gets when it reads the characteristic from `offset`. */
+  @JvmStatic external fun bleRead(client: String, offset: Int): ByteArray?
+  /** GATT server: `client` disconnected. */
+  @JvmStatic external fun bleGone(client: String)
 
   fun start(context: Context, dataDir: String, incomingDir: String, deviceName: String) {
     app = context.applicationContext
@@ -91,6 +98,9 @@ object Native {
       "clip.clear" -> ClipboardBridge.clearOwn().let { "" }
       "ble.advertise" -> BleRadio.advertise(payload).let { "" }
       "ble.scan" -> BleRadio.scan(payload == "1").let { "" }
+      "ble.exchange" -> BleRadio.exchange(payload)
+      "ble.connectable" -> BleGatt.connectable(payload.toLong(16))
+      "ble.servers" -> BleGatt.servers()
       "ui.status" -> Ui.status(app).toString()
       "ui.action" -> Ui.action(payload).let { "" }
       "ui.take_share" -> ShareInbox.take()

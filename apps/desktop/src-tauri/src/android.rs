@@ -9,7 +9,9 @@
 //!
 //!   Kotlin -> Rust   `Native.start(config)`, `Native.toCore(kind, payload)`,
 //!                    `Native.clipboardCopied(text, png, sensitive)`, `Native.clipboardImage(token)`,
-//!                    `Native.bleReceived(payload, address)`, `Native.bleStatus(advertising, scanning)`
+//!                    `Native.bleReceived(payload, address)`, `Native.bleStatus(advertising, scanning)`,
+//!                    `Native.bleWritten(client, offset, value)`, `Native.bleRead(client, offset)`,
+//!                    `Native.bleGone(client)`
 //!   Rust -> Kotlin   `Native.fromCore(kind, payload): String`   (see [`call`])
 //!
 //! Payloads are JSON or plain strings; clipboard images travel as byte arrays.
@@ -27,7 +29,7 @@ use freedrop_core::{
 };
 use freedrop_net::NetConfig;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -141,6 +143,31 @@ impl Radio for KotlinRadio {
 
     fn scan(&self, on: bool) -> Result<(), String> {
         call("ble.scan", if on { "1" } else { "0" }).map(drop)
+    }
+
+    /// Blocks until `BleGatt.exchange` is through (a few seconds at most).
+    fn exchange(&self, address: u64, written: &[u8]) -> Result<Vec<u8>, String> {
+        let hex: String = written.iter().map(|byte| format!("{byte:02x}")).collect();
+        let answer = call("ble.exchange", &format!("{address:012x}:{hex}"))?;
+        (0..answer.len() / 2)
+            .map(|at| u8::from_str_radix(&answer[at * 2..at * 2 + 2], 16).map_err(|e| e.to_string()))
+            .collect()
+    }
+
+    fn connectable(&self, address: u64) -> Option<bool> {
+        match call("ble.connectable", &format!("{address:012x}")).ok()?.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }
+    }
+
+    fn servers(&self) -> Vec<u64> {
+        call("ble.servers", "")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|address| u64::from_str_radix(address, 16).ok())
+            .collect()
     }
 }
 
@@ -526,6 +553,56 @@ pub extern "system" fn Java_app_freedrop_android_Native_bleReceived<'l>(
     if let Ok(payload) = env.convert_byte_array(&payload) {
         let _ = catch_unwind(AssertUnwindSafe(|| sink.received(&payload, address as u64)));
     }
+}
+
+/// `Native.bleWritten(client: String, offset: Int, value: ByteArray): Boolean` - a connected
+/// device wrote to the FreeDrop characteristic.
+#[no_mangle]
+pub extern "system" fn Java_app_freedrop_android_Native_bleWritten<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    client: JString<'l>,
+    offset: jint,
+    value: JByteArray<'l>,
+) -> jboolean {
+    let Some(sink) = BLE_SINK.get() else { return 0 };
+    let client = java_string(&mut env, &client);
+    let (Ok(offset), false) = (usize::try_from(offset), value.is_null()) else { return 0 };
+    let Ok(value) = env.convert_byte_array(&value) else { return 0 };
+    let accepted = catch_unwind(AssertUnwindSafe(|| sink.written(&client, offset, &value))).unwrap_or(false);
+    jboolean::from(accepted)
+}
+
+/// `Native.bleRead(client: String, offset: Int): ByteArray?` - a connected device reads the
+/// FreeDrop characteristic.
+#[no_mangle]
+pub extern "system" fn Java_app_freedrop_android_Native_bleRead<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    client: JString<'l>,
+    offset: jint,
+) -> jbyteArray {
+    let client = java_string(&mut env, &client);
+    let value = BLE_SINK
+        .get()
+        .zip(usize::try_from(offset).ok())
+        .and_then(|(sink, offset)| catch_unwind(AssertUnwindSafe(|| sink.read(&client, offset))).ok());
+    match value.and_then(|value| env.byte_array_from_slice(&value).ok()) {
+        Some(array) => array.into_raw(),
+        None => JObject::null().into_raw(),
+    }
+}
+
+/// `Native.bleGone(client: String)` - a connected device disconnected.
+#[no_mangle]
+pub extern "system" fn Java_app_freedrop_android_Native_bleGone<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    client: JString<'l>,
+) {
+    let Some(sink) = BLE_SINK.get() else { return };
+    let client = java_string(&mut env, &client);
+    let _ = catch_unwind(AssertUnwindSafe(|| sink.gone(&client)));
 }
 
 /// `Native.bleStatus(advertising: String, scanning: Boolean)` - what the radio does now;

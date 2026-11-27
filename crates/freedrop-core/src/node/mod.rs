@@ -21,14 +21,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::backend::{
-    AdIdentity, AdmissionGate, Announcement, Discovery, DiscoveryEvent, PeerAddr, Sighting,
-    Transport,
+    AdIdentity, AdmissionGate, Announcement, Discovery, DiscoveryEvent, IntroductionHandler,
+    Introducer, PeerAddr, Sighting, Transport,
 };
 use crate::beacon::{self, Beacon};
 use crate::clipboard::{ClipboardBackend, ClipboardConfig, ClipboardStatus};
 use crate::group::{Group, MemberHint};
 use crate::id::{DeviceId, TransferId};
 use crate::identity::Identity;
+use crate::intro;
 use crate::model::{
     Device, DeviceKind, Event, PairingState, SelfInfo, Settings, Transfer, Trust, Visibility,
     VisibilityState,
@@ -57,6 +58,8 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 pub struct Backends {
     pub discoveries: Vec<Arc<dyn Discovery>>,
     pub transports: Vec<Arc<dyn Transport>>,
+    /// Side channels for devices discovered without a network address.
+    pub introducers: Vec<Arc<dyn Introducer>>,
 }
 
 /// A running FreeDrop node. Cheap to clone; all clones share one node.
@@ -152,6 +155,18 @@ impl AdmissionGate for Gate {
     }
 }
 
+struct Introductions(Weak<Inner>);
+
+impl IntroductionHandler for Introductions {
+    fn answer(&self, request: &[u8]) -> Vec<u8> {
+        let response = match self.0.upgrade() {
+            Some(inner) => inner.introduce_self(request),
+            None => intro::Response::Refused,
+        };
+        response.encode()
+    }
+}
+
 impl Node {
     /// Start a node on top of an opened profile and a set of backends.
     ///
@@ -224,6 +239,10 @@ impl Node {
                     }
                 }
             });
+        }
+
+        for introducer in &inner.backends.introducers {
+            introducer.set_handler(Arc::new(Introductions(Arc::downgrade(&inner))));
         }
 
         let (tx, rx) = mpsc::channel(256);
@@ -486,6 +505,9 @@ impl Node {
         for discovery in &self.inner.backends.discoveries {
             discovery.shutdown().await;
         }
+        for introducer in &self.inner.backends.introducers {
+            introducer.shutdown().await;
+        }
         for transport in &self.inner.backends.transports {
             transport.shutdown().await;
         }
@@ -735,9 +757,7 @@ impl Inner {
                     key: entry.sighting.key.clone(),
                     addrs: entry.sighting.addrs.clone(),
                     expected: Some(*id),
-                    knock: resolved
-                        .knock
-                        .map(|(secret, nonce)| beacon::make_knock(&secret, id, &nonce).to_vec()),
+                    knock: resolved.knock,
                 })
             })
             .collect()
@@ -921,6 +941,29 @@ impl Inner {
     }
 
     // ------------------------------------------------- admission, announce
+
+    /// Answer "how can I reach you?" (see [`intro`]). Whoever would be let
+    /// in for a connection is told the endpoints; everybody else learns
+    /// nothing.
+    fn introduce_self(&self, request: &[u8]) -> intro::Response {
+        let Ok(request) = intro::Request::decode(request) else {
+            return intro::Response::Refused;
+        };
+        if !self.admit(request.knock.as_deref()) {
+            return intro::Response::Refused;
+        }
+        let addrs = self
+            .backends
+            .transports
+            .iter()
+            .flat_map(|transport| transport.reachable_endpoints())
+            .filter_map(|endpoint| match endpoint {
+                PeerAddr::Quic(addr) if !addr.ip().is_unspecified() => Some(addr),
+                _ => None,
+            })
+            .collect();
+        intro::Response::Reachable(addrs)
+    }
 
     fn admit(&self, knock: Option<&[u8]>) -> bool {
         let now = now_unix_ms();

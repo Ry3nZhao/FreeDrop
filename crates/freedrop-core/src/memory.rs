@@ -4,6 +4,11 @@
 //! other's announcements immediately. Useful for tests and for embedding
 //! several nodes in one process; it also serves as the smallest possible
 //! example of a [`Discovery`] implementation.
+//!
+//! A hub made with [`MemoryHub::without_addresses`] behaves like Bluetooth
+//! LE: sightings carry no network address, only `memory:<participant>`, and
+//! the [`MemoryIntroducer`] of [`MemoryDiscovery::introducer`] is needed to
+//! ask a participant for its endpoints.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -12,8 +17,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use crate::Result;
-use crate::backend::{Announcement, Discovery, DiscoveryEvent, PeerAddr, Sighting};
+use crate::backend::{
+    Announcement, Discovery, DiscoveryEvent, IntroductionHandler, Introducer, PeerAddr, Sighting,
+};
+use crate::{Error, Result};
+
+/// Transport name of the addresses a hub without addresses reports.
+const TRANSPORT: &str = "memory";
 
 #[derive(Default)]
 struct HubState {
@@ -22,6 +32,11 @@ struct HubState {
     /// new sighting key like real backends do.
     announcements: HashMap<u64, (u64, Announcement)>,
     listeners: HashMap<u64, mpsc::Sender<DiscoveryEvent>>,
+    /// Report `memory:<participant>` instead of the announced endpoints.
+    without_addresses: bool,
+    handlers: HashMap<u64, Arc<dyn IntroductionHandler>>,
+    /// Requests carried by the introducers, for tests to inspect.
+    introductions: u64,
 }
 
 /// Shared medium connecting [`MemoryDiscovery`] instances.
@@ -33,6 +48,18 @@ pub struct MemoryHub {
 impl MemoryHub {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A hub whose sightings carry no network address.
+    pub fn without_addresses() -> Self {
+        let hub = Self::default();
+        hub.state.lock().unwrap().without_addresses = true;
+        hub
+    }
+
+    /// How many introduction requests were carried so far.
+    pub fn introductions(&self) -> u64 {
+        self.state.lock().unwrap().introductions
     }
 
     /// Create a participant.
@@ -56,13 +83,19 @@ fn key(participant: u64, serial: u64) -> String {
     format!("memory:{participant}:{serial}")
 }
 
-fn sighting(participant: u64, serial: u64, announcement: &Announcement) -> Sighting {
-    Sighting {
-        key: key(participant, serial),
-        identity: announcement.identity.clone(),
-        pairing: announcement.pairing,
-        proto: announcement.proto,
-        addrs: announcement
+fn sighting(
+    participant: u64,
+    serial: u64,
+    announcement: &Announcement,
+    without_addresses: bool,
+) -> Sighting {
+    let addrs = if without_addresses {
+        vec![PeerAddr::Other {
+            transport: TRANSPORT.into(),
+            address: participant.to_string(),
+        }]
+    } else {
+        announcement
             .endpoints
             .iter()
             .map(|endpoint| match endpoint {
@@ -72,7 +105,68 @@ fn sighting(participant: u64, serial: u64, announcement: &Announcement) -> Sight
                 ),
                 other => other.clone(),
             })
-            .collect(),
+            .collect()
+    };
+    Sighting {
+        key: key(participant, serial),
+        identity: announcement.identity.clone(),
+        pairing: announcement.pairing,
+        proto: announcement.proto,
+        addrs,
+    }
+}
+
+impl MemoryDiscovery {
+    /// The side channel to the other participants of the hub.
+    pub fn introducer(&self) -> MemoryIntroducer {
+        MemoryIntroducer {
+            hub: self.hub.clone(),
+            id: self.id,
+        }
+    }
+}
+
+/// Carries introduction requests between the participants of a
+/// [`MemoryHub`].
+pub struct MemoryIntroducer {
+    hub: MemoryHub,
+    id: u64,
+}
+
+#[async_trait]
+impl Introducer for MemoryIntroducer {
+    fn name(&self) -> &'static str {
+        TRANSPORT
+    }
+
+    fn supports(&self, addr: &PeerAddr) -> bool {
+        matches!(addr, PeerAddr::Other { transport, .. } if transport == TRANSPORT)
+    }
+
+    fn set_handler(&self, handler: Arc<dyn IntroductionHandler>) {
+        self.hub.state.lock().unwrap().handlers.insert(self.id, handler);
+    }
+
+    async fn ask(&self, addr: &PeerAddr, request: &[u8]) -> Result<Vec<u8>> {
+        let handler = {
+            let mut state = self.hub.state.lock().unwrap();
+            state.introductions += 1;
+            match addr {
+                PeerAddr::Other { address, .. } => address
+                    .parse()
+                    .ok()
+                    .and_then(|participant: u64| state.handlers.get(&participant).cloned()),
+                _ => None,
+            }
+        };
+        match handler {
+            Some(handler) => Ok(handler.answer(request)),
+            None => Err(Error::Transport("no such participant".into())),
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.hub.state.lock().unwrap().handlers.remove(&self.id);
     }
 }
 
@@ -97,6 +191,7 @@ impl Discovery for MemoryDiscovery {
                     *participant,
                     *serial,
                     announcement,
+                    state.without_addresses,
                 )));
             }
         }
@@ -117,7 +212,12 @@ impl Discovery for MemoryDiscovery {
             let serial = previous.as_ref().map_or(1, |(serial, _)| serial + 1);
             deliver(
                 &others,
-                DiscoveryEvent::Found(sighting(self.id, serial, &announcement)),
+                DiscoveryEvent::Found(sighting(
+                    self.id,
+                    serial,
+                    &announcement,
+                    state.without_addresses,
+                )),
             );
             state.announcements.insert(self.id, (serial, announcement));
         }

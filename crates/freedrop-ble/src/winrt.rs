@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use freedrop_core::backend::{Announcement, Discovery, DiscoveryEvent};
+use freedrop_core::backend::{Announcement, Discovery, DiscoveryEvent, Introducer};
 use freedrop_core::{Error, Result};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -25,23 +25,25 @@ use windows::Devices::Bluetooth::Advertisement::{
 use windows::Devices::Bluetooth::BluetoothError;
 use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
-use windows::core::Ref;
+use windows::core::{GUID, Ref};
 
 use crate::AdvertisingStatus;
 use crate::advert::{Advert, COMPANY_ID, MAGIC};
+use crate::gatt::{BleIntroducer, Exchanges, SERVICE_UUID};
 use crate::tracker::{self, Reception, ScanState, lock};
+use crate::winrt_gatt::{GattServer, Peers, WinClient, sync_server};
 
 fn discovery_error(err: windows::core::Error) -> Error {
     Error::Discovery(format!("Bluetooth: {}", err.message()))
 }
 
-fn to_buffer(bytes: &[u8]) -> windows::core::Result<IBuffer> {
+pub(crate) fn to_buffer(bytes: &[u8]) -> windows::core::Result<IBuffer> {
     let writer = DataWriter::new()?;
     writer.WriteBytes(bytes)?;
     writer.DetachBuffer()
 }
 
-fn from_buffer(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
+pub(crate) fn from_buffer(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
     let mut bytes = vec![0u8; buffer.Length()? as usize];
     if !bytes.is_empty() {
         DataReader::FromBuffer(buffer)?.ReadBytes(&mut bytes)?;
@@ -68,6 +70,10 @@ struct Shared {
     /// Counts publishers, so that a late status report of a replaced one
     /// cannot overwrite the status of its successor.
     generation: AtomicU64,
+    /// Advertisers that matter for connecting, see [`crate::gatt`].
+    peers: Arc<Peers>,
+    exchanges: Arc<Exchanges>,
+    server: Mutex<Option<GattServer>>,
 }
 
 /// Bluetooth LE implementation of [`Discovery`].
@@ -83,11 +89,15 @@ impl BleDiscovery {
     /// Prepare the backend. Nothing touches the radio before
     /// [`Discovery::start`] or [`Discovery::announce`].
     pub fn new() -> Result<Self> {
+        let scan: Arc<ScanState> = Arc::default();
         Ok(BleDiscovery {
             shared: Arc::new(Shared {
-                scan: Arc::default(),
+                exchanges: Arc::new(Exchanges::new(scan.clone())),
+                scan,
                 advertising: Mutex::new(AdvertisingStatus::Off),
                 generation: AtomicU64::new(0),
+                peers: Arc::default(),
+                server: Mutex::new(None),
             }),
             publisher: Mutex::new(None),
             watcher: Mutex::new(None),
@@ -99,6 +109,25 @@ impl BleDiscovery {
     /// What the radio is doing with our advertisement.
     pub fn advertising_status(&self) -> AdvertisingStatus {
         lock(&self.shared.advertising).clone()
+    }
+
+    /// The side channel to devices found by this backend: asks them over a
+    /// Bluetooth connection how to reach them, and answers when asked.
+    pub fn introducer(&self) -> Arc<dyn Introducer> {
+        Arc::new(BleIntroducer::new(
+            self.shared.scan.clone(),
+            self.shared.exchanges.clone(),
+            Arc::new(WinClient(self.shared.peers.clone())),
+        ))
+    }
+
+    /// Accept Bluetooth connections while there is something to announce.
+    async fn sync_server(&self, on: bool) {
+        let shared = self.shared.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            sync_server(&shared.server, &shared.exchanges, on);
+        })
+        .await;
     }
 
     /// Is the scanner running?
@@ -121,19 +150,34 @@ impl BleDiscovery {
         // which is too close to `tracker::EXPIRY`. Measured against a phone
         // advertising every 250 ms: 9-17 receptions in 30 s with a filter,
         // 41-64 without. So everything is received and sorted out below.
+        let peers = self.shared.peers.clone();
+        let service = GUID::from_u128(SERVICE_UUID);
         watcher.Received(&TypedEventHandler::new(
             move |_, args: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
                 let args = args.ok()?;
                 let address = args.BluetoothAddress()?;
-                let sections = args
-                    .Advertisement()?
-                    .GetManufacturerDataByCompanyId(COMPANY_ID)?;
-                for section in sections {
+                let advertisement = args.Advertisement()?;
+                let mut ours = false;
+                for section in advertisement.GetManufacturerDataByCompanyId(COMPANY_ID)? {
                     let payload = from_buffer(&section.Data()?)?;
                     // 0xFFFF is anybody's test identifier.
                     if payload.first() == Some(&MAGIC) {
+                        ours = true;
                         let _ = receptions.send((payload, address));
                     }
+                }
+                let server = advertisement
+                    .ServiceUuids()?
+                    .into_iter()
+                    .any(|uuid| uuid == service);
+                if ours || server {
+                    peers.heard(
+                        address,
+                        args.BluetoothAddressType()?,
+                        args.IsConnectable().unwrap_or(false),
+                        server,
+                        args.RawSignalStrengthInDBm().unwrap_or(i16::MIN),
+                    );
                 }
                 Ok(())
             },
@@ -233,6 +277,7 @@ impl Discovery for BleDiscovery {
             *lock(&self.shared.advertising) = AdvertisingStatus::Off;
             let _ = previous.Stop();
         }
+        let announcing = payload.is_some();
         if let Some(payload) = payload {
             match self.start_publisher(&payload) {
                 Ok(publisher) => *lock(&self.publisher) = Some(publisher),
@@ -240,10 +285,12 @@ impl Discovery for BleDiscovery {
                     let err = discovery_error(err);
                     *lock(&self.shared.scan.own) = None;
                     *lock(&self.shared.advertising) = AdvertisingStatus::Failed(err.to_string());
+                    self.sync_server(false).await;
                     return Err(err);
                 }
             }
         }
+        self.sync_server(announcing).await;
         Ok(())
     }
 
@@ -258,6 +305,7 @@ impl Discovery for BleDiscovery {
         }
         *lock(&self.shared.scan.own) = None;
         *lock(&self.shared.advertising) = AdvertisingStatus::Off;
+        self.sync_server(false).await;
         if let Some(watcher) = lock(&self.watcher).take() {
             let _ = watcher.Stop();
         }
