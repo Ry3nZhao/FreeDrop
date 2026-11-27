@@ -1,9 +1,9 @@
 //! Windows backend on the WinRT Bluetooth LE advertisement API.
 //!
 //! The publisher puts the payload on air as manufacturer specific data; the
-//! watcher asks the controller for advertisements that start with FreeDrop's
-//! company ID and magic byte, so foreign traffic never reaches this process.
-//! Neither needs pairing, a connection or elevated rights.
+//! watcher listens to all advertisements and keeps those carrying FreeDrop's
+//! company ID and magic byte. Neither needs pairing, a connection or
+//! elevated rights.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,8 +16,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::warn;
 use windows::Devices::Bluetooth::Advertisement::{
-    BluetoothLEAdvertisementBytePattern, BluetoothLEAdvertisementPublisher,
-    BluetoothLEAdvertisementPublisherStatus,
+    BluetoothLEAdvertisementPublisher, BluetoothLEAdvertisementPublisherStatus,
     BluetoothLEAdvertisementPublisherStatusChangedEventArgs,
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
     BluetoothLEAdvertisementWatcherStatus, BluetoothLEAdvertisementWatcherStoppedEventArgs,
@@ -31,9 +30,6 @@ use windows::core::Ref;
 use crate::AdvertisingStatus;
 use crate::advert::{Advert, COMPANY_ID, MAGIC};
 use crate::tracker::{self, Reception, ScanState, lock};
-
-/// Advertising data type "manufacturer specific data".
-const AD_TYPE_MANUFACTURER: u8 = 0xFF;
 
 fn discovery_error(err: windows::core::Error) -> Error {
     Error::Discovery(format!("Bluetooth: {}", err.message()))
@@ -118,31 +114,13 @@ impl BleDiscovery {
     ) -> windows::core::Result<BluetoothLEAdvertisementWatcher> {
         let watcher = BluetoothLEAdvertisementWatcher::new()?;
         // The payload is in the advertisement itself; no scan requests needed.
-        watcher.SetScanningMode(BluetoothLEScanningMode::Active)?;
-        let [low, high] = COMPANY_ID.to_le_bytes();
-        let pattern = BluetoothLEAdvertisementBytePattern::Create(
-            AD_TYPE_MANUFACTURER,
-            0,
-            &to_buffer(&[low, high, MAGIC])?,
-        )?;
-        watcher
-            .AdvertisementFilter()?
-            .BytePatterns()?
-            .Append(&pattern)?;
-        if std::env::var_os("FREEDROP_BLE_NOFILTER").is_some() {
-            watcher.AdvertisementFilter()?.BytePatterns()?.Clear()?;
-        }
-        if std::env::var_os("FREEDROP_BLE_SAMPLING0").is_some() {
-            use windows::core::Interface;
-            let zero = windows::Foundation::PropertyValue::CreateTimeSpan(
-                windows::Foundation::TimeSpan { Duration: 0 },
-            )?
-            .cast::<windows::Foundation::IReference<windows::Foundation::TimeSpan>>()?;
-            watcher.SignalStrengthFilter()?.SetSamplingInterval(&zero)?;
-        }
-        if std::env::var_os("FREEDROP_BLE_PASSIVE").is_some() {
-            watcher.SetScanningMode(BluetoothLEScanningMode::Passive)?;
-        }
+        watcher.SetScanningMode(BluetoothLEScanningMode::Passive)?;
+        // Deliberately no `AdvertisementFilter`. With one (byte pattern or
+        // manufacturer data alike) Windows hands over only about a quarter
+        // of the matching advertisements, with gaps of ten seconds and more,
+        // which is too close to `tracker::EXPIRY`. Measured against a phone
+        // advertising every 250 ms: 9-17 receptions in 30 s with a filter,
+        // 41-64 without. So everything is received and sorted out below.
         watcher.Received(&TypedEventHandler::new(
             move |_, args: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
                 let args = args.ok()?;
@@ -152,7 +130,10 @@ impl BleDiscovery {
                     .GetManufacturerDataByCompanyId(COMPANY_ID)?;
                 for section in sections {
                     let payload = from_buffer(&section.Data()?)?;
-                    let _ = receptions.send((payload, address));
+                    // 0xFFFF is anybody's test identifier.
+                    if payload.first() == Some(&MAGIC) {
+                        let _ = receptions.send((payload, address));
+                    }
                 }
                 Ok(())
             },

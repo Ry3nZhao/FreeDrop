@@ -121,7 +121,9 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
   margin: 0 auto;
   position: relative;
   /* Android: display cutout in landscape, and the on-screen keyboard. */
-  padding: 0 var(--safe-right) var(--keyboard, 0px) var(--safe-left);
+  /* The status bar inset sits here, outside the scrolling pages, so that
+     scrolled content is clipped below the bar instead of sliding under it. */
+  padding: var(--safe-top) var(--safe-right) var(--keyboard, 0px) var(--safe-left);
 }
 .setup-intro {
   font-size: 13px;

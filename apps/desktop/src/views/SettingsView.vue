@@ -182,7 +182,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 .page {
   height: 100%;
   overflow-y: auto;
-  padding: calc(14px + var(--safe-top)) 14px 14px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;

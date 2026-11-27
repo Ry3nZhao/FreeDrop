@@ -77,7 +77,7 @@ async function confirmRemove() {
 .page {
   height: 100%;
   overflow-y: auto;
-  padding: calc(14px + var(--safe-top)) 14px 14px;
+  padding: 14px;
 }
 .page-title {
   font-size: 20px;

@@ -20,6 +20,7 @@ Android 端不是另写的原生应用，而是 `apps/desktop` 这个 Tauri 应�
 │   ├─ Media             content URI → 文件描述符；收到的文件 → MediaStore │
 │   ├─ ClipboardBridge / ClipProvider / ClipSyncActivity   系统剪贴板    │
 │   ├─ ShizukuClip       通过 Shizuku 管理后台剪贴板辅助进程             │
+│   ├─ BleRadio          蓝牙 LE 广播与扫描（实验性，默认关闭，见 3.1）      │
 │   └─ MainActivity      Tauri 窗口（WebView）、分享入口、权限、安全区    │
 └────────────────────────────────────────────────────────────────────┘
 ┌─ 另一个进程（仅在授权 Shizuku 后存在，以 shell 身份运行）─┐
@@ -39,7 +40,9 @@ Kotlin 与 Rust 之间只有一条很窄的字符串桥（`Native.kt` ↔ `src-t
 | Kotlin → Rust | `Native.toCore(kind, payload)` | `state`、`set_visibility`、`respond`、`cancel`、`network_changed`、`ui_event` |
 | Kotlin → Rust | `Native.clipboardCopied(text, png, sensitive)` | 用户在本机复制了内容 |
 | Kotlin → Rust | `Native.clipboardImage(token)` | 粘贴时取回远端图片（阻塞） |
-| Rust → Kotlin | `Native.fromCore(kind, payload)` | 事件（`event.state` / `event.incoming` / `event.transfer`）、`publish`、`open_uris`、`clip.*`、`ui.*` |
+| Kotlin → Rust | `Native.bleReceived(payload, address)` | 扫描到一条 FreeDrop 蓝牙广播（厂商数据原文 + 对方蓝牙地址） |
+| Kotlin → Rust | `Native.bleStatus(advertising, scanning)` | 蓝牙广播 / 扫描的实际状态 |
+| Rust → Kotlin | `Native.fromCore(kind, payload)` | 事件（`event.state` / `event.incoming` / `event.transfer`）、`publish`、`open_uris`、`clip.*`、`ui.*`、`ble.advertise` / `ble.scan` |
 
 界面发起的 Android 请求（权限状态、弹出系统授权、取出分享内容）走 Tauri 命令 `android_call`，只放行 `ui.*`。
 
@@ -85,6 +88,80 @@ mDNS 用的是和桌面端相同的 Rust 实现（自己开 UDP 5353 套接字�
 - **网络变化**：`ConnectivityManager.NetworkCallback` 监听 Wi-Fi / 以太网的出现、消失和地址变化，合并 1.5 秒内的多次
   回调后调用 `Node::network_changed()`：mDNS 以新的实例名重新注册（触发新一轮广播），并对上一个网络里见过的设备
   逐个复查，没人应答的在约 3 秒后剔除。此外 mDNS 库自身每隔几秒也会轮询网卡变化。
+
+### 3.1 蓝牙 LE 发现（实验性，默认关闭）
+
+协议见 `docs/PROTOCOL.md` 第 11 节。这是 S2 的第一步：只做“互相看见”，**只经蓝牙看到的设备目前还连不上**
+（要等 S2b 的链路协商），所以默认不启用，也没有做进设置页。
+
+**分层。** Android 的蓝牙接口只有 Java 的，所以射频在 Kotlin，逻辑在 Rust：
+
+- `crates/freedrop-ble` 的 `bridge` 模块（`BridgedDiscovery`）：广播内容的编解码、负载变化才重发、
+  过滤自己的广播、15 秒过期、`Found` / `Lost` 事件。它不依赖 JNI，所有平台都编译，桌面上有单元测试。
+  它对外只要求一个 `Radio`（两条命令：广播这段负载 / 开始或停止扫描）并给出一个 `RadioSink` 收回执。
+- `src-tauri/src/android.rs`：`KotlinRadio` 把两条命令经 `Native.fromCore("ble.advertise" | "ble.scan")` 送到 Kotlin，
+  `Native.bleReceived` / `Native.bleStatus` 把结果送回 `RadioSink`。启动节点前调用 `freedrop_ble::install_radio`，
+  之后 `NetConfig.ble = true` 时 `start_node` 照常通过 `BleDiscovery::new()` 拿到后端。
+- `BleRadio.kt`：`BluetoothLeAdvertiser` + `BluetoothLeScanner`。核心只说“想要什么”，`BleRadio` 记住它，
+  并在任何前提变化时（蓝牙开关、权限、窗口出现或消失）重新对齐，核心不需要重发命令。
+
+**广播。** 厂商数据（公司标识 `0xFFFF`）= 核心给出的负载，不带设备名和发射功率（24 字节负载已占满传统广播），
+不可连接（现在没有可连的东西），间隔 100 ms（`ADVERTISE_MODE_LOW_LATENCY`），无超时，一直发到核心撤回。
+负载变化时停掉旧广播再发新的，系统会给新广播换一个随机地址。只要进程活着（前台服务在）就一直广播，息屏时也是。
+
+**扫描。** 只收厂商数据以 `0xFFFF` + `0xFD` 开头的广播（`ScanFilter`），`SCAN_MODE_BALANCED`。
+**只在窗口可见时扫描，后台不扫。** 原因是实测结果，不是省事：息屏后系统对过滤扫描只在最初几秒回调，
+之后长时间静默（小米 15S Pro / Android 16，`LOW_POWER` 和 `BALANCED` 两种模式都试过：约 10～20 秒后不再有回调，
+其后 60～90 秒一条都没有），而“15 秒没听到就算离开”的规则在这种节奏下只会让设备不停地出现又消失。
+这样做并不丢功能：后台时别人靠这台手机的**广播**找到它；用户打开窗口要发东西时，扫描在一秒内恢复。
+其余细节：系统对 30 秒内启动超过 5 次扫描的应用会静默丢弃结果，所以启动次数自己限在 4 次以内；
+窗口连续打开超过 20 分钟时换一个新的扫描（长时间运行的扫描会被系统降级）。
+
+**权限。** Android 12+ 需要运行时权限 `BLUETOOTH_ADVERTISE` 和 `BLUETOOTH_SCAN`（后者声明了 `neverForLocation`），
+它们和 `NEARBY_WIFI_DEVICES` 同属“附近设备”权限组，弹出的是同一类对话框。没有申请 `BLUETOOTH_CONNECT`——
+现在没有任何蓝牙连接，S2b 做 GATT 时再加。Android 10 / 11 上广播用旧的安装时权限（`BLUETOOTH` / `BLUETOOTH_ADMIN`，
+清单里限定 `maxSdkVersion=30`），而扫描在这两个版本上需要**定位权限**，FreeDrop 不申请定位，
+所以 **Android 10 / 11 只广播、不扫描**（能被发现，自己发现不了别人）。
+
+**蓝牙关闭、中途开关、权限缺失**都不算错误：节点照常启动，状态里写明原因
+（`failed: Bluetooth is off` / `failed: the Nearby devices permission is missing`），
+蓝牙打开（监听 `ACTION_STATE_CHANGED`）或权限到位（窗口回到前台时复查）后自动恢复，不需要重启应用。
+这一段是在真机上反复开关蓝牙改出来的，三个系统行为值得记下（小米 15S Pro / HyperOS / Android 16）：
+
+- `ACTION_STATE_CHANGED` 用“不导出”的接收器（`RECEIVER_NOT_EXPORTED`）**收不到**——它是蓝牙协议栈发的，
+  不算接收器眼里的“系统”。所以接收器注册为导出的；这个动作是受保护的广播，别的应用发不了。
+  另有兜底：因蓝牙关闭而受阻时每 15 秒复查一次。
+- 从控制中心“关闭蓝牙”**并不会停掉已有的 LE 广播**（低功耗部分仍在运行），而此时应用已经拿不到接口去停它。
+  如果恢复时直接再发一个，同一个负载就会从两个地址同时出现。所以关闭时把旧的回调记下来，
+  蓝牙可用后先显式停掉旧广播、旧扫描，再启动新的。
+- 蓝牙刚报告“已打开”的那一刻启动的扫描能注册成功，但**之后一条结果都不回调**。所以打开后等 3 秒再启动广播和扫描。
+
+**怎么打开（调试入口）。** 开关是应用私有配置里的一个布尔值，进程启动时读一次，写进启动配置的 `ble` 字段，
+即 `NetConfig.ble`。目前只有调试包（debuggable）能改它，通过启动窗口时带的一个参数：
+
+```powershell
+adb shell am start -n app.freedrop.android/.MainActivity --es freedrop.ble on    # 或 off；首次会弹权限对话框
+adb shell am force-stop app.freedrop.android                                     # 开关在下次启动核心时生效
+adb shell am start -n app.freedrop.android/.MainActivity
+adb shell am start -n app.freedrop.android/.MainActivity --es freedrop.ble status  # 把当前状态打到 logcat
+adb logcat -s FreeDrop                                                           # “ble: …” 和 freedrop_ble 的日志
+adb shell setprop log.tag.FreeDrop VERBOSE                                       # 可选：每收到一条广播打一行
+```
+
+为什么是调试入口而不是设置页里的开关：在 S2b 之前打开它的唯一效果是列表里多出连不上的设备，
+对普通用户是负体验；而验证广播 / 扫描本身只需要开发者能打开。等 S2b 完成后应改为默认开启，
+并在首次引导里说明蓝牙权限。界面需要的东西已经备好：`ui.status` 的返回里有 `ble` 对象
+（是否启用、是否在运行、蓝牙开关、权限、广播 / 扫描状态），`ui.action("bluetooth")` 会弹出权限请求。
+
+**日志。** 为了能在手机上看到核心的判断，`android.rs` 装了一个很小的 `tracing` 订阅者，把 FreeDrop 各 crate 的
+警告 / 错误以及 `freedrop_ble` 的调试日志（每台设备出现、消失各一行）转到 logcat 的 `FreeDrop` 标签下。
+
+**电量。** 没有实测数值。按原理：广播是每 100 ms 在三个信道上各发一个不到 1 ms 的包，平均电流远小于待机电流；
+扫描只在窗口可见时进行。
+
+**验证状态（2026-11-27，小米 15S Pro / Android 16 ↔ Windows 11 开发机）**：逐项结果见 `docs/PROTOCOL.md` 11.4。
+手机一侧的数字：窗口可见时 40 秒内收到电脑广播 51 次，最长间隔 3.6 秒；电脑停止后 15 秒判定离开。
+没有验证的：Android 10 / 11 上“只广播”的行为、Android 12～15、其他厂商的系统、亮屏但应用在后台时的扫描（按设计不扫）。
 
 ## 4. 后台常驻与电量
 
@@ -229,8 +306,9 @@ mDNS 用的是和桌面端相同的 Rust 实现（自己开 UDP 5353 套接字�
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | 允许弹出系统的“忽略电池优化”确认框；是否同意由用户决定 |
 | `moe.shizuku.manager.permission.API_V23` | 由 Shizuku 的客户端库带入，用于和 Shizuku 通信；未安装 Shizuku 时无效果 |
 | `app.freedrop.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AndroidX 自动生成的、只有本应用能持有的签名级权限，用来保护应用内部的广播接收器；不涉及任何系统能力 |
+| `BLUETOOTH`、`BLUETOOTH_ADMIN`（仅 Android 10 / 11，`maxSdkVersion=30`） | 蓝牙 LE 广播（实验性，默认关闭，见 3.1） |
 
-以上是调试包合并后清单（`universalDebug`）里的全部权限，加上下面两个运行时权限，没有别的。
+以上是调试包合并后清单（`universalDebug`）里的全部安装时权限，加上下面的运行时权限，没有别的。
 
 运行时权限（按需询问；拒绝后界面显示为“尚未允许 / 已被拒绝”并说明后果，不会静默失效）：
 
@@ -238,6 +316,7 @@ mDNS 用的是和桌面端相同的 Rust 实现（自己开 UDP 5353 套接字�
 |------|----------|------|------------|
 | `POST_NOTIFICATIONS`（Android 13+） | 首次引导或设置页里点“允许” | 请求、进度、完成通知和常驻通知 | 后台收不到提醒，只有打开应用才能看到请求；后台服务仍运行 |
 | `NEARBY_WIFI_DEVICES`（Android 13+，声明了 `neverForLocation`） | 同上 | 在限制应用访问局域网的系统上发现同一 Wi-Fi 下的设备 | 见下 |
+| `BLUETOOTH_ADVERTISE`、`BLUETOOTH_SCAN`（Android 12+，后者声明了 `neverForLocation`） | 只在打开蓝牙发现（调试入口，见 3.1）时询问 | 蓝牙 LE 广播与扫描 | 蓝牙发现不工作，其余功能不受影响 |
 
 关于 `NEARBY_WIFI_DEVICES`：以 `targetSdk` 36 运行时，用自己的套接字做 mDNS 和 QUIC **目前并不依赖**它。
 申请它是因为 Android 16 开始引入（可选开启的）“本地网络访问保护”，其授权归在“附近设备”权限组下，后续版本计划强制执行。
@@ -262,6 +341,7 @@ mDNS 用的是和桌面端相同的 Rust 实现（自己开 UDP 5353 套接字�
 ## 10. 已知限制与未做的事
 
 - 没有在真机上运行过（见文首）。
+- 蓝牙 LE 发现是实验性的、默认关闭，只能经调试入口打开；后台不扫描；Android 10 / 11 只广播不扫描（3.1）。
 - 没有开机自启；没有快速设置磁贴；没有直接分享目标（share shortcuts）。
 - 不能发送文件夹；接收文件夹时空目录在 Android 10 上可能无法创建（MediaStore 没有“空目录”的概念）。
 - 厂商省电策略（小米 15S Pro / HyperOS 3.0 实测，2026-11-27）：默认省电策略下，熄屏后系统冻结器会冻结整个进程

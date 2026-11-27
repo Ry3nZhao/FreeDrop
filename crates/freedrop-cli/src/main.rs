@@ -233,9 +233,13 @@ fn init_logging(verbosity: u8) {
     use tracing_subscriber::EnvFilter;
     let default = match verbosity {
         0 => "warn",
-        1 => "warn,freedrop_core=info,freedrop_net=info,freedrop_clipboard=info",
-        2 => "warn,freedrop_core=debug,freedrop_net=debug,freedrop_clipboard=debug",
-        _ => "debug,freedrop_core=trace,freedrop_net=trace,freedrop_clipboard=trace",
+        1 => "warn,freedrop_core=info,freedrop_net=info,freedrop_clipboard=info,freedrop_ble=info",
+        2 => {
+            "warn,freedrop_core=debug,freedrop_net=debug,freedrop_clipboard=debug,freedrop_ble=debug"
+        }
+        _ => {
+            "debug,freedrop_core=trace,freedrop_net=trace,freedrop_clipboard=trace,freedrop_ble=trace"
+        }
     };
     let filter =
         EnvFilter::try_from_env("FREEDROP_LOG").unwrap_or_else(|_| EnvFilter::new(default));

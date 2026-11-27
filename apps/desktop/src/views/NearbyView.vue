@@ -115,7 +115,7 @@ function activate(d: Device) {
   min-height: 0;
 }
 .top {
-  padding: calc(14px + var(--safe-top)) 18px 4px;
+  padding: 14px 18px 4px;
 }
 .self {
   display: flex;

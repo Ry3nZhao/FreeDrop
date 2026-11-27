@@ -36,8 +36,8 @@ import org.json.JSONObject
  * of other devices back. What the bytes mean is the core's business; see docs/PROTOCOL.md §11.
  *
  * The core only says what it wants ([advertise], [scan]). Whether that is possible changes
- * underneath it - Bluetooth is switched off and on, the permission is granted later, the app
- * goes to the background - so the wishes are remembered and [reconcile] makes the radio match
+ * underneath it - Bluetooth is switched off and on, the permission is granted later, the window
+ * comes and goes - so the wishes are remembered and [reconcile] makes the radio match
  * them whenever something changed. All state is confined to the main thread, which is also
  * where the system delivers the advertising and scan callbacks.
  *
@@ -59,8 +59,16 @@ object BleRadio {
   /** After a failure the system reported, try again this much later. */
   private const val RETRY_MS = 60_000L
   /**
-   * Android turns a scan that has been running for a long time into one that only listens in
-   * on other apps' scans. A scan is therefore replaced by a fresh one well before that.
+   * Nothing is started for this long after Bluetooth came on. A scan started in the same
+   * instant registers fine and then never reports anything (seen on HyperOS, Android 16).
+   */
+  private const val SETTLE_MS = 3_000L
+  /** While Bluetooth is off and something is wanted, look again this often (see [reconcile]). */
+  private const val RECHECK_MS = 15_000L
+  /**
+   * Android downgrades a scan that has been running for a long time (after about half an hour
+   * it only listens in on other apps' scans). A window that stays open that long gets a fresh
+   * scan well before.
    */
   private const val SCAN_REFRESH_MS = 20 * 60_000L
   /** The system ignores an app that starts more than 5 scans in 30 seconds. Stay below. */
@@ -82,7 +90,17 @@ object BleRadio {
   private var scan: Scan? = null
   private var scanBlocker: String? = null
   private var scanRetryAt = 0L
+  private var settleUntil = 0L
   private val scanStarts = ArrayDeque<Long>()
+  /**
+   * Callbacks nothing here uses any more but which the Bluetooth stack may still know, because
+   * they could not be stopped while Bluetooth was "off". On some devices (seen on HyperOS,
+   * Android 16) switching Bluetooth off leaves Low Energy running: an advertisement stays on
+   * air, and starting a new one afterwards would put the same payload out twice, from two
+   * addresses. They are stopped for good as soon as Bluetooth is usable again.
+   */
+  private val leftoverAdverts = ArrayList<Advert>()
+  private val leftoverScans = ArrayList<Scan>()
   private var startedActivities = 0
   private var reported = ""
 
@@ -114,10 +132,14 @@ object BleRadio {
     }
   }
 
-  private class Scan(val mode: Int, val scanner: BluetoothLeScanner, val startedAt: Long) : ScanCallback() {
-    override fun onScanResult(callbackType: Int, result: ScanResult) = deliver(result)
+  private class Scan(val scanner: BluetoothLeScanner, val startedAt: Long) : ScanCallback() {
+    override fun onScanResult(callbackType: Int, result: ScanResult) {
+      if (scan === this) deliver(result)
+    }
 
-    override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach(::deliver)
+    override fun onBatchScanResults(results: MutableList<ScanResult>) {
+      if (scan === this) results.forEach(::deliver)
+    }
 
     override fun onScanFailed(errorCode: Int) {
       if (scan !== this) return
@@ -168,17 +190,24 @@ object BleRadio {
         val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
         if (state == BluetoothAdapter.STATE_ON || state == BluetoothAdapter.STATE_OFF) {
           Log.i(Native.TAG, "ble: Bluetooth is ${if (state == BluetoothAdapter.STATE_ON) "on" else "off"}")
-          // The system stopped whatever was running; the old callbacks are dead.
+          // Normally the system has stopped whatever was running and the old callbacks are
+          // dead - but see leftoverAdverts.
+          advert?.let { leftoverAdverts += it }
           advert = null
+          scan?.let { leftoverScans += it }
           scan = null
           advertFailure = null
           scanRetryAt = 0
+          if (state == BluetoothAdapter.STATE_ON) settleUntil = SystemClock.elapsedRealtime() + SETTLE_MS
           reconcile()
         }
       }
     }
+    // Exported: the broadcast comes from the Bluetooth stack, which is not the "system" a
+    // non-exported receiver would still hear (it never arrived that way on Android 16). The
+    // action is a protected one, so no other app can send it.
     ContextCompat.registerReceiver(
-      app, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+      app, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED,
     )
   }
 
@@ -203,7 +232,7 @@ object BleRadio {
     }
   }
 
-  /** Something the radio depends on may have changed (core state, permissions). Any thread. */
+  /** Something the radio depends on may have changed (permissions, the core's state). Any thread. */
   fun sync() {
     main.post { if (engaged) reconcile() }
   }
@@ -230,12 +259,21 @@ object BleRadio {
     main.removeCallbacks(reconcileTask)
     val now = SystemClock.elapsedRealtime()
     val adapter = adapter()
-    val on = try {
+    val enabled = try {
       adapter?.isEnabled == true
     } catch (_: Exception) {
       false
     }
+    // Until it has settled, Bluetooth counts as still off for everything that starts something.
+    val on = enabled && now >= settleUntil
     var wakeAt = Long.MAX_VALUE
+    if (enabled && !on) wakeAt = settleUntil
+    if (enabled) {
+      leftoverAdverts.forEach { stopAdvertising(adapter, it) }
+      leftoverAdverts.clear()
+      leftoverScans.forEach(::stopScanning)
+      leftoverScans.clear()
+    }
 
     // ---- advertising
     val wanted = payload
@@ -244,6 +282,7 @@ object BleRadio {
     advert?.let { current ->
       if (target == null || !current.payload.contentEquals(target)) {
         stopAdvertising(adapter, current)
+        if (!enabled) leftoverAdverts += current
         advert = null
       }
     }
@@ -258,41 +297,44 @@ object BleRadio {
     }
 
     // ---- scanning
-    // Worth the battery only while somebody could act on the result: the window is open, or
-    // the device is meant to be reachable in the background (the foreground service's rule).
-    val foreground = startedActivities > 0
-    val listening = scanWanted && (foreground || CoreState.wantsService)
+    // Only while a window is on screen. With the screen off Android delivers the results of a
+    // filtered scan for a few seconds and then falls silent for minutes (measured on Android 16,
+    // in both scan modes), which would make every device come and go. And nothing is lost: in
+    // the background this device is found through its advertisement, and when the user opens
+    // the window to send something the scan is back within a second.
+    val watching = scanWanted && startedActivities > 0
     scanBlocker = when {
-      !listening -> null
+      !watching -> null
       // Before Android 12 scanning takes the location permission, which FreeDrop never asks for.
       Build.VERSION.SDK_INT < 31 -> "scanning needs Android 12 or later"
       else -> blocker(adapter, on, Manifest.permission.BLUETOOTH_SCAN)
     }
-    val mode = when {
-      !listening || scanBlocker != null -> null
-      foreground -> ScanSettings.SCAN_MODE_BALANCED
-      else -> ScanSettings.SCAN_MODE_LOW_POWER
-    }
+    val wantScan = watching && scanBlocker == null
     while (scanStarts.isNotEmpty() && now - scanStarts.first() >= SCAN_BUDGET_MS) scanStarts.removeFirst()
     val mayStart = scanStarts.size < SCAN_BUDGET
     scan?.let { current ->
-      val replace = mode != null && (current.mode != mode || now - current.startedAt >= SCAN_REFRESH_MS)
-      // Rather keep a scan in the wrong mode for a moment than have none.
-      if (mode == null || (replace && mayStart)) {
+      val stale = now - current.startedAt >= SCAN_REFRESH_MS
+      // Rather keep an old scan for a moment than have none.
+      if (!wantScan || (stale && mayStart)) {
         stopScanning(current)
+        if (!enabled) leftoverScans += current
         scan = null
-      } else if (replace) {
+      } else if (stale) {
         wakeAt = minOf(wakeAt, scanStarts.first() + SCAN_BUDGET_MS)
       }
     }
-    if (mode != null && scan == null) {
+    if (wantScan && scan == null) {
       when {
         scanRetryAt > now -> wakeAt = minOf(wakeAt, scanRetryAt)
         !mayStart -> wakeAt = minOf(wakeAt, scanStarts.first() + SCAN_BUDGET_MS)
-        else -> startScanning(adapter!!, mode, now)
+        else -> startScanning(adapter!!, now)
       }
     }
     scan?.let { wakeAt = minOf(wakeAt, it.startedAt + SCAN_REFRESH_MS) }
+
+    // Bluetooth coming back is announced by a broadcast; should it get lost, this notices.
+    // Costs nothing while the device sleeps: the timer only runs while the processor does.
+    if (!enabled && adapter != null && (wanted != null || watching)) wakeAt = minOf(wakeAt, now + RECHECK_MS)
 
     if (wakeAt != Long.MAX_VALUE) main.postDelayed(reconcileTask, maxOf(1_000L, wakeAt - now))
     report()
@@ -306,8 +348,10 @@ object BleRadio {
         return
       }
       // Not connectable: there is nothing to connect to yet. No timeout: it runs until stopped.
+      // Every 100 ms ("low latency"): a Windows scanner hears only a few percent of what is
+      // sent, in bursts, and at 250 ms it lost sight of this device for more than 15 s.
       val settings = AdvertiseSettings.Builder()
-        .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+        .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
         .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
         .setConnectable(false)
         .setTimeout(0)
@@ -321,7 +365,7 @@ object BleRadio {
       val callback = Advert(payload)
       advert = callback
       advertiser.startAdvertising(settings, data, callback)
-      Log.i(Native.TAG, "ble: advertising ${payload.size} bytes")
+      Log.i(Native.TAG, "ble: advertising ${payload.size} bytes: ${payload.joinToString("") { "%02x".format(it) }}")
     } catch (e: Exception) {
       // Bluetooth went off or the permission was revoked between the check and the call.
       Log.w(Native.TAG, "ble: cannot advertise", e)
@@ -332,35 +376,37 @@ object BleRadio {
 
   private fun stopAdvertising(adapter: BluetoothAdapter?, callback: Advert) {
     try {
-      adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback)
+      val advertiser = adapter?.bluetoothLeAdvertiser ?: return
+      advertiser.stopAdvertising(callback)
       Log.i(Native.TAG, "ble: advertising stopped")
     } catch (e: Exception) {
       Log.d(Native.TAG, "ble: stopping the advertisement: $e")
     }
   }
 
-  private fun startScanning(adapter: BluetoothAdapter, mode: Int, now: Long) {
+  private fun startScanning(adapter: BluetoothAdapter, now: Long) {
     try {
       val scanner = adapter.bluetoothLeScanner
       if (scanner == null) {
         scanRetryAt = now + RETRY_MS
         return
       }
-      // Manufacturer data of our company ID starting with the magic byte. A filtered scan keeps
-      // running with the screen off, and the controller drops everybody else's advertisements.
+      // Manufacturer data of our company ID starting with the magic byte: the controller drops
+      // everybody else's advertisements. "Balanced" listens about a quarter of the time, which
+      // hears a device advertising every 250 ms within a second or two.
       val filter = ScanFilter.Builder()
         .setManufacturerData(COMPANY_ID, byteArrayOf(MAGIC), byteArrayOf(0xFF.toByte()))
         .build()
       val settings = ScanSettings.Builder()
-        .setScanMode(mode)
+        .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
         .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
         .setReportDelay(0)
         .build()
-      val callback = Scan(mode, scanner, now)
+      val callback = Scan(scanner, now)
       scan = callback
       scanStarts.addLast(now)
       scanner.startScan(listOf(filter), settings, callback)
-      Log.i(Native.TAG, "ble: scanning (${if (mode == ScanSettings.SCAN_MODE_BALANCED) "balanced" else "low power"})")
+      Log.i(Native.TAG, "ble: scanning")
     } catch (e: Exception) {
       Log.w(Native.TAG, "ble: cannot scan", e)
       scan = null
@@ -384,6 +430,10 @@ object BleRadio {
       result.device.address.replace(":", "").toLong(16)
     } catch (_: Exception) {
       return
+    }
+    // Several lines a second per device: only with `adb shell setprop log.tag.FreeDrop VERBOSE`.
+    if (Log.isLoggable(Native.TAG, Log.VERBOSE)) {
+      Log.v(Native.TAG, "ble: heard ${data.size} bytes from ${result.device.address} at ${result.rssi} dBm")
     }
     try {
       Native.bleReceived(data, address)
