@@ -1,12 +1,81 @@
-# FreeDrop
+<p align="center">
+  <img src="docs/images/icon.png" width="96" alt="FreeDrop 图标">
+</p>
 
-在 Windows、Linux、Android 之间像 AirDrop 一样收发文件，并在自己的设备之间共享剪贴板。
-同一局域网内用 mDNS 互相发现，用 QUIC 直连传输，不经过任何服务器，也不需要账号。
+<h1 align="center">FreeDrop</h1>
 
-当前阶段（S1）包含核心库和命令行工具；界面在 `apps/desktop/`（独立构建，不属于这个 Cargo 工作区），
-同一份代码既是 Windows / Linux 的桌面应用，也是 Android 应用。
-协议是自研的，说明见 [docs/PROTOCOL.md](docs/PROTOCOL.md)；Android 端的结构、构建、权限和剪贴板的实现方式见
-[docs/ANDROID.md](docs/ANDROID.md)（Android 端目前只验证了构建，尚未在真机上运行）。
+<p align="center">
+  在 Windows、Linux、Android 之间像 AirDrop 一样收发文件，并在自己的设备之间共享剪贴板。<br>
+  同一局域网内互相发现、直连传输，不经过任何服务器，也不需要账号。
+</p>
+
+<p align="center">
+  <img src="docs/images/desktop-nearby.png" width="270" alt="桌面端：附近的设备">
+  &nbsp;
+  <img src="docs/images/desktop-nearby-dark.png" width="270" alt="桌面端：深色外观">
+  &nbsp;
+  <img src="docs/images/android-nearby.png" width="250" alt="Android：从其他应用分享进来后选择设备">
+</p>
+
+<p align="center"><sub>左、中：桌面端的“附近”页（浅色 / 深色）。右：Android 上从别的应用分享两个文件进来，点一台设备即发送。<br>截图来自界面的演示模式，设备是假数据。</sub></p>
+
+## 它能做什么
+
+- **发文件、文件夹和文本**：把文件拖到设备头像上（桌面），或从任意应用的分享菜单进来再点设备（Android）。
+- **“我的设备”**：两台设备用六位码配对一次，之后互相传输不再询问，并且共享剪贴板。
+- **共享剪贴板**：这台复制，那台直接粘贴。支持文本和图片，带“不要同步”标记的内容（密码管理器复制的密码）不会同步。
+- **三档可见性**：接收关闭、仅我的设备、所有人（10 分钟后自动收回）。没配对之前，默认谁也看不到你。
+- **陌生设备要确认**：不是“我的设备”发来的东西，接受之前不会落盘。
+- **端到端直连**：QUIC + TLS 1.3，设备身份是自己生成的密钥；传完做整体校验。
+
+<p align="center">
+  <img src="docs/images/desktop-devices.png" width="270" alt="我的设备">
+  &nbsp;
+  <img src="docs/images/desktop-history.png" width="270" alt="传输记录">
+</p>
+
+<p align="center"><sub>“我的设备”和传输记录。</sub></p>
+
+## 工作方式
+
+```mermaid
+flowchart LR
+  subgraph A["设备 A"]
+    UIA["界面<br>Tauri 2 + Vue 3"] --> CoreA["freedrop-core<br>身份 · 配对 · 传输状态机"]
+  end
+  subgraph B["设备 B"]
+    CoreB["freedrop-core"] --> UIB["界面 / 命令行"]
+  end
+  CoreA -. "发现：mDNS（局域网）<br>蓝牙 LE 广播（实验中）" .- CoreB
+  CoreA == "传输：QUIC / TLS 1.3 直连" ==> CoreB
+```
+
+发现和传输都是可替换的后端（`Discovery` / `Transport` 接口），核心库不依赖任何界面或网络库。
+协议是自研的，不与 AirDrop 互通，说明见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
+
+## 各平台状态
+
+| 平台 | 形态 | 状态 |
+|------|------|------|
+| Windows | 桌面应用、命令行 | 已在真机上验证 |
+| Android | 应用（与桌面端同一份代码） | 已在小米 15S Pro（HyperOS）上验证；其他机型未测，注意事项见 [docs/ANDROID.md](docs/ANDROID.md) |
+| Linux | 命令行；桌面应用 | 命令行和剪贴板后端（X11、Wayland data-control）已实现；桌面应用尚未验证 |
+
+Windows 电脑与 Android 手机之间实测过：互相发现、双向传文件、配对、双向剪贴板（文本）、手机熄屏时接收。
+
+## 快速开始
+
+桌面应用（需要 Rust、Node.js 和 pnpm）：
+
+```powershell
+cd apps/desktop
+pnpm install
+cargo tauri dev
+```
+
+只想看界面，不需要 Rust：`pnpm dev` 后打开 `http://127.0.0.1:1420`，界面跑在演示数据上。
+Android 的构建方法见 [apps/desktop/README.md](apps/desktop/README.md) 和 [docs/ANDROID.md](docs/ANDROID.md)。
+没有界面的命令行工具见下文。
 
 ## 目录
 
@@ -16,6 +85,7 @@ crates/
                    Discovery / Transport 接口、对外门面 Node 和事件流（不依赖任何界面或网络库）
   freedrop-net/    S1 的两个后端：mDNS 发现、QUIC 传输
   freedrop-clipboard/  各平台的系统剪贴板（Windows、X11、Wayland data-control、Android 的逻辑部分）和测试用的文件版假剪贴板
+  freedrop-ble/    蓝牙 LE 发现后端（Windows、Android；实验中，默认关闭）
   freedrop-cli/    命令行工具 freedrop，用来不带界面地调通协议
 docs/PROTOCOL.md   协议说明
 docs/ANDROID.md    Android 端说明
@@ -183,8 +253,11 @@ cargo test -p freedrop-clipboard --test x11                                     
 
 - 已实现：身份、发现、三档可见性、六位码配对、“我的设备”组（加入、同步、移除）、文件/文件夹/文本传输、
   确认与自动接受、进度、取消、整体校验、路径清洗与防覆盖；桌面端共享剪贴板（文本和图片）。
-- Android 端（`apps/desktop` 的 Android 目标）：已实现并能编译打包，**尚未在真机上验证**，详见 `docs/ANDROID.md`。
-- 未实现：断点续传、无共同网络的直连。BLE 发现只有 Windows 后端，默认关闭（见 `docs/PROTOCOL.md` 第 11 节）。
+- Android 端（`apps/desktop` 的 Android 目标）：已在一台真机上验证。系统的省电策略需要设为“无限制”，
+  否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
+- 未实现：断点续传、无共同网络的直连。蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭，
+  只靠蓝牙看到的设备目前还连不上（见 `docs/PROTOCOL.md` 第 11 节）。
+- 图片剪贴板在 Android 与电脑之间尚未实测。
 - 只使用 IPv4。
 - 设备异常退出后，其他设备可能在一段时间内仍把它显示为在线（mDNS 缓存），向它发送失败后会被剔除。
 - 更多安全方面的说明见协议文档的“安全考虑与已知限制”。
