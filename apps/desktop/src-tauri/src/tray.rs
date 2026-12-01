@@ -51,7 +51,14 @@ pub fn hint_still_running(app: &AppHandle) {
     if let Err(e) = state.save_prefs() {
         eprintln!("freedrop: could not save ui.json: {e}");
     }
-    let (title, body) = if state.locale().starts_with("zh") {
+    let zh = state.locale().starts_with("zh");
+    let (title, body) = if cfg!(target_os = "macos") {
+        if zh {
+            ("FreeDrop 仍在运行", "接收文件和共享剪贴板会继续工作。可以从菜单栏的图标重新打开或退出。")
+        } else {
+            ("FreeDrop is still running", "Receiving and the shared clipboard keep working. Open or quit it from its icon in the menu bar.")
+        }
+    } else if zh {
         ("FreeDrop 仍在运行", "接收文件和共享剪贴板会继续工作。可以从通知区域的图标重新打开或退出。")
     } else {
         ("FreeDrop is still running", "Receiving and the shared clipboard keep working. Open or quit it from its icon in the notification area.")
@@ -106,6 +113,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 show_main_window(tray.app_handle());
             }
         });
+    // macOS: a monochrome template image, tinted by the system like every other menu bar icon.
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray/tray-dark-32.png"))?)
+            .icon_as_template(true);
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }

@@ -3,7 +3,7 @@
 // Fields marked "optional extension" are additions the UI can live without.
 
 /** 'unknown' is a platform this UI build has no icon for. */
-export type DeviceKind = 'windows' | 'linux' | 'android' | 'unknown'
+export type DeviceKind = 'windows' | 'linux' | 'android' | 'macos' | 'unknown'
 export type Trust = 'mine' | 'known' | 'stranger'
 
 export interface Device {

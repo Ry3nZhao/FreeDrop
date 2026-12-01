@@ -173,8 +173,32 @@ pub fn clean_device_name(name: &str) -> Result<String> {
     Ok(cleaned)
 }
 
-fn default_settings() -> Settings {
+/// The name the system shows for this machine.
+fn host_name() -> String {
+    // macOS: the "Computer Name" from System Settings ("Ryen's MacBook
+    // Pro"), which is what AirDrop shows too; the host name is a mangled
+    // copy of it ending in `.local`.
+    #[cfg(target_os = "macos")]
+    if let Some(name) = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+    {
+        return name;
+    }
     let host = gethostname::gethostname().to_string_lossy().into_owned();
+    match host.strip_suffix(".local") {
+        Some(short) if !short.is_empty() => short.to_string(),
+        _ => host,
+    }
+}
+
+fn default_settings() -> Settings {
+    let host = host_name();
     let device_name = clean_device_name(&host).unwrap_or_else(|_| "FreeDrop device".to_string());
     let download_dir = directories::UserDirs::new()
         .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))

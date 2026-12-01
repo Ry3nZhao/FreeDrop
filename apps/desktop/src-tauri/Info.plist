@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged by Tauri into the Info.plist of the macOS app bundle. -->
+<plist version="1.0">
+<dict>
+	<!-- Bluetooth LE discovery (Settings → Bluetooth discovery). Asked for only once the user turns it on. -->
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>FreeDrop uses Bluetooth to find your devices nearby, also when they are not on the same network.</string>
+	<!-- Finding devices (mDNS) and sending files on the local network; macOS 15 asks for this. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>FreeDrop finds your devices on the local network and sends files and clipboard content to them.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_freedrop._udp</string>
+	</array>
+</dict>
+</plist>

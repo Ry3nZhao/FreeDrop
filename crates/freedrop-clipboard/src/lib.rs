@@ -5,6 +5,7 @@
 //! | backend | platform | paste-time fetch |
 //! |---------|----------|------------------|
 //! | `WindowsClipboard` | Windows | delayed rendering (`WM_RENDERFORMAT`) |
+//! | `MacClipboard` | macOS | promised data (`NSPasteboardItemDataProvider`) |
 //! | `X11Clipboard` | Linux/BSD under X11 | selection ownership (`SelectionRequest`) |
 //! | `WaylandClipboard` | Wayland compositors with `ext-data-control-v1` or `wlr-data-control-unstable-v1` | data source `send` |
 //! | `AndroidClipboard` | Android (the app shell supplies the system calls) | images only; text is fetched when announced |
@@ -32,6 +33,12 @@ mod convert;
 pub mod windows;
 #[cfg(windows)]
 pub use windows::WindowsClipboard;
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::MacClipboard;
 
 #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
 pub mod wayland;
@@ -74,6 +81,8 @@ pub enum Choice {
     Auto,
     /// The Windows clipboard.
     Windows,
+    /// The macOS general pasteboard.
+    MacOs,
     /// The X11 `CLIPBOARD` selection.
     X11,
     /// A Wayland data-control protocol.
@@ -120,6 +129,20 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+
+    pub fn backend(choice: Choice) -> Result<Arc<dyn ClipboardBackend>, SetupError> {
+        match choice {
+            Choice::Auto | Choice::MacOs => Ok(Arc::new(MacClipboard::new()?)),
+            other => Err(SetupError::Unsupported(format!(
+                "the {other:?} clipboard does not exist on macOS"
+            ))),
+        }
+    }
+}
+
 #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
 mod platform {
     use super::*;
@@ -137,15 +160,16 @@ mod platform {
             Choice::Auto => Err(SetupError::Unsupported(
                 "no graphical session (neither WAYLAND_DISPLAY nor DISPLAY is set)".into(),
             )),
-            Choice::Windows => Err(SetupError::Unsupported(
-                "the Windows clipboard does not exist on this system".into(),
-            )),
+            Choice::Windows | Choice::MacOs => Err(SetupError::Unsupported(format!(
+                "the {choice:?} clipboard does not exist on this system"
+            ))),
         }
     }
 }
 
 #[cfg(not(any(
     windows,
+    target_os = "macos",
     all(unix, not(target_os = "android"), not(target_os = "macos"))
 )))]
 mod platform {

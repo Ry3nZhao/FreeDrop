@@ -1,0 +1,115 @@
+# Installable packages for every desktop platform, uploaded as workflow artifacts.
+#
+#   macOS    .dmg for Apple Silicon (plus the `freedrop` command line tool) and a universal one
+#            (Apple Silicon + Intel).
+#            Ad-hoc signed, not notarised: see docs/MACOS.md for opening it the first time.
+#   Windows  .msi and NSIS setup .exe (unsigned)
+#   Linux    .deb and .AppImage
+#
+# Run it from the Actions tab (workflow_dispatch) or by pushing the macOS branch.
+name: Bundle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/macos-2b2c6e]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bundle-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bundle:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            rust-targets: aarch64-apple-darwin
+            bundles: dmg
+            artifact: FreeDrop-macos-apple-silicon
+            files: dmg/*.dmg
+            # The command line tool too: `freedrop ble-probe` shows what the Bluetooth radio does.
+            cli: true
+          - name: macOS (universal)
+            os: macos-latest
+            target: universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            bundles: dmg
+            artifact: FreeDrop-macos-universal
+            files: dmg/*.dmg
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            rust-targets: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+            artifact: FreeDrop-windows-x64
+            files: msi/*.msi nsis/*.exe
+          - name: Linux
+            # The oldest supported runner: the packages then run on older distributions, too.
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust-targets: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+            artifact: FreeDrop-linux-x64
+            files: deb/*.deb appimage/*.AppImage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev libdbus-1-dev patchelf file pkg-config
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/desktop/src-tauri
+            .
+          key: ${{ matrix.target }}
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      # The Tauri CLI builds the frontend (beforeBuildCommand), the app and the bundles.
+      - name: Build and bundle
+        working-directory: apps/desktop
+        shell: bash
+        run: npx --yes @tauri-apps/cli@^2 build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+      - name: Collect bundles
+        shell: bash
+        run: |
+          mkdir -p out
+          cd apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle
+          cp -v ${{ matrix.files }} "$GITHUB_WORKSPACE/out/"
+      - name: Command line tool
+        if: matrix.cli
+        shell: bash
+        run: |
+          cargo build --release --locked -p freedrop-cli --target ${{ matrix.target }}
+          cp -v target/${{ matrix.target }}/release/freedrop out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          path: out/*

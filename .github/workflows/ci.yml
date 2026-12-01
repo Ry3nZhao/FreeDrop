@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    # The macOS branch runs CI on push until it is merged (see docs/MACOS.md).
+    branches: [master, claude/macos-2b2c6e]
   pull_request:
 
 permissions:
@@ -21,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -58,8 +59,16 @@ jobs:
         run: pnpm build
 
   desktop:
-    name: Desktop app (Windows)
-    runs-on: windows-latest
+    name: Desktop app (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

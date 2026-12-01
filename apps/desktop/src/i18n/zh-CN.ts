@@ -18,7 +18,7 @@ export default {
     receiveFailed: '从 {name} 接收失败：{detail}',
   },
   tabs: { nearby: '附近', history: '记录', devices: '我的设备', settings: '设置' },
-  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', unknown: '其他设备' },
+  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', unknown: '其他设备' },
   size: { unknown: '未知大小' },
   nearby: {
     mine: '我的设备',

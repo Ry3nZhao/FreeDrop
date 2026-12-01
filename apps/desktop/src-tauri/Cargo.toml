@@ -1,7 +1,7 @@
 [package]
 name = "freedrop-desktop"
 version = "0.1.0"
-description = "FreeDrop app shell (Tauri 2): Windows, Linux and Android"
+description = "FreeDrop app shell (Tauri 2): Windows, macOS, Linux and Android"
 edition = "2021"
 publish = false
 
@@ -40,6 +40,10 @@ tauri-plugin-opener = "2"
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = "0.8"
 winreg = "0.56"
+
+# macOS: the menu bar icon is a template image loaded from PNG (src/tray.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 
 # Android: notifications, opening files and everything else platform specific is done by the
 # Kotlin side (gen/android), reached through JNI (src/android.rs).

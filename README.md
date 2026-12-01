@@ -67,6 +67,7 @@ flowchart LR
 | Windows | 桌面应用、命令行 | 已在真机上验证 |
 | Android | 应用（与桌面端同一份代码） | 已在小米 15S Pro（HyperOS）上验证；其他机型未测，注意事项见 [docs/ANDROID.md](docs/ANDROID.md) |
 | Linux | 命令行；桌面应用 | 命令行和剪贴板后端（X11、Wayland data-control）已实现；桌面应用尚未验证 |
+| macOS | 桌面应用、命令行 | 已实现（剪贴板、蓝牙发现），只经过 CI 编译，真机待测；安装和首次打开见 [docs/MACOS.md](docs/MACOS.md) |
 
 Windows 电脑与 Android 手机之间实测过：互相发现、双向传文件、配对、双向剪贴板（文本）、手机熄屏时接收。
 
