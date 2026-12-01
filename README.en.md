@@ -76,6 +76,7 @@ Rust 1.89 or newer; on Windows the MSVC build tools, on Linux a C compiler.
 ## Not there yet
 
 Resuming interrupted transfers; connecting devices that share no network (Wi-Fi Direct is planned); IPv6.
+The device key is encrypted at rest (DPAPI, current user) on Windows only; on Linux and Android it is a plain file protected by file permissions.
 More in the "现状与限制" section of [README.md](README.md) and in the protocol document's security notes.
 
 ## Contributing

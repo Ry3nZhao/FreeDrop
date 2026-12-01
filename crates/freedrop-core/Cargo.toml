@@ -6,8 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lints]
-workspace = true
+# The Windows key store (DPAPI) needs `unsafe` FFI calls, confined to
+# `src/dpapi.rs`; everything else in the crate stays safe.
+[lints.rust]
+unsafe_code = "deny"
 
 [features]
 default = ["thumbnails"]
@@ -35,6 +37,12 @@ tokio = { version = "1.54", features = ["rt", "sync", "time", "fs", "io-util", "
 tokio-util = "0.7"
 tracing = "0.1"
 zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
 
 [dev-dependencies]
 tempfile = "3"

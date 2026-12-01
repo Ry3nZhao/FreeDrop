@@ -3,7 +3,9 @@
 //! Layout of the data directory:
 //!
 //! ```text
-//! identity.key   raw Ed25519 seed (32 bytes), created on first start
+//! identity.key   Ed25519 seed, created on first start: DPAPI-encrypted for
+//!                the current user on Windows, the raw 32 bytes elsewhere
+//!                (format and migration: see `keyfile.rs`)
 //! settings.json  device name, download directory, feature switches
 //! state.json     visibility, "my devices" group, known devices
 //! lock           held while a node uses the directory

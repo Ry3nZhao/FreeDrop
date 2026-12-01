@@ -32,6 +32,12 @@ pub mod visibility;
 
 mod util;
 
+mod keyfile;
+// DPAPI is reached through Win32 FFI; this is the only `unsafe` in the crate.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod dpapi;
+
 pub use clipboard::{ClipboardBackend, ClipboardConfig, ClipboardState, ClipboardStatus};
 pub use error::{Error, Result};
 pub use id::{DeviceId, PublicKey, TransferId};
