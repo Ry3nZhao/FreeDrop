@@ -90,7 +90,7 @@ mDNS 用的是和桌面端相同的 Rust 实现（自己开 UDP 5353 套接字�
   回调后调用 `Node::network_changed()`：mDNS 以新的实例名重新注册（触发新一轮广播），并对上一个网络里见过的设备
   逐个复查，没人应答的在约 3 秒后剔除。此外 mDNS 库自身每隔几秒也会轮询网卡变化。
 
-### 3.1 蓝牙 LE 发现（实验性，默认关闭）
+### 3.1 蓝牙 LE 发现（默认关闭，设置里可开）
 
 协议见 `docs/PROTOCOL.md` 第 11 节。广播和扫描（S2a）已在真机上验证；经蓝牙连接问到对方网络地址的那一步（S2b-1，`BleGatt.kt`，协议 11.3）
 也已在小米 15S Pro 与 Windows 之间两个方向实测通过。仍然默认不启用，也没有做进设置页（原因见本节末尾）。
@@ -149,23 +149,24 @@ GATT 服务开着时可连接（见下），否则不可连接，间隔 100 ms�
   蓝牙可用后先显式停掉旧广播、旧扫描，再启动新的。
 - 蓝牙刚报告“已打开”的那一刻启动的扫描能注册成功，但**之后一条结果都不回调**。所以打开后等 3 秒再启动广播和扫描。
 
-**怎么打开（调试入口）。** 开关是应用私有配置里的一个布尔值，进程启动时读一次，写进启动配置的 `ble` 字段，
-即 `NetConfig.ble`。目前只有调试包（debuggable）能改它，通过启动窗口时带的一个参数：
+**怎么打开。** “设置 → 蓝牙发现”：关闭（默认）/ 窗口打开时 / 始终，以及“离线判定”的时间；改动立即生效，
+不需要重启应用（协议 11.5）。选了非“关闭”而蓝牙权限还没给时，会弹出权限请求；权限缺失或系统蓝牙关闭时设置项下面有一行提示。
+窗口是否可见由 `BleRadio` 的生命周期回调经 `Native.toCore("window", …)` 告诉核心。
+“始终”在 Android 上是始终广播；扫描仍只在窗口可见时进行（见上）。
+
+**旧的调试入口**还在，只对调试包有效，并且只在用户还没在设置里选过档位时起作用（等同于“始终”）：
 
 ```powershell
 adb shell am start -n app.freedrop.android/.MainActivity --es freedrop.ble on    # 或 off；首次会弹权限对话框
-adb shell am force-stop app.freedrop.android                                     # 开关在下次启动核心时生效
+adb shell am force-stop app.freedrop.android                                     # 调试开关在下次启动核心时生效
 adb shell am start -n app.freedrop.android/.MainActivity
 adb shell am start -n app.freedrop.android/.MainActivity --es freedrop.ble status  # 把当前状态打到 logcat
 adb logcat -s FreeDrop                                                           # “ble: …” 和 freedrop_ble 的日志
 adb shell setprop log.tag.FreeDrop VERBOSE                                       # 可选：每收到一条广播打一行
 ```
 
-为什么是调试入口而不是设置页里的开关：S2b-1 只做过一次真机实测（还有一次未解释的连接超时，见协议 11.3），
-没有共同网络的设备也还连不上（S2b-2），现在打开对普通用户的好处有限；而验证本身只需要开发者能打开。
-更多验证之后应改为默认开启，
-并在首次引导里说明蓝牙权限。界面需要的东西已经备好：`ui.status` 的返回里有 `ble` 对象
-（是否启用、是否在运行、蓝牙开关、权限、广播 / 扫描状态），`ui.action("bluetooth")` 会弹出权限请求。
+为什么仍然默认关闭：S2b-1 只做过一次真机实测（还有一次未解释的连接超时，见协议 11.3），
+没有共同网络的设备也还连不上（S2b-2）。更多验证之后应改为默认开启，并在首次引导里说明蓝牙权限。
 
 **日志。** 为了能在手机上看到核心的判断，`android.rs` 装了一个很小的 `tracing` 订阅者，把 FreeDrop 各 crate 的
 警告 / 错误以及 `freedrop_ble` 的调试日志（每台设备出现、消失各一行）转到 logcat 的 `FreeDrop` 标签下。
@@ -355,7 +356,7 @@ adb shell setprop log.tag.FreeDrop VERBOSE                                      
 ## 10. 已知限制与未做的事
 
 - 没有在真机上运行过（见文首）。
-- 蓝牙 LE 发现是实验性的、默认关闭，只能经调试入口打开；后台不扫描；Android 10 / 11 只广播不扫描（3.1）。
+- 蓝牙 LE 发现默认关闭，在设置里打开；后台不扫描；Android 10 / 11 只广播不扫描（3.1）。
 - 没有开机自启；没有快速设置磁贴；没有直接分享目标（share shortcuts）。
 - 不能发送文件夹；接收文件夹时空目录在 Android 10 上可能无法创建（MediaStore 没有“空目录”的概念）。
 - 厂商省电策略（小米 15S Pro / HyperOS 3.0 实测，2026-11-27）：默认省电策略下，熄屏后系统冻结器会冻结整个进程
