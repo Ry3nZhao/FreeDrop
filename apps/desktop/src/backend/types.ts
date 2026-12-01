@@ -125,6 +125,24 @@ export interface PairingState {
 /** Where the UI runs; 'web' is a plain browser (mock). */
 export type Platform = 'android' | 'windows' | 'linux' | 'macos' | 'web'
 
+/** Windows: the accent palette Windows derives from the user's accent colour (`#rrggbb`). */
+export interface AccentPalette {
+  light3: string
+  light2: string
+  light1: string
+  base: string
+  dark1: string
+  dark2: string
+  dark3: string
+}
+
+/** Windows: what the Fluent theme needs from the system. Elsewhere `{ mica: false, accent: null }`. */
+export interface SystemTheme {
+  /** the window has a Mica backdrop (Windows 11): the UI leaves its background transparent */
+  mica: boolean
+  accent: AccentPalette | null
+}
+
 // --- Android only -----------------------------------------------------------
 
 /** One file another app shared with FreeDrop (a content URI; pass `uri` to sendFiles). */

@@ -12,6 +12,7 @@ import {
   type PendingShare,
   type Platform,
   type Settings,
+  type SystemTheme,
   type Transfer,
   type TransferItem,
   type Unsubscribe,
@@ -102,8 +103,9 @@ function makePeer(id: string, name: string, kind: Device['kind'], trust: Device[
 export class MockBackend implements Backend {
   readonly kind = 'mock' as const
 
-  /** `?platform=android` previews the Android variant of the UI in a browser. */
-  private fakeAndroid = new URLSearchParams(window.location.search).get('platform') === 'android'
+  /** `?platform=android` / `?platform=windows` preview that variant of the UI in a browser. */
+  private fakePlatform = new URLSearchParams(window.location.search).get('platform')
+  private fakeAndroid = this.fakePlatform === 'android'
   private androidState: AndroidStatus = {
     sdk: 35,
     notifications: 'denied',
@@ -126,7 +128,16 @@ export class MockBackend implements Backend {
     : null
 
   async getPlatform(): Promise<Platform> {
-    return this.fakeAndroid ? 'android' : 'web'
+    if (this.fakePlatform === 'android' || this.fakePlatform === 'windows') return this.fakePlatform
+    return 'web'
+  }
+
+  /** No Mica in a browser; the default Windows blue accent palette. */
+  async getSystemTheme(): Promise<SystemTheme> {
+    return {
+      mica: false,
+      accent: { light3: '#99ebff', light2: '#4cc2ff', light1: '#0091f8', base: '#0078d4', dark1: '#0067c0', dark2: '#003e92', dark3: '#001a68' },
+    }
   }
 
   readonly android: AndroidBridge = {

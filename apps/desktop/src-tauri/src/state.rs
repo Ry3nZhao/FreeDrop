@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 pub struct UiPrefs {
     /// "auto" | "zh-CN" | "en"
     pub language: String,
+    /// Desktop: the "still running in the notification area" notice was shown once already.
+    #[serde(default)]
+    pub tray_hint_shown: bool,
     /// Bluetooth LE discovery: "off" | "window" | "always"; absent until the user chose (see `ble.rs`).
     #[serde(default)]
     pub ble: Option<String>,
@@ -21,7 +24,7 @@ pub struct UiPrefs {
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { language: "auto".into(), ble: None, ble_expiry: None }
+        Self { language: "auto".into(), tray_hint_shown: false, ble: None, ble_expiry: None }
     }
 }
 

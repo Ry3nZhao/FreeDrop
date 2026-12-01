@@ -36,6 +36,31 @@ fn labels(locale: &str) -> Labels {
     }
 }
 
+/// The first time the window is closed, say once that FreeDrop keeps running in the
+/// notification area (as Windows apps that live in the tray do).
+pub fn hint_still_running(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let state = app.state::<AppState>();
+    {
+        let mut prefs = state.prefs.lock().unwrap();
+        if prefs.tray_hint_shown {
+            return;
+        }
+        prefs.tray_hint_shown = true;
+    }
+    if let Err(e) = state.save_prefs() {
+        eprintln!("freedrop: could not save ui.json: {e}");
+    }
+    let (title, body) = if state.locale().starts_with("zh") {
+        ("FreeDrop 仍在运行", "接收文件和共享剪贴板会继续工作。可以从通知区域的图标重新打开或退出。")
+    } else {
+        ("FreeDrop is still running", "Receiving and the shared clipboard keep working. Open or quit it from its icon in the notification area.")
+    };
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("freedrop: could not show notification: {e}");
+    }
+}
+
 pub fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();

@@ -35,6 +35,12 @@ tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 
+# Windows 11 look (Mica backdrop, accent colour): see src/win_theme.rs. Both are already in
+# Tauri's dependency tree on Windows.
+[target.'cfg(windows)'.dependencies]
+window-vibrancy = "0.8"
+winreg = "0.56"
+
 # Android: notifications, opening files and everything else platform specific is done by the
 # Kotlin side (gen/android), reached through JNI (src/android.rs).
 [target.'cfg(target_os = "android")'.dependencies]

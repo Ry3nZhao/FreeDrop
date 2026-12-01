@@ -8,7 +8,7 @@
 //!             send_files, send_text, respond_incoming, cancel_transfer, reveal_transfer,
 //!             get_visibility, set_visibility, pairing_start, pairing_join, pairing_cancel,
 //!             get_settings, set_settings, set_ui_locale, get_clipboard_status,
-//!             get_platform, android_call
+//!             get_platform, get_system_theme, android_call
 //!   events:   devices_changed, transfer_updated, incoming_request, pairing_state,
 //!             visibility_changed          (emitted by events.rs)
 
@@ -376,6 +376,16 @@ pub fn set_ui_locale(app: AppHandle, state: State<'_, AppState>, locale: String)
 #[tauri::command]
 pub fn get_platform() -> &'static str {
     std::env::consts::OS
+}
+
+/// Windows: whether the window has a Mica backdrop and the user's accent palette, for the
+/// Fluent theme. Elsewhere `{ mica: false, accent: null }` (the UI keeps its own colours).
+#[tauri::command]
+pub fn get_system_theme() -> Value {
+    #[cfg(windows)]
+    return serde_json::to_value(crate::win_theme::system_theme()).unwrap_or(Value::Null);
+    #[cfg(not(windows))]
+    serde_json::json!({ "mica": false, "accent": null })
 }
 
 /// Android only: UI requests handled by the Kotlin side (`Native.fromCore`), e.g. permission

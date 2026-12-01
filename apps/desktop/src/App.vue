@@ -90,6 +90,7 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
         class="tab"
         :class="{ on: tab === x.key }"
         :aria-current="tab === x.key ? 'page' : undefined"
+        :title="app.isFluent.value ? t(`tabs.${x.key}`) : undefined"
         @click="tab = x.key"
       >
         <span class="ic">

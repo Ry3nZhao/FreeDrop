@@ -9,6 +9,7 @@ import type {
   Platform,
   SafeInsets,
   Settings,
+  SystemTheme,
   Transfer,
   Unsubscribe,
   VisibilityMode,
@@ -37,6 +38,8 @@ export interface Backend {
   readonly kind: 'mock' | 'tauri'
 
   getPlatform(): Promise<Platform>
+  /** Windows: Mica and accent colour for the Fluent theme (re-read when the window gains focus). */
+  getSystemTheme(): Promise<SystemTheme>
   /** Only use when getPlatform() resolved to 'android'. */
   readonly android: AndroidBridge
 

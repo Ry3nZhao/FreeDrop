@@ -151,10 +151,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 
     <section v-if="app.settings.value.bleSupported" class="card group">
       <div class="item">
-        <div class="grow">
-          <label for="ble" class="label">{{ t('settings.ble') }}</label>
-          <span class="muted hint">{{ t('settings.bleHint') }}</span>
-        </div>
+        <label for="ble" class="label grow">{{ t('settings.ble') }}</label>
         <select
           id="ble"
           class="field select"
@@ -173,10 +170,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
         <button v-if="bleProblem === 'permission'" class="btn" @click="app.androidAction('bluetooth')">{{ t('android.allow') }}</button>
       </div>
       <div v-if="app.settings.value.ble !== 'off'" class="item">
-        <div class="grow">
-          <label for="ble-expiry" class="label">{{ t('settings.bleExpiry') }}</label>
-          <span class="muted hint">{{ t('settings.bleExpiryHint') }}</span>
-        </div>
+        <label for="ble-expiry" class="label grow">{{ t('settings.bleExpiry') }}</label>
         <select
           id="ble-expiry"
           class="field select"

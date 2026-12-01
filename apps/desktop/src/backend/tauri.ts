@@ -13,6 +13,7 @@ import type {
   Platform,
   SafeInsets,
   Settings,
+  SystemTheme,
   Transfer,
   Unsubscribe,
   VisibilityMode,
@@ -28,6 +29,7 @@ export class TauriBackend implements Backend {
   readonly kind = 'tauri' as const
 
   getPlatform = () => invoke<Platform>('get_platform')
+  getSystemTheme = () => invoke<SystemTheme>('get_system_theme')
 
   /** Requests answered by the Kotlin side (see `android_call` in commands.rs). */
   readonly android: AndroidBridge = {

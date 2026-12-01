@@ -8,6 +8,8 @@ mod model;
 mod state;
 #[cfg(desktop)]
 mod tray;
+#[cfg(windows)]
+mod win_theme;
 
 #[cfg(not(target_os = "android"))]
 use std::path::PathBuf;
@@ -27,6 +29,8 @@ use state::AppState;
 ///   FREEDROP_DATA_DIR      use this data directory instead of the app data directory
 ///   FREEDROP_PORT          UDP port for QUIC (default: any free port)
 ///   FREEDROP_DOWNLOAD_DIR  set (and persist) the download directory
+///   FREEDROP_VISIBILITY    start as "off" | "mine" | "everyone" instead of the default
+///   FREEDROP_THEME         desktop: "light" | "dark" forces the window theme (default: follow the system)
 #[cfg(not(target_os = "android"))]
 fn start_core(app: &tauri::App) -> Result<AppState, String> {
     let data_dir = match std::env::var_os("FREEDROP_DATA_DIR") {
@@ -48,6 +52,15 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
         NetConfig { port, ble: ble::supported(), ble_control, ..NetConfig::default() },
     ))
     .map_err(|e| e.to_string())?;
+    let visibility = match std::env::var("FREEDROP_VISIBILITY").as_deref() {
+        Ok("off") => Some(freedrop_core::Visibility::Off),
+        Ok("mine") => Some(freedrop_core::Visibility::Mine),
+        Ok("everyone") => Some(freedrop_core::Visibility::Everyone),
+        _ => None,
+    };
+    if let Some(mode) = visibility {
+        tauri::async_runtime::block_on(async { node.set_visibility(mode) });
+    }
     // Shared clipboard: attach this platform's clipboard. Whether it actually shares is the
     // core's `clipboard_sync` setting (applied immediately, persisted); an unsupported system is
     // recorded in the status (with a reason) instead of failing startup.
@@ -106,6 +119,7 @@ pub fn run() {
             commands::set_ui_locale,
             commands::get_clipboard_status,
             commands::get_platform,
+            commands::get_system_theme,
             commands::android_call,
         ])
         .setup(|app| {
@@ -127,6 +141,18 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 tray::build(app.handle())?;
+                let forced_theme = match std::env::var("FREEDROP_THEME").as_deref() {
+                    Ok("light") => Some(tauri::Theme::Light),
+                    Ok("dark") => Some(tauri::Theme::Dark),
+                    _ => None,
+                };
+                if let (Some(theme), Some(w)) = (forced_theme, app.get_webview_window("main")) {
+                    let _ = w.set_theme(Some(theme));
+                }
+                #[cfg(windows)]
+                if let Some(w) = app.get_webview_window("main") {
+                    win_theme::apply_backdrop(&w);
+                }
                 // Launched by the login item: stay in the tray.
                 if std::env::args().any(|a| a == "--minimized") {
                     if let Some(w) = app.get_webview_window("main") {
@@ -144,6 +170,7 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
                 ble::set_window_open(false);
+                tray::hint_still_running(window.app_handle());
             }
             // Shown again (tray, second launch): showing the window also focuses it. A window
             // that is launched hidden ("--minimized") gets the focus for a moment, too - hence
