@@ -33,6 +33,10 @@ pub struct NetConfig {
     /// Also announce and look for devices over Bluetooth LE. Off by default
     /// until it has been tried out on real devices.
     pub ble: bool,
+    /// Switches Bluetooth LE discovery on and off while the node runs and
+    /// sets its expiry time; keep a clone to do so. Only matters with `ble`.
+    /// The default is on, with the default expiry time.
+    pub ble_control: freedrop_ble::BleControl,
     /// Look for devices with mDNS. On by default; off is for testing other
     /// discovery backends on a network where mDNS would find devices first.
     pub mdns: bool,
@@ -44,6 +48,7 @@ impl Default for NetConfig {
             port: 0,
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             ble: false,
+            ble_control: freedrop_ble::BleControl::default(),
             mdns: true,
         }
     }
@@ -66,7 +71,10 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
                 // Devices seen over Bluetooth only are asked for their
                 // network address over Bluetooth, too.
                 introducers.push(ble.introducer());
-                discoveries.push(Arc::new(ble));
+                discoveries.push(Arc::new(freedrop_ble::Gated::new(
+                    ble,
+                    net.ble_control.clone(),
+                )));
             }
             Err(err) => tracing::warn!("continuing without Bluetooth LE discovery: {err}"),
         }

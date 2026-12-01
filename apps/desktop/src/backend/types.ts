@@ -68,12 +68,20 @@ export const EVERYONE_DURATION_MS = 10 * 60 * 1000
 
 export type LanguageSetting = 'auto' | 'zh-CN' | 'en'
 
+/** Bluetooth discovery: off, while the window is open, or for as long as the app runs. */
+export type BleMode = 'off' | 'window' | 'always'
+
 export interface Settings {
   deviceName: string
   downloadDir: string
   clipboardSync: boolean
   language: LanguageSetting
   autostart: boolean
+  ble: BleMode
+  /** seconds of silence after which a device seen over Bluetooth is dropped; 0 = never */
+  bleExpiry: number
+  /** this platform has a Bluetooth backend (otherwise the setting is hidden) */
+  bleSupported: boolean
 }
 
 /** State of the shared clipboard engine (polled while the settings page is open). */
@@ -152,9 +160,11 @@ export interface AndroidStatus {
   shizukuError: string | null
   /** why the core could not start, if it did not */
   coreError: string | null
+  /** the Bluetooth radio as the native side sees it */
+  ble?: { bluetooth: 'on' | 'off' | 'none'; permission: 'granted' | 'denied' }
 }
 
-export type AndroidAction = 'notifications' | 'nearby_wifi' | 'battery' | 'shizuku' | 'app_settings'
+export type AndroidAction = 'notifications' | 'nearby_wifi' | 'battery' | 'shizuku' | 'app_settings' | 'bluetooth'
 
 /** Room taken by system bars / cutout / keyboard, in CSS pixels. */
 export interface SafeInsets {

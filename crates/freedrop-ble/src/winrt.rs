@@ -147,7 +147,7 @@ impl BleDiscovery {
         // Deliberately no `AdvertisementFilter`. With one (byte pattern or
         // manufacturer data alike) Windows hands over only about a quarter
         // of the matching advertisements, with gaps of ten seconds and more,
-        // which is too close to `tracker::EXPIRY`. Measured against a phone
+        // which is too close to the expiry time. Measured against a phone
         // advertising every 250 ms: 9-17 receptions in 30 s with a filter,
         // 41-64 without. So everything is received and sorted out below.
         let peers = self.shared.peers.clone();
@@ -230,6 +230,12 @@ impl BleDiscovery {
         ))?;
         publisher.Start()?;
         Ok(publisher)
+    }
+}
+
+impl crate::control::Backend for BleDiscovery {
+    fn set_expiry(&self, expiry: Option<std::time::Duration>) {
+        lock(&self.shared.scan.tracker).set_expiry(expiry);
     }
 }
 

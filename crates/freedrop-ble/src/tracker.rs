@@ -3,7 +3,8 @@
 //! Advertisements are repeated several times a second and never say goodbye.
 //! The tracker reports a device once when it first shows up, again when the
 //! address it advertises from changes, and as lost when nothing was heard
-//! from it for [`EXPIRY`].
+//! from it for the expiry time ([`EXPIRY`] unless changed, see
+//! [`Tracker::set_expiry`]).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -17,9 +18,11 @@ use tracing::{debug, trace};
 use crate::TRANSPORT;
 use crate::advert::Advert;
 
-/// Silence after which a device counts as gone. Phones advertise as rarely
-/// as once a second and a scanner hears only part of that.
-pub const EXPIRY: Duration = Duration::from_secs(15);
+/// Silence after which a device counts as gone, unless set otherwise. A
+/// scanner hears only part of what is sent, in bursts: a Windows machine was
+/// measured to go deaf to a phone advertising every 100 ms for up to 9 s,
+/// and for 17 s to one advertising every 250 ms.
+pub const EXPIRY: Duration = Duration::from_secs(30);
 /// Time a device gets to be heard again after the node could not reach it.
 pub const SUSPECT_GRACE: Duration = Duration::from_secs(3);
 
@@ -88,13 +91,25 @@ pub(crate) async fn run(
 struct Entry {
     address: u64,
     payload: Vec<u8>,
-    deadline: Instant,
+    /// When the device was last heard.
+    heard: Instant,
+    /// Set while the node doubts the device, see [`Tracker::suspect`].
+    prove_by: Option<Instant>,
 }
 
 /// See the module documentation.
-#[derive(Default)]
 pub struct Tracker {
     seen: HashMap<String, Entry>,
+    expiry: Option<Duration>,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Tracker {
+            seen: HashMap::new(),
+            expiry: Some(EXPIRY),
+        }
+    }
 }
 
 /// Sighting key for an advertisement payload. The payload changes whenever
@@ -118,6 +133,18 @@ impl Tracker {
         Self::default()
     }
 
+    /// Change the silence after which a device counts as gone; takes effect
+    /// for devices already seen, too. With `None` silence alone never
+    /// removes a device: it stays until the node finds it unreachable
+    /// ([`Self::suspect`]) or discovery stops.
+    pub fn set_expiry(&mut self, expiry: Option<Duration>) {
+        self.expiry = expiry;
+    }
+
+    pub fn expiry(&self) -> Option<Duration> {
+        self.expiry
+    }
+
     /// An advertisement with this manufacturer payload was received from
     /// `address`. Returns the event to pass on, if any.
     pub fn observe(
@@ -131,9 +158,9 @@ impl Tracker {
         // garbage cannot be used to flood the list with copies.
         let payload = advert.encode();
         let key = key_for(&payload);
-        let deadline = now + EXPIRY;
         if let Some(entry) = self.seen.get_mut(&key) {
-            entry.deadline = deadline;
+            entry.heard = now;
+            entry.prove_by = None;
             if entry.address == address {
                 return None;
             }
@@ -144,7 +171,8 @@ impl Tracker {
                 Entry {
                     address,
                     payload,
-                    deadline,
+                    heard: now,
+                    prove_by: None,
                 },
             );
         }
@@ -171,8 +199,10 @@ impl Tracker {
     /// Drop everything not heard from in time.
     pub fn expire(&mut self, now: Instant) -> Vec<DiscoveryEvent> {
         let mut lost = Vec::new();
+        let expiry = self.expiry;
         self.seen.retain(|key, entry| {
-            let alive = entry.deadline > now;
+            let alive = entry.prove_by.is_none_or(|deadline| deadline > now)
+                && expiry.is_none_or(|expiry| now.saturating_duration_since(entry.heard) < expiry);
             if !alive {
                 lost.push(DiscoveryEvent::Lost(key.clone()));
             }
@@ -185,7 +215,12 @@ impl Tracker {
     /// again soon, report it lost.
     pub fn suspect(&mut self, key: &str, now: Instant) {
         if let Some(entry) = self.seen.get_mut(key) {
-            entry.deadline = entry.deadline.min(now + SUSPECT_GRACE);
+            let deadline = now + SUSPECT_GRACE;
+            entry.prove_by = Some(
+                entry
+                    .prove_by
+                    .map_or(deadline, |earlier| earlier.min(deadline)),
+            );
         }
     }
 
@@ -262,6 +297,37 @@ mod tests {
         assert_eq!(lost, [DiscoveryEvent::Lost(key_for(&payload(1)))]);
         assert_eq!(tracker.len(), 1);
         assert!(tracker.observe(&payload(1), 1, start + EXPIRY).is_some());
+    }
+
+    #[test]
+    fn the_expiry_time_can_be_changed_or_switched_off() {
+        let mut tracker = Tracker::new();
+        assert_eq!(tracker.expiry(), Some(EXPIRY));
+        let start = Instant::now();
+        tracker.observe(&payload(1), 1, start);
+        tracker.observe(&payload(2), 2, start);
+
+        // Shorter: applies to what was heard before the change.
+        tracker.set_expiry(Some(Duration::from_secs(5)));
+        assert!(tracker.expire(start + Duration::from_secs(4)).is_empty());
+        tracker.observe(&payload(2), 2, start + Duration::from_secs(4));
+        let lost = tracker.expire(start + Duration::from_secs(5));
+        assert_eq!(lost, [DiscoveryEvent::Lost(key_for(&payload(1)))]);
+
+        // Off: silence alone removes nothing ...
+        tracker.set_expiry(None);
+        let much_later = start + Duration::from_secs(24 * 3600);
+        assert!(tracker.expire(much_later).is_empty());
+        // ... but a device the node could not reach still has to show up.
+        tracker.suspect(&key_for(&payload(2)), much_later);
+        assert!(tracker.expire(much_later + SUSPECT_GRACE / 2).is_empty());
+        let lost = tracker.expire(much_later + SUSPECT_GRACE);
+        assert_eq!(lost, [DiscoveryEvent::Lost(key_for(&payload(2)))]);
+
+        // Back on: the long silence counts again.
+        tracker.observe(&payload(1), 1, start);
+        tracker.set_expiry(Some(EXPIRY));
+        assert_eq!(tracker.expire(much_later).len(), 1);
     }
 
     #[test]

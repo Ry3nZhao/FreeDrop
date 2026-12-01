@@ -34,6 +34,10 @@ impl BleDiscovery {
     }
 }
 
+impl crate::control::Backend for BleDiscovery {
+    fn set_expiry(&self, _expiry: Option<std::time::Duration>) {}
+}
+
 #[async_trait]
 impl Discovery for BleDiscovery {
     fn name(&self) -> &'static str {

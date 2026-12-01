@@ -82,6 +82,9 @@ function loadSettings(): Settings {
     clipboardSync: true,
     language: 'auto',
     autostart: false,
+    ble: 'off',
+    bleExpiry: 30,
+    bleSupported: true,
   }
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)

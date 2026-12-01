@@ -11,11 +11,17 @@ use serde::{Deserialize, Serialize};
 pub struct UiPrefs {
     /// "auto" | "zh-CN" | "en"
     pub language: String,
+    /// Bluetooth LE discovery: "off" | "window" | "always"; absent until the user chose (see `ble.rs`).
+    #[serde(default)]
+    pub ble: Option<String>,
+    /// Seconds of silence after which a device seen over Bluetooth is dropped; 0 = never.
+    #[serde(default)]
+    pub ble_expiry: Option<u32>,
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { language: "auto".into() }
+        Self { language: "auto".into(), ble: None, ble_expiry: None }
     }
 }
 
@@ -54,7 +60,7 @@ impl AppState {
     }
 }
 
-fn load_prefs(dir: &Path) -> UiPrefs {
+pub fn load_prefs(dir: &Path) -> UiPrefs {
     std::fs::read(dir.join("ui.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())

@@ -168,7 +168,7 @@ object BleRadio {
     (app as Application).registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
       override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
       override fun onActivityStarted(activity: Activity) {
-        startedActivities++
+        if (startedActivities++ == 0) windowOpen(true)
         if (engaged) reconcile()
       }
       override fun onActivityResumed(activity: Activity) {
@@ -179,11 +179,21 @@ object BleRadio {
       override fun onActivityPaused(activity: Activity) = Unit
       override fun onActivityStopped(activity: Activity) {
         startedActivities = maxOf(0, startedActivities - 1)
+        if (startedActivities == 0) windowOpen(false)
         if (engaged) reconcile()
       }
       override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
       override fun onActivityDestroyed(activity: Activity) = Unit
     })
+  }
+
+  /** Bluetooth discovery can be set to follow the window (Settings); the core decides. */
+  private fun windowOpen(open: Boolean) {
+    try {
+      Native.toCore("window", if (open) "1" else "0")
+    } catch (t: Throwable) {
+      Log.w(Native.TAG, "ble: reporting the window failed", t)
+    }
   }
 
   /** The first command of the core: from now on Bluetooth being switched on or off matters. */

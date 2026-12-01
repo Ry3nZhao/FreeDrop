@@ -210,6 +210,12 @@ impl BridgedDiscovery {
     }
 }
 
+impl crate::control::Backend for BridgedDiscovery {
+    fn set_expiry(&self, expiry: Option<std::time::Duration>) {
+        lock(&self.shared.scan.tracker).set_expiry(expiry);
+    }
+}
+
 #[async_trait]
 impl Discovery for BridgedDiscovery {
     fn name(&self) -> &'static str {

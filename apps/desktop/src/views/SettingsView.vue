@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ClipboardStatus, LanguageSetting } from '../backend'
+import type { BleMode, ClipboardStatus, LanguageSetting } from '../backend'
 import AndroidSetup from '../components/AndroidSetup.vue'
 import Toggle from '../components/Toggle.vue'
 import Icon from '../components/Icon.vue'
@@ -32,6 +32,20 @@ async function changeDir() {
 }
 
 const version = '0.1.0'
+
+async function setBleMode(mode: BleMode) {
+  await app.updateSettings({ ble: mode })
+  // Android: the radio needs the Bluetooth part of "Nearby devices"; asks only if it is missing.
+  if (mode !== 'off' && app.isAndroid.value) void app.androidAction('bluetooth')
+}
+/** Why Bluetooth discovery is switched on but cannot work right now (Android reports this). */
+const bleProblem = computed(() => {
+  const ble = app.androidStatus.value?.ble
+  if (!app.isAndroid.value || !ble || app.settings.value?.ble === 'off') return null
+  if (ble.permission === 'denied') return 'permission'
+  if (ble.bluetooth !== 'on') return 'radio'
+  return null
+})
 
 // Real state of the clipboard engine, polled while this page is open.
 const clip = ref<ClipboardStatus | null>(null)
@@ -132,6 +146,48 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
           :label="t('settings.autostart')"
           @update:model-value="app.updateSettings({ autostart: $event })"
         />
+      </div>
+    </section>
+
+    <section v-if="app.settings.value.bleSupported" class="card group">
+      <div class="item">
+        <div class="grow">
+          <label for="ble" class="label">{{ t('settings.ble') }}</label>
+          <span class="muted hint">{{ t('settings.bleHint') }}</span>
+        </div>
+        <select
+          id="ble"
+          class="field select"
+          :value="app.settings.value.ble"
+          @change="setBleMode(($event.target as HTMLSelectElement).value as BleMode)"
+        >
+          <option value="off">{{ t('settings.bleOff') }}</option>
+          <option value="window">{{ t('settings.bleWindow') }}</option>
+          <option value="always">{{ t('settings.bleAlways') }}</option>
+        </select>
+      </div>
+      <div v-if="bleProblem" class="item clip-status warn">
+        <div class="grow">
+          <span class="hint">{{ bleProblem === 'permission' ? t('settings.blePermission') : t('settings.bleRadioOff') }}</span>
+        </div>
+        <button v-if="bleProblem === 'permission'" class="btn" @click="app.androidAction('bluetooth')">{{ t('android.allow') }}</button>
+      </div>
+      <div v-if="app.settings.value.ble !== 'off'" class="item">
+        <div class="grow">
+          <label for="ble-expiry" class="label">{{ t('settings.bleExpiry') }}</label>
+          <span class="muted hint">{{ t('settings.bleExpiryHint') }}</span>
+        </div>
+        <select
+          id="ble-expiry"
+          class="field select"
+          :value="app.settings.value.bleExpiry"
+          @change="app.updateSettings({ bleExpiry: Number(($event.target as HTMLSelectElement).value) })"
+        >
+          <option :value="15">{{ t('settings.bleExpirySeconds', { n: 15 }) }}</option>
+          <option :value="30">{{ t('settings.bleExpirySeconds', { n: 30 }) }}</option>
+          <option :value="60">{{ t('settings.bleExpirySeconds', { n: 60 }) }}</option>
+          <option :value="0">{{ t('settings.bleExpiryNever') }}</option>
+        </select>
       </div>
     </section>
 

@@ -18,13 +18,17 @@
 //!   [`install_radio`]). Other platforms report that they are unsupported.
 //! * [`bridge`] - the backend for a radio that lives outside this crate.
 //!   Compiled everywhere so that its logic is tested on any machine.
+//! * [`control`] - switching a backend on and off and changing its expiry
+//!   time while the node runs.
 
 pub mod advert;
 pub mod bridge;
+pub mod control;
 pub mod gatt;
 pub mod tracker;
 
 pub use bridge::{BridgedDiscovery, Radio, RadioSink};
+pub use control::{BleControl, Gated};
 
 #[cfg(windows)]
 mod winrt;

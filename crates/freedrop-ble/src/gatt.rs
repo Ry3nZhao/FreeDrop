@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use freedrop_core::backend::{IntroductionHandler, Introducer, MAX_INTRODUCTION_LEN, PeerAddr};
+use freedrop_core::backend::{Introducer, IntroductionHandler, MAX_INTRODUCTION_LEN, PeerAddr};
 use freedrop_core::{Error, Result};
 use tracing::debug;
 
@@ -284,7 +284,10 @@ impl Introducer for BleIntroducer {
             let outcome = tokio::task::spawn_blocking(move || client.exchange(candidate, &bytes))
                 .await
                 .unwrap_or_else(|err| Err(err.to_string()));
-            match outcome.map_err(Error::Transport).and_then(|read| unwrap_response(&read)) {
+            match outcome
+                .map_err(Error::Transport)
+                .and_then(|read| unwrap_response(&read))
+            {
                 Ok(Some(response)) => return Ok(response),
                 Ok(None) => {
                     debug!("{} is another device", format_address(candidate));
@@ -347,8 +350,14 @@ mod tests {
             let read = answer(own.as_deref(), handler, &written);
             assert_eq!(unwrap_response(&read).unwrap(), None);
         }
-        assert_eq!(unwrap_response(&answer(Some(&me), Some(&Echo), &[])).unwrap(), None);
-        assert_eq!(unwrap_response(&answer(Some(&me), Some(&Echo), &[200, 1])).unwrap(), None);
+        assert_eq!(
+            unwrap_response(&answer(Some(&me), Some(&Echo), &[])).unwrap(),
+            None
+        );
+        assert_eq!(
+            unwrap_response(&answer(Some(&me), Some(&Echo), &[200, 1])).unwrap(),
+            None
+        );
         assert!(unwrap_response(&[]).is_err());
         assert!(unwrap_response(&[9]).is_err());
     }
@@ -362,7 +371,10 @@ mod tests {
         assert!(server.written("a", 0, first));
         assert!(server.written("a", first.len(), second));
         let whole = server.read("a", 0);
-        assert_eq!(unwrap_response(&whole).unwrap(), Some(b"9876543210".to_vec()));
+        assert_eq!(
+            unwrap_response(&whole).unwrap(),
+            Some(b"9876543210".to_vec())
+        );
         assert_eq!(server.read("a", 4), whole[4..]);
         assert_eq!(server.read("a", 400), Vec::<u8>::new());
     }
@@ -381,7 +393,10 @@ mod tests {
         // A new write replaces what the client wrote before.
         assert!(server.written("c", 0, b"junk"));
         assert!(server.written("c", 0, &wrap_request(&me, b"ok")));
-        assert_eq!(unwrap_response(&server.read("c", 0)).unwrap(), Some(b"ko".to_vec()));
+        assert_eq!(
+            unwrap_response(&server.read("c", 0)).unwrap(),
+            Some(b"ko".to_vec())
+        );
         server.gone("c");
         assert_eq!(server.read("c", 0), vec![ANSWER_SOMEONE_ELSE]);
     }
@@ -446,8 +461,7 @@ mod tests {
         });
         let scan = Arc::new(ScanState::default());
         lock(&scan.tracker).observe(&wanted, 0x10, Instant::now());
-        let introducer =
-            BleIntroducer::new(scan.clone(), exchanges(None), air.clone());
+        let introducer = BleIntroducer::new(scan.clone(), exchanges(None), air.clone());
 
         assert!(introducer.supports(&ble(0x10)));
         assert!(!introducer.supports(&PeerAddr::Quic("127.0.0.1:1".parse().unwrap())));

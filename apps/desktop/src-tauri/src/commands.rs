@@ -203,6 +203,12 @@ pub struct UiSettings {
     clipboard_sync: bool,
     language: String,
     autostart: bool,
+    /// Bluetooth LE discovery: "off" | "window" | "always"
+    ble: String,
+    /// seconds of silence after which a device seen over Bluetooth is dropped; 0 = never
+    ble_expiry: u32,
+    /// this platform has a Bluetooth backend
+    ble_supported: bool,
 }
 
 #[cfg(desktop)]
@@ -241,6 +247,9 @@ fn merged_settings(app: &AppHandle, state: &AppState) -> UiSettings {
         clipboard_sync: core.clipboard_sync,
         language: state.prefs.lock().unwrap().language.clone(),
         autostart: autostart_enabled(app),
+        ble: crate::ble::mode(),
+        ble_expiry: crate::ble::expiry(),
+        ble_supported: crate::ble::supported(),
     }
 }
 
@@ -251,7 +260,7 @@ pub fn get_settings(app: AppHandle, state: State<'_, AppState>) -> UiSettings {
 
 /// `patch` is a partial settings object (camelCase keys); missing keys stay unchanged.
 /// device name, download directory and clipboard switch go to the core (which persists them);
-/// language is kept in ui.json; autostart is the operating system's login item.
+/// language and Bluetooth discovery are kept in ui.json; autostart is the operating system's login item.
 #[tauri::command]
 pub async fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: Value) -> CmdResult<UiSettings> {
     let current = state.node.get_settings();
@@ -279,6 +288,35 @@ pub async fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: Val
     }
     if let Some(enabled) = patch.get("autostart").and_then(Value::as_bool) {
         set_autostart(&app, enabled)?;
+    }
+    // Bluetooth discovery: kept in ui.json, applied to the running node at once.
+    let ble_mode = patch.get("ble").and_then(Value::as_str);
+    let ble_expiry = patch.get("bleExpiry").and_then(Value::as_u64);
+    if ble_mode.is_some() || ble_expiry.is_some() {
+        if let Some(mode) = ble_mode.filter(|mode| !crate::ble::valid_mode(mode)) {
+            return Err(CmdError::new("invalid_input", format!("unknown Bluetooth mode: {mode}")));
+        }
+        let ble_expiry = match ble_expiry.map(u32::try_from) {
+            Some(Ok(seconds)) if crate::ble::valid_expiry(seconds) => Some(seconds),
+            Some(_) => return Err(CmdError::new("invalid_input", "unknown Bluetooth expiry time")),
+            None => None,
+        };
+        {
+            let mut prefs = state.prefs.lock().unwrap();
+            if let Some(mode) = ble_mode {
+                prefs.ble = Some(mode.to_owned());
+            }
+            if let Some(seconds) = ble_expiry {
+                prefs.ble_expiry = Some(seconds);
+            }
+        }
+        state.save_prefs().map_err(|e| CmdError::new("storage", e.to_string()))?;
+        if let Some(mode) = ble_mode {
+            crate::ble::set_mode(mode);
+        }
+        if let Some(seconds) = ble_expiry {
+            crate::ble::set_expiry(seconds);
+        }
     }
     Ok(merged_settings(&app, &state))
 }

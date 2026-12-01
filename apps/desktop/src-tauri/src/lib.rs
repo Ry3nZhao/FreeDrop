@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 mod android;
+mod ble;
 mod commands;
 mod error;
 mod events;
@@ -38,9 +39,13 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
         device_name: None,
         download_dir: std::env::var_os("FREEDROP_DOWNLOAD_DIR").map(PathBuf::from),
     };
+    // Bluetooth LE discovery is always part of the node where a backend exists; whether it does
+    // anything is the user's setting, applied through the switch `ble::init` returns.
+    let window_open = !std::env::args().any(|a| a == "--minimized");
+    let ble_control = ble::init(&state::load_prefs(&data_dir), false, window_open);
     let node = tauri::async_runtime::block_on(freedrop_net::start_node(
         profile,
-        NetConfig { port, ..NetConfig::default() },
+        NetConfig { port, ble: ble::supported(), ble_control, ..NetConfig::default() },
     ))
     .map_err(|e| e.to_string())?;
     // Shared clipboard: attach this platform's clipboard. Whether it actually shares is the
@@ -126,6 +131,7 @@ pub fn run() {
                 if std::env::args().any(|a| a == "--minimized") {
                     if let Some(w) = app.get_webview_window("main") {
                         let _ = w.hide();
+                        ble::set_window_open(false);
                     }
                 }
             }
@@ -137,6 +143,16 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                ble::set_window_open(false);
+            }
+            // Shown again (tray, second launch): showing the window also focuses it. A window
+            // that is launched hidden ("--minimized") gets the focus for a moment, too - hence
+            // the look at whether it is really there.
+            #[cfg(desktop)]
+            if let WindowEvent::Focused(true) = event {
+                if window.is_visible().unwrap_or(false) {
+                    ble::set_window_open(true);
+                }
             }
             #[cfg(not(desktop))]
             let _ = (window, event);

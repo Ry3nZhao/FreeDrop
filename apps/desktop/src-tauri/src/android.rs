@@ -222,7 +222,8 @@ struct StartConfig {
     /// Where the core stores received files before Kotlin publishes them through MediaStore.
     incoming_dir: String,
     device_name: String,
-    /// Also discover over Bluetooth LE (`BleRadio.enabled`; off unless switched on for testing).
+    /// The debugging switch from before Bluetooth discovery had a setting (`BleRadio.enabled`).
+    /// Only counts until the user picks a mode in the settings; see `ble.rs`.
     #[serde(default)]
     ble: bool,
 }
@@ -233,11 +234,13 @@ fn start(config: &str) -> Result<(), String> {
     }
     let config: StartConfig = serde_json::from_str(config).map_err(|e| format!("bad start configuration: {e}"))?;
     let _ = tracing::subscriber::set_global_default(Logcat);
-    if config.ble {
-        freedrop_ble::install_radio(Arc::new(KotlinRadio));
-    }
-    let net = NetConfig { ble: config.ble, ..NetConfig::default() };
     let data_dir = PathBuf::from(&config.data_dir);
+    // The Bluetooth backend is always part of the node; whether it does anything is the user's
+    // setting, applied through the switch. While it is off the radio (BleRadio.kt) is never asked
+    // for anything. No window yet: the application class starts the node.
+    freedrop_ble::install_radio(Arc::new(KotlinRadio));
+    let ble_control = crate::ble::init(&crate::state::load_prefs(&data_dir), config.ble, false);
+    let net = NetConfig { ble: true, ble_control, ..NetConfig::default() };
     // The core's default name comes from the host name, which is "localhost" on Android. Only a
     // fresh profile gets the model name; later the name is whatever the user set.
     let fresh = !data_dir.join("settings.json").exists();
@@ -413,6 +416,11 @@ fn to_core(kind: &str, payload: &str) -> Result<String, String> {
         let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
         let event = value.get("event").and_then(Value::as_str).unwrap_or_default().to_owned();
         emit_ui(&event, value.get("payload").cloned().unwrap_or(Value::Null));
+        return Ok(String::new());
+    }
+    if kind == "window" {
+        // The window came on screen ("1") or left it: Bluetooth discovery may follow it.
+        crate::ble::set_window_open(payload == "1");
         return Ok(String::new());
     }
     let core = CORE.get().ok_or("the core is not running")?;

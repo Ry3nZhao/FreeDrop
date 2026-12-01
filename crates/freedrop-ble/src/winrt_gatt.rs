@@ -69,7 +69,9 @@ impl GattServer {
             .CreateCharacteristicAsync(GUID::from_u128(CHARACTERISTIC_UUID), &parameters)?
             .join()?;
         if created.Error()? != BluetoothError::Success {
-            return Err(failed("the system refused to create the GATT characteristic"));
+            return Err(failed(
+                "the system refused to create the GATT characteristic",
+            ));
         }
         let characteristic = created.Characteristic()?;
 
@@ -179,7 +181,11 @@ impl Peers {
 /// GATT client on top of what the watcher knows.
 pub(crate) struct WinClient(pub(crate) Arc<Peers>);
 
-fn exchange(address: u64, kind: BluetoothAddressType, written: &[u8]) -> windows::core::Result<Vec<u8>> {
+fn exchange(
+    address: u64,
+    kind: BluetoothAddressType,
+    written: &[u8],
+) -> windows::core::Result<Vec<u8>> {
     let cache = BluetoothCacheMode::Uncached;
     let device =
         BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(address, kind)?
