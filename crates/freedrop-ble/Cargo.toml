@@ -26,5 +26,19 @@ windows = { version = "0.62", features = [
     "Storage_Streams",
 ] }
 
+# BlueZ over D-Bus. `bluer` is the Rust binding maintained by the BlueZ
+# project itself and covers advertising, scanning and both GATT roles.
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17", features = ["bluetoothd"] }
+dbus = "0.9"
+futures = "0.3"
+
+[features]
+default = ["vendored-dbus"]
+# Build libdbus from source and link it statically, so that building needs a
+# C compiler but no libdbus development package. Packagers who prefer the
+# system library build without default features.
+vendored-dbus = ["dbus/vendored"]
+
 [dev-dependencies]
 tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }

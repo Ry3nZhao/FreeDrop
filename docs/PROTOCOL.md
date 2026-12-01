@@ -442,8 +442,8 @@ S2 的目标是**不在同一个网络里也能互相看见、互相传**，并�
 
 | 步骤 | 内容 | 状态 |
 |------|------|------|
-| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux 未实现 |
-| S2b-1 | 经蓝牙 GATT 向对方问到它的网络地址（“引见”），之后照常走 QUIC（11.3） | Windows、Android 已实现，两个方向在真机之间实测通过（11.3）；Linux 未实现 |
+| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux（BlueZ）已实现，尚未真机实测 |
+| S2b-1 | 经蓝牙 GATT 向对方问到它的网络地址（“引见”），之后照常走 QUIC（11.3） | Windows、Android 已实现，两个方向在真机之间实测通过（11.3）；Linux（BlueZ）已实现，尚未真机实测 |
 | S2b-2 | 没有共同网络时建立 Wi-Fi Direct 组，凭据经同一条 GATT 通道交给对方 | 未实现 |
 | S2c | 剪贴板通知经蓝牙送达（内容仍走 QUIC） | 未实现 |
 
@@ -557,8 +557,7 @@ response 的字段：  1 = QUIC 端点：IPv4（4 字节）|| UDP 端口（2 字
   之后用 mDNS 直连一次成功，再回到只走蓝牙就一直正常。当时没有开 QUIC 层日志，原因不明
   （手机 Wi-Fi 省电、路由器、Windows 防火墙都有可能），需要再观察。
 
-仍未确认：Windows 的服务广播用的是什么地址（若是固定地址，`mine` 模式下就多了一个可被跟踪的标识，需要另想办法）；
-Linux 没有实现。
+仍未确认：Windows 的服务广播用的是什么地址（若是固定地址，`mine` 模式下就多了一个可被跟踪的标识，需要另想办法）。
 
 Android 12 及以上需要“附近的设备”权限里的 `BLUETOOTH_CONNECT`；没有它时照旧只发不可连接的广播
 （升级用户的一个坑见 `docs/ANDROID.md` 3.1）。
@@ -571,8 +570,33 @@ Android 上用 Wi-Fi Direct 还是本地热点；凭据经未加密的 GATT 传�
 ### 11.4 实现要点、验证状态与已知限制（S2a）
 
 **后端。** Windows 用 WinRT 的广播发布者 / 监视者（`winrt.rs`）；Android 的射频在 Kotlin（`BleRadio.kt`），
-逻辑在与平台无关的 `bridge.rs`（`BridgedDiscovery` + `Radio` / `RadioSink`），细节见 `docs/ANDROID.md` 3.1。
-两者共用同一套广播编解码（`advert.rs`）和过期跟踪（`tracker.rs`）。
+逻辑在与平台无关的 `bridge.rs`（`BridgedDiscovery` + `Radio` / `RadioSink`），细节见 `docs/ANDROID.md` 3.1；
+Linux 经 D-Bus 调 BlueZ（`bluez.rs`、`bluez_gatt.rs`，见下文“Linux”）。
+三者共用同一套广播编解码（`advert.rs`）、过期跟踪（`tracker.rs`）和 GATT 引见逻辑（`gatt.rs`）。
+
+**Linux（BlueZ）。** 依赖 `bluer`：BlueZ 项目自己维护的 Rust 绑定，广播、扫描、GATT 服务端和客户端都有，
+走的是 `bluetoothd` 的标准 D-Bus 接口，不需要 root 或原始 HCI 套接字（桌面会话的用户默认就能访问 `bluetoothd`）。
+`libdbus` 默认从源码编译并静态链接（`freedrop-ble` 的默认特性 `vendored-dbus`），构建只需要 C 编译器、
+不需要 `dbus-devel`；想用系统库的打包者关掉默认特性即可。做法：
+
+- 广播注册为**可连接**的 `peripheral` 广播，只带厂商数据（flags 3 + 厂商数据 28 = 31 字节，正好放满）。
+  和 Android 一样由广播地址本身接受 GATT 连接，所以不另发带服务 UUID 的广播。请求 100 ms 的广播间隔；
+  BlueZ 不认这个设置时退回不指定（内核对额外广播的默认间隔超过 1 秒）。
+- 扫描是只限 LE 的 BlueZ 发现会话，关闭重复过滤（`DuplicateData`），这样每收到一次广播都有一次
+  `ManufacturerData` 变化通知，过期跟踪才分得清“不在”和“没变”。BlueZ 启动发现时会列出它缓存的旧设备，
+  其中的旧厂商数据不算数，只认之后的通知。
+- GATT 服务端是注册给 BlueZ 的 GATT 应用，长写、长读由 BlueZ 拆分后按偏移交给 `Exchanges`；
+  只在有广播时注册。
+- GATT 客户端按地址连接 BlueZ 扫描时见过的设备。**BlueZ 不告诉应用一条广播是否可连接**，所以总是先试广播来源地址；
+  对 Windows 来说那是不可连接的厂商数据广播，因此连接这一步最多等 4 秒，然后再试广播服务 UUID 的地址（Windows 的服务广播）。
+  一次引见最坏约 4 + 8 秒，仍在 15 秒之内。
+
+Linux 的已知限制：
+
+- 广播地址由 BlueZ / 内核决定：默认用适配器的公共地址（不轮换），在 `mine` 模式下是一个可被跟踪的固定标识。
+  在 `/etc/bluetooth/main.conf` 里设 `Privacy = device` 后改用可解析私有地址，FreeDrop 不替用户改这个系统设置。
+- 与 Windows 相同：启动时蓝牙关闭、`bluetoothd` 不在，或运行中适配器被关掉，蓝牙发现停止，要重启 FreeDrop 才恢复。
+- 只用默认适配器。
 
 **验证状态（2026-11-27）。** Windows 11 开发机 ↔ 小米 15S Pro（Android 16），两台设备相距不到一米：
 
@@ -606,7 +630,7 @@ Android 上用 Wi-Fi Direct 还是本地热点；凭据经未加密的 GATT 传�
 - 同一个负载若从两个地址交替到达（例如有人在别处重放别人的公开广播），跟踪器每次地址变化都会再报一次 `Found`。
   目前只在 Android 残留广播的场景里见过（已修），没有做限速。
 - Windows 后端启动时蓝牙关闭或不存在，节点照常启动但不会在蓝牙之后被打开时自动恢复，需重启（Android 后端会自动恢复）。
-- 没有验证的：Linux（没有后端）；两台手机之间；Android 10～15 和其他厂商的系统；距离、遮挡、拥挤环境下的表现；耗电。
+- 没有验证的：两台手机之间；Android 10～15 和其他厂商的系统；距离、遮挡、拥挤环境下的表现；耗电。
 - 公开广播在空中带有完整设备 ID，物理距离内的任何人都能据此跟踪设备——
   这与 `everyone` 的含义一致，并且 10 分钟后自动回落。私密广播每次轮换都换内容。
 
@@ -622,7 +646,7 @@ Android 上用 Wi-Fi Direct 还是本地热点；凭据经未加密的 GATT 传�
 | 离线判定 | 15 / 30（默认）/ 60 秒 | 这么久没再收到广播就视为离开 |
 | | 不移除 | 不因沉默而移除；只有连接失败后 3 秒内没再出现、或蓝牙发现被关掉时才移除 |
 
-实现：有蓝牙后端的平台（Windows、Android）上，节点启动时总是带着蓝牙后端，但包在一层开关里
+实现：有蓝牙后端的平台（Windows、Linux、Android）上，节点启动时总是带着蓝牙后端，但包在一层开关里
 （`freedrop_ble::Gated`，由 `NetConfig.ble_control` 交给应用的 `BleControl` 控制）。关着的时候后端从未被启动，
 系统蓝牙接口一次都不会被调用；打开时按节点最近一次给出的公告启动；再关上时走后端的正常关闭流程。
 过期时间经同一个 `BleControl` 传给 `tracker`，对已经见过的设备同样立即生效。
@@ -642,4 +666,4 @@ Android 上“始终”的含义是始终**广播**；扫描仍然只在窗口�
 | 电脑：窗口打开时 | 通过：隐藏启动（`--minimized`）不广播；再次启动唤出窗口后手机收到；关闭窗口后停止，手机 17 秒后报离开 |
 | 电脑：在设置页里改这两项 | **未实测**（界面与手机是同一份代码，命令也是同一个；只在浏览器的模拟后端里点过） |
 
-没有验证的：Linux（没有后端，设置项不显示）；“不移除”长时间运行后列表里残留设备的观感。
+没有验证的：Linux 桌面程序里的这两项设置（与 Windows 共用同一个开关和界面）；“不移除”长时间运行后列表里残留设备的观感。

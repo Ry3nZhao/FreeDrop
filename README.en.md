@@ -37,7 +37,7 @@
 - **Three visibility levels** — receiving off, my devices only, everyone (falls back after 10 minutes). Unpaired, nobody can see you by default.
 - **Strangers need approval** — nothing from a device that is not yours touches the disk before you accept it.
 - **Direct and encrypted** — QUIC + TLS 1.3 with self-generated device keys; every transfer is checked as a whole.
-- **Optional Bluetooth LE discovery** (Windows, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
+- **Optional Bluetooth LE discovery** (Windows, Linux, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
 
 ## How it works
 
