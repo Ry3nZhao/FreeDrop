@@ -11,7 +11,7 @@
 //! ask a participant for its endpoints.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -100,9 +100,13 @@ fn sighting(
             .iter()
             .map(|endpoint| match endpoint {
                 // Everything lives on this machine.
-                PeerAddr::Quic(addr) if addr.ip().is_unspecified() => PeerAddr::Quic(
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port()),
-                ),
+                PeerAddr::Quic(addr) if addr.ip().is_unspecified() => {
+                    let loopback = match addr {
+                        SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                        SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                    };
+                    PeerAddr::Quic(SocketAddr::new(loopback, addr.port()))
+                }
                 other => other.clone(),
             })
             .collect()

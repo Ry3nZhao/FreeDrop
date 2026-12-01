@@ -2,7 +2,7 @@
 //! in-process discovery hub standing in for mDNS.
 
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,17 +33,18 @@ impl Peer {
     }
 
     async fn start_in(hub: &MemoryHub, name: &str, dir: TempDir) -> Peer {
+        Self::start_at(hub, name, dir, Ipv4Addr::LOCALHOST.into()).await
+    }
+
+    /// A peer whose QUIC transport listens on `ip`.
+    async fn start_at(hub: &MemoryHub, name: &str, dir: TempDir, ip: IpAddr) -> Peer {
         let profile = Profile::open(ProfileConfig {
             data_dir: Some(dir.path().join("data")),
             device_name: Some(name.to_string()),
             download_dir: Some(dir.path().join("downloads")),
         })
         .unwrap();
-        let transport = QuicTransport::bind(
-            profile.identity(),
-            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0),
-        )
-        .unwrap();
+        let transport = QuicTransport::bind(profile.identity(), SocketAddr::new(ip, 0)).unwrap();
         let addr = transport.local_addr();
         let discovery = hub.discovery();
         let introducer = discovery.introducer();
@@ -1110,6 +1111,99 @@ async fn devices_found_without_an_address_are_asked_for_one() {
     alice.node.set_visibility(Visibility::Everyone);
     assert_eq!(ask("1", None).await, Response::Reachable(vec![alice.addr]));
     assert_eq!(ask("2", None).await, Response::Refused);
+}
+
+// ------------------------------------------------------------------ IPv6
+
+async fn start_v6(hub: &MemoryHub, name: &str) -> Peer {
+    let dir = tempfile::tempdir().unwrap();
+    Peer::start_at(hub, name, dir, Ipv6Addr::LOCALHOST.into()).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_and_transfers_over_ipv6() {
+    let hub = MemoryHub::new();
+    let mut alice = start_v6(&hub, "Alice").await;
+    let mut bob = start_v6(&hub, "Bob").await;
+    assert!(alice.addr.is_ipv6() && bob.addr.is_ipv6());
+    pair(&mut alice, &mut bob).await;
+
+    let content = pseudo_random(1024 * 1024 + 5, 11);
+    let source = alice.scratch("v6.bin");
+    fs::write(&source, &content).unwrap();
+    let id = alice.node.send_files(bob.id(), vec![source]).await.unwrap();
+    let received = bob.finished(id).await;
+    assert_eq!(received.state, TransferState::Done, "{:?}", received.error);
+    assert_eq!(fs::read(bob.downloads().join("v6.bin")).unwrap(), content);
+
+    let id = bob
+        .node
+        .send_text(alice.id(), "via ::1".into())
+        .await
+        .unwrap();
+    assert_eq!(alice.finished(id).await.state, TransferState::Done);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ipv6_endpoints_are_introduced() {
+    // Found without an address, both on IPv6 only: the introduction has to
+    // carry the IPv6 endpoint.
+    let hub = MemoryHub::without_addresses();
+    let mut alice = start_v6(&hub, "Alice").await;
+    let mut bob = start_v6(&hub, "Bob").await;
+    pair(&mut alice, &mut bob).await;
+    let id = bob
+        .node
+        .send_text(alice.id(), "introduced over IPv6".into())
+        .await
+        .unwrap();
+    assert_eq!(alice.finished(id).await.state, TransferState::Done);
+    assert!(hub.introductions() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connecting_falls_back_to_the_address_that_answers() {
+    use freedrop_core::backend::{ConnectOptions, PeerAddr, Transport};
+
+    let hub = MemoryHub::new();
+    let alice = start_v6(&hub, "Alice").await;
+    alice.node.set_visibility(Visibility::Everyone);
+
+    // A port nobody listens on, ranked the same as Alice's and tried first.
+    let dead = std::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let identity = freedrop_core::Identity::generate();
+    let transport = QuicTransport::bind(&identity, (Ipv6Addr::LOCALHOST, 0).into()).unwrap();
+    let conn = transport
+        .connect(
+            &[
+                PeerAddr::Quic(dead),
+                // Not reachable from an IPv6-only socket: skipped.
+                PeerAddr::Quic((Ipv4Addr::LOCALHOST, alice.addr.port()).into()),
+                // Link-local without a scope: tried on every interface, last.
+                PeerAddr::Quic("[fe80::1]:9".parse().unwrap()),
+                PeerAddr::Quic(alice.addr),
+            ],
+            ConnectOptions {
+                expected_peer: Some(alice.id()),
+                knock: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(conn.remote().starts_with("[::1]:"), "{}", conn.remote());
+    conn.close(0, "done");
+    transport.shutdown().await;
+
+    // Nothing usable at all is an error right away.
+    let only_v4 = [PeerAddr::Quic("127.0.0.1:9".parse().unwrap())];
+    let options = ConnectOptions {
+        expected_peer: None,
+        knock: None,
+    };
+    assert!(transport.connect(&only_v4, options).await.is_err());
 }
 
 // ------------------------------------------------------------- clipboard

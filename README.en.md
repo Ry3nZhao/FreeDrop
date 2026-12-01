@@ -75,7 +75,8 @@ Rust 1.89 or newer; on Windows the MSVC build tools, on Linux a C compiler.
 
 ## Not there yet
 
-Resuming interrupted transfers; connecting devices that share no network (Wi-Fi Direct is planned); IPv6.
+Resuming interrupted transfers; connecting devices that share no network (Wi-Fi Direct is planned).
+IPv6 works alongside IPv4 but has so far only been tested over loopback, not on a real IPv6 network.
 More in the "现状与限制" section of [README.md](README.md) and in the protocol document's security notes.
 
 ## Contributing
