@@ -187,9 +187,10 @@ impl Inner {
         let result = tokio::time::timeout(STEP_TIMEOUT * 2, self.join_exchange(&session, code))
             .await
             .unwrap_or(Err(AttemptError::Other(Error::Timeout)));
-        if result.is_err() {
-            session.conn.close(close::DONE, "pairing failed");
-        }
+        // The welcome was the last message; close rather than leave it to
+        // the handle being dropped, which a stream still open would delay.
+        let reason = if result.is_ok() { "" } else { "pairing failed" };
+        session.conn.close(close::DONE, reason);
         result
     }
 

@@ -33,6 +33,15 @@ impl Peer {
     }
 
     async fn start_in(hub: &MemoryHub, name: &str, dir: TempDir) -> Peer {
+        Self::start_with(hub, name, dir, Vec::new()).await
+    }
+
+    async fn start_with(
+        hub: &MemoryHub,
+        name: &str,
+        dir: TempDir,
+        links: Vec<Arc<dyn freedrop_core::backend::Link>>,
+    ) -> Peer {
         let profile = Profile::open(ProfileConfig {
             data_dir: Some(dir.path().join("data")),
             device_name: Some(name.to_string()),
@@ -53,6 +62,7 @@ impl Peer {
                 discoveries: vec![Arc::new(discovery)],
                 transports: vec![transport],
                 introducers: vec![Arc::new(introducer)],
+                links,
             },
         )
         .await
@@ -1097,7 +1107,8 @@ async fn devices_found_without_an_address_are_asked_for_one() {
             transport: "memory".into(),
             address: participant.into(),
         };
-        let response = stranger.ask(&addr, &Request { knock }.encode()).await;
+        let request = Request { knock, link: None };
+        let response = stranger.ask(&addr, &request.encode()).await;
         Response::decode(&response.unwrap()).unwrap()
     };
     for participant in ["1", "2"] {
@@ -1110,6 +1121,139 @@ async fn devices_found_without_an_address_are_asked_for_one() {
     alice.node.set_visibility(Visibility::Everyone);
     assert_eq!(ask("1", None).await, Response::Reachable(vec![alice.addr]));
     assert_eq!(ask("2", None).await, Response::Refused);
+}
+
+// ------------------------------------------------------------ direct link
+
+mod direct_link {
+    use std::net::IpAddr;
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use freedrop_core::backend::{HostedLink, Introducer, Link, PeerAddr};
+    use freedrop_core::intro::{LinkOffer, Request, Response};
+    use freedrop_core::link::{LinkCredentials, LinkSecret};
+
+    use super::*;
+
+    /// Pretends to set up a network: everything is on loopback anyway, but
+    /// it claims to share no network with anybody, so the nodes have to ask
+    /// for a link.
+    #[derive(Default)]
+    struct FakeLink {
+        hosted: Mutex<u32>,
+        joined: Mutex<Vec<LinkCredentials>>,
+        released: Mutex<u32>,
+    }
+
+    #[async_trait]
+    impl Link for FakeLink {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn can_host(&self) -> bool {
+            true
+        }
+        fn can_join(&self) -> bool {
+            true
+        }
+        fn on_link(&self, _ip: IpAddr) -> bool {
+            false
+        }
+        fn idle_timeout(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        async fn host(&self) -> freedrop_core::Result<HostedLink> {
+            // Slow enough that the first answer is "pending".
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            *self.hosted.lock().unwrap() += 1;
+            Ok(HostedLink {
+                ssid: "DIRECT-fd-Test".into(),
+                passphrase: "not a real passphrase".into(),
+                address: Ipv4Addr::LOCALHOST,
+                prefix: 8,
+                frequency: None,
+            })
+        }
+        async fn join(&self, credentials: &LinkCredentials) -> freedrop_core::Result<()> {
+            self.joined.lock().unwrap().push(credentials.clone());
+            Ok(())
+        }
+        async fn release(&self) {
+            *self.released.lock().unwrap() += 1;
+        }
+    }
+
+    async fn released(link: &FakeLink) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while *link.released.lock().unwrap() == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "link was never released"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn devices_without_a_common_network_make_one() {
+        let hub = MemoryHub::without_addresses();
+        let alice_link = Arc::new(FakeLink::default());
+        let bob_link = Arc::new(FakeLink::default());
+        let mut alice = Peer::start_with(
+            &hub,
+            "Alice",
+            tempfile::tempdir().unwrap(),
+            vec![alice_link.clone()],
+        )
+        .await;
+        let mut bob = Peer::start_with(
+            &hub,
+            "Bob",
+            tempfile::tempdir().unwrap(),
+            vec![bob_link.clone()],
+        )
+        .await;
+
+        // Bob pairs with Alice: Alice (asked) hosts, Bob joins.
+        pair(&mut alice, &mut bob).await;
+        assert_eq!(*alice_link.hosted.lock().unwrap(), 1);
+        let joined = bob_link.joined.lock().unwrap().clone();
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].ssid, "DIRECT-fd-Test");
+        assert_eq!(joined[0].endpoint.port(), alice.addr.port());
+
+        // In `mine` mode the link request needs the knock like any other.
+        let id = bob
+            .node
+            .send_text(alice.id(), "across the direct link".into())
+            .await
+            .unwrap();
+        assert_eq!(bob.finished(id).await.state, TransferState::Done);
+        assert_eq!(alice.finished(id).await.state, TransferState::Done);
+
+        // A stranger asking for a link gets nothing in `mine` mode.
+        let stranger = hub.discovery().introducer();
+        let secret = LinkSecret::new();
+        let request = Request {
+            knock: None,
+            link: Some(LinkOffer {
+                can_join: true,
+                can_host: false,
+                key: secret.public(),
+            }),
+        };
+        let addr = PeerAddr::Other {
+            transport: "memory".into(),
+            address: "1".into(),
+        };
+        let response = stranger.ask(&addr, &request.encode()).await.unwrap();
+        assert_eq!(Response::decode(&response).unwrap(), Response::Refused);
+
+        // Once nothing uses it, both sides let go of the link.
+        released(&alice_link).await;
+        released(&bob_link).await;
+    }
 }
 
 // ------------------------------------------------------------- clipboard

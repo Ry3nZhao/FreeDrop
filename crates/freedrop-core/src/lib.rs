@@ -21,6 +21,7 @@ pub mod group;
 pub mod id;
 pub mod identity;
 pub mod intro;
+pub mod link;
 pub mod memory;
 pub mod model;
 pub mod node;

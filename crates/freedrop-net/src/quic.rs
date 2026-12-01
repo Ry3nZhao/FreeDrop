@@ -537,6 +537,10 @@ impl Connection for QuicConnection {
     async fn closed(&self) {
         self.conn.closed().await;
     }
+
+    fn is_closed(&self) -> bool {
+        self.conn.close_reason().is_some()
+    }
 }
 
 #[cfg(test)]

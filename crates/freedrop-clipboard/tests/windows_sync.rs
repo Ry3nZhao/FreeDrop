@@ -39,6 +39,7 @@ async fn start(hub: &MemoryHub, name: &str) -> (Node, TempDir) {
             discoveries: vec![Arc::new(hub.discovery())],
             transports: vec![transport],
             introducers: Vec::new(),
+            links: Vec::new(),
         },
     )
     .await

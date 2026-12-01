@@ -37,7 +37,7 @@ pub(crate) struct Route {
 impl Route {
     /// A new knock. Each is good for one attempt only, so every connection
     /// and every introduction takes its own.
-    fn fresh_knock(&self) -> Option<Vec<u8>> {
+    pub(crate) fn fresh_knock(&self) -> Option<Vec<u8>> {
         let (secret, nonce) = self.knock.as_ref()?;
         let server = self.expected.as_ref()?;
         Some(beacon::make_knock(secret, server, nonce).to_vec())
@@ -157,6 +157,7 @@ impl Inner {
             for addr in route.addrs.iter().filter(|addr| introducer.supports(addr)) {
                 let request = intro::Request {
                     knock: route.fresh_knock(),
+                    link: None,
                 };
                 let asked = tokio::time::timeout(
                     INTRODUCTION_TIMEOUT,
@@ -165,12 +166,12 @@ impl Inner {
                 .await
                 .unwrap_or(Err(Error::Timeout));
                 match asked.and_then(|response| intro::Response::decode(&response)) {
-                    Ok(intro::Response::Reachable(addrs)) if !addrs.is_empty() => {
+                    Ok(intro::Response::Reachable(addrs)) => {
                         debug!("{} introduced {addrs:?}", introducer.name());
                         return Ok(addrs.into_iter().map(PeerAddr::Quic).collect());
                     }
-                    Ok(intro::Response::Reachable(_)) => {
-                        last = Error::Transport("the device is not on any network".into());
+                    Ok(intro::Response::Link(_)) => {
+                        last = Error::Protocol("unasked link answer".into());
                     }
                     Ok(intro::Response::Refused) => {
                         last = Error::Transport("the device refused the introduction".into());
@@ -200,10 +201,19 @@ impl Inner {
 
     async fn connect_route_inner(self: &Arc<Self>, route: &Route) -> Result<Session> {
         let introduced;
+        let mut via_link = false;
         let candidates = if self.dialable(route) {
             &route.addrs
         } else {
-            introduced = self.introduce(route).await?;
+            let mut addrs = self.introduce(route).await?;
+            if self.wants_link(&addrs) {
+                // No network in common: make one (S2b-2).
+                addrs = self.link_route(route).await?;
+                via_link = true;
+            } else if addrs.is_empty() {
+                return Err(Error::Transport("the device is not on any network".into()));
+            }
+            introduced = addrs;
             &introduced
         };
         let attempt = async {
@@ -222,7 +232,12 @@ impl Inner {
                     knock: route.fresh_knock(),
                 };
                 match transport.connect(&addrs, options).await {
-                    Ok(conn) => return self.greet(conn).await,
+                    Ok(conn) => {
+                        if via_link {
+                            self.hold_link(&conn);
+                        }
+                        return self.greet(conn).await;
+                    }
                     Err(err) => last = err,
                 }
             }
@@ -262,6 +277,9 @@ impl Inner {
 
     /// Responder side: greet, then serve the streams the peer opens.
     pub(crate) async fn handle_incoming(self: Arc<Self>, conn: Arc<dyn Connection>) {
+        if self.over_link(&conn) {
+            self.hold_link(&conn);
+        }
         let mine = self.hello();
         let greeting = async {
             let mut control = conn.accept_stream().await?;
