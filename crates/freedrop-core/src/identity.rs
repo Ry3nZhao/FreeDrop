@@ -35,10 +35,10 @@ impl Identity {
     /// Load the identity stored at `path`, creating it on first use.
     ///
     /// On Windows the seed is encrypted with DPAPI for the current user; on
-    /// other platforms it is the raw 32 byte seed in a `0600` file. See the
-    /// `keyfile` module for the format and the automatic upgrade of old plain
-    /// files. A file that exists but cannot be read is an error: a new
-    /// identity is never generated in its place.
+    /// other platforms it is stored unencrypted in a `0600` file. Both use the
+    /// fixed `FDIK` header described in the `keyfile` module. A file that
+    /// exists but cannot be read (including the bare seed early builds wrote)
+    /// is an error: a new identity is never generated in its place.
     pub fn load_or_create(path: &Path) -> Result<Self> {
         let seed = match keyfile::load(path)? {
             Some(seed) => seed,
@@ -106,9 +106,9 @@ mod tests {
     fn unreadable_key_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("identity.key");
-        std::fs::write(&path, [1u8; 31]).unwrap();
+        std::fs::write(&path, [1u8; 32]).unwrap();
         assert!(Identity::load_or_create(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), [1u8; 31]);
+        assert_eq!(std::fs::read(&path).unwrap(), [1u8; 32]);
     }
 
     #[test]

@@ -164,8 +164,9 @@ freedrop [--data-dir DIR] [--port PORT] [--name NAME] [--download-dir DIR] [-v] 
 - `<设备>` 可以写设备名（不区分大小写）、完整设备 ID，或 ID 的前 4 位以上前缀。
 - `--data-dir` 决定用哪一份身份和配对状态，默认在系统的应用数据目录；同一个数据目录同时只能被一个实例使用。
 - `--name`、`--download-dir` 会写入该数据目录的设置。
-- 设备身份密钥 `identity.key` 在 Windows 上用 DPAPI 按当前用户加密（旧版的明文文件会在启动时自动转换），
-  因此复制到别的用户或别的电脑上无法使用，FreeDrop 会报错而不会换一个新身份；Linux 和 Android 上依赖文件权限。
+- 设备身份密钥 `identity.key` 在 Windows 上用 DPAPI 按当前用户加密，复制到别的用户或别的电脑上无法使用；
+  Linux 和 Android 上不加密、依赖文件权限。早期版本写下的明文 `identity.key` 不再兼容：
+  读不出来时 FreeDrop 会报错而不会换一个新身份，删掉该文件后重新配对即可。
 - `run` 里可用的命令：`y`/`n`（答复最早的请求）、`devices`、`send`、`text`、`cancel`、`transfers`、
   `pair`、`join <码>`、`unpair`、`my`、`remove`、`visibility`、`clipboard [on|off]`、`id`、`quit`。带空格的路径用双引号括起来。
 - 来自“我的设备”的传输总是自动接受；`--accept` 只决定如何处理其他设备的请求。
