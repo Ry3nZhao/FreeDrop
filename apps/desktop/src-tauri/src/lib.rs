@@ -49,7 +49,15 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     let ble_control = ble::init(&state::load_prefs(&data_dir), false, window_open);
     let node = tauri::async_runtime::block_on(freedrop_net::start_node(
         profile,
-        NetConfig { port, ble: ble::supported(), ble_control, ..NetConfig::default() },
+        NetConfig {
+            port,
+            ble: ble::supported(),
+            ble_control,
+            // Only used for devices seen over Bluetooth that share no network with this one, and
+            // only hosts when such a device asks (and would be let in).
+            links: freedrop_link::platform_link().into_iter().collect(),
+            ..NetConfig::default()
+        },
     ))
     .map_err(|e| e.to_string())?;
     let visibility = match std::env::var("FREEDROP_VISIBILITY").as_deref() {

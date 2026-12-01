@@ -14,6 +14,14 @@
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="33" />
+    <!-- Direct links (Wi-Fi Direct) with devices that share no network with this one
+         (docs/PROTOCOL.md 11.6). Android 13+ takes NEARBY_WIFI_DEVICES above; Android 10 to 12 take
+         the location permission for Wi-Fi Direct, which is not used to derive location. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
     <!-- Bluetooth LE discovery (experimental, off by default; docs/ANDROID.md). Runtime permissions
          of the same "Nearby devices" group on Android 12+. Scan results are only used to find
          FreeDrop devices, never to derive location. BLUETOOTH_CONNECT is for the short unpaired

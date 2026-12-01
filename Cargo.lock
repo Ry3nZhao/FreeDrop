@@ -681,6 +681,7 @@ dependencies = [
  "freedrop-ble",
  "freedrop-clipboard",
  "freedrop-core",
+ "freedrop-link",
  "freedrop-net",
  "serde_json",
  "tokio",
@@ -733,6 +734,19 @@ dependencies = [
  "tracing",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "freedrop-link"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "freedrop-core",
+ "getrandom 0.4.3",
+ "if-addrs",
+ "tokio",
+ "tracing",
+ "windows",
 ]
 
 [[package]]

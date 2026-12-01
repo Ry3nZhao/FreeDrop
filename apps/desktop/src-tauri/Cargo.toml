@@ -27,6 +27,7 @@ tokio = { version = "1", features = ["sync"] }
 freedrop-core = { path = "../../../crates/freedrop-core" }
 freedrop-net = { path = "../../../crates/freedrop-net" }
 freedrop-ble = { path = "../../../crates/freedrop-ble" }
+freedrop-link = { path = "../../../crates/freedrop-link" }
 freedrop-clipboard = { path = "../../../crates/freedrop-clipboard" }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

@@ -1,0 +1,28 @@
+[package]
+name = "freedrop-link"
+description = "FreeDrop direct links: Wi-Fi Direct networks between devices that share none"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+freedrop-core = { path = "../freedrop-core" }
+getrandom = "0.4"
+if-addrs = "0.15"
+tokio = { version = "1.54", features = ["rt", "sync", "time", "macros"] }
+tracing = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Devices_WiFiDirect",
+    "Foundation",
+    "Security_Credentials",
+] }
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros"] }

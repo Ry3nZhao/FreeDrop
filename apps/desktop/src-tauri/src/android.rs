@@ -171,6 +171,51 @@ impl Radio for KotlinRadio {
     }
 }
 
+// ---------------------------------------------------------------------------- Wi-Fi Direct
+
+/// Direct links (S2b-2) go through `WifiLink.kt`: Android's Wi-Fi Direct API is a Java API. Each
+/// call blocks until the group is up, joined or gone (or has failed); errors come back as the
+/// exception text.
+struct KotlinLink;
+
+impl freedrop_link::LinkDriver for KotlinLink {
+    fn can_host(&self) -> bool {
+        true
+    }
+
+    fn can_join(&self) -> bool {
+        true
+    }
+
+    fn host(&self, ssid: &str, passphrase: &str) -> Result<freedrop_core::backend::HostedLink, String> {
+        let request = serde_json::json!({ "ssid": ssid, "passphrase": passphrase });
+        let answer: serde_json::Value =
+            serde_json::from_str(&call("wifi.host", &request.to_string())?).map_err(|e| e.to_string())?;
+        let address = answer["address"].as_str().and_then(|a| a.parse().ok()).ok_or("no group address")?;
+        Ok(freedrop_core::backend::HostedLink {
+            ssid: answer["ssid"].as_str().unwrap_or(ssid).to_owned(),
+            passphrase: answer["passphrase"].as_str().unwrap_or(passphrase).to_owned(),
+            address,
+            prefix: answer["prefix"].as_u64().and_then(|p| u8::try_from(p).ok()).unwrap_or(24),
+            frequency: answer["frequency"].as_u64().and_then(|f| u16::try_from(f).ok()).filter(|f| *f > 0),
+        })
+    }
+
+    fn join(&self, credentials: &freedrop_core::link::LinkCredentials) -> Result<(), String> {
+        let request = serde_json::json!({
+            "ssid": credentials.ssid,
+            "passphrase": credentials.passphrase,
+            "frequency": credentials.frequency.unwrap_or(0),
+            "host": credentials.endpoint.ip().to_string(),
+        });
+        call("wifi.join", &request.to_string()).map(drop)
+    }
+
+    fn release(&self) {
+        let _ = call("wifi.release", "");
+    }
+}
+
 // ---------------------------------------------------------------------------- logging
 
 /// Sends what the FreeDrop crates log through `tracing` to logcat: warnings and errors, plus the
@@ -240,7 +285,9 @@ fn start(config: &str) -> Result<(), String> {
     // for anything. No window yet: the application class starts the node.
     freedrop_ble::install_radio(Arc::new(KotlinRadio));
     let ble_control = crate::ble::init(&crate::state::load_prefs(&data_dir), config.ble, false);
-    let net = NetConfig { ble: true, ble_control, ..NetConfig::default() };
+    let link: Arc<dyn freedrop_core::backend::Link> =
+        Arc::new(freedrop_link::BridgedLink::new(Arc::new(KotlinLink)));
+    let net = NetConfig { ble: true, ble_control, links: vec![link], ..NetConfig::default() };
     // The core's default name comes from the host name, which is "localhost" on Android. Only a
     // fresh profile gets the model name; later the name is whatever the user set.
     let fresh = !data_dir.join("settings.json").exists();

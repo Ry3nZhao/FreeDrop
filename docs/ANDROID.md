@@ -322,6 +322,7 @@ adb shell setprop log.tag.FreeDrop VERBOSE                                      
 | `moe.shizuku.manager.permission.API_V23` | 由 Shizuku 的客户端库带入，用于和 Shizuku 通信；未安装 Shizuku 时无效果 |
 | `app.freedrop.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AndroidX 自动生成的、只有本应用能持有的签名级权限，用来保护应用内部的广播接收器；不涉及任何系统能力 |
 | `BLUETOOTH`、`BLUETOOTH_ADMIN`（仅 Android 10 / 11，`maxSdkVersion=30`） | 蓝牙 LE 广播（实验性，默认关闭，见 3.1） |
+| `ACCESS_WIFI_STATE`、`CHANGE_WIFI_STATE` | Wi-Fi Direct：没有共同网络时临时建组或加入别人的组（`PROTOCOL.md` 11.6） |
 
 以上是调试包合并后清单（`universalDebug`）里的全部安装时权限，加上下面的运行时权限，没有别的。
 
@@ -332,11 +333,14 @@ adb shell setprop log.tag.FreeDrop VERBOSE                                      
 | `POST_NOTIFICATIONS`（Android 13+） | 首次引导或设置页里点“允许” | 请求、进度、完成通知和常驻通知 | 后台收不到提醒，只有打开应用才能看到请求；后台服务仍运行 |
 | `NEARBY_WIFI_DEVICES`（Android 13+，声明了 `neverForLocation`） | 同上 | 在限制应用访问局域网的系统上发现同一 Wi-Fi 下的设备 | 见下 |
 | `BLUETOOTH_ADVERTISE`、`BLUETOOTH_SCAN`（Android 12+，后者声明了 `neverForLocation`） | 只在打开蓝牙发现（调试入口，见 3.1）时询问 | 蓝牙 LE 广播与扫描 | 蓝牙发现不工作，其余功能不受影响 |
+| `ACCESS_FINE_LOCATION`（仅 Android 10～12，`maxSdkVersion=32`） | 目前不主动询问 | 这几个版本上 Wi-Fi Direct 要求定位权限（13 起改由 `NEARBY_WIFI_DEVICES` 管） | 这些版本上不能临时建 Wi-Fi Direct 网络 |
 
 关于 `NEARBY_WIFI_DEVICES`：以 `targetSdk` 36 运行时，用自己的套接字做 mDNS 和 QUIC **目前并不依赖**它。
 申请它是因为 Android 16 开始引入（可选开启的）“本地网络访问保护”，其授权归在“附近设备”权限组下，后续版本计划强制执行。
 这一点来自对平台文档的理解，没有在开启了该保护的设备上验证过；如果你不授予它而发现功能正常，那是预期之内的。
-另外，应用没有申请任何定位、存储或“所有文件访问”权限。
+另外，Android 13 起 Wi-Fi Direct（`WifiLink.kt`，`PROTOCOL.md` 11.6）**确实需要**它：没有它时手机不能临时建组或加入，
+只经蓝牙看到、又没有共同网络的设备连不上。
+应用没有申请存储或“所有文件访问”权限；定位权限只在 Android 10～12 上为 Wi-Fi Direct 声明（见上表），不用来推断位置。
 
 其他清单声明：`<queries>` 里声明了 Shizuku 的包名（Android 11 起查询其他应用是否安装需要声明）；
 `ShizukuProvider`（Shizuku 向应用递交 Binder 的入口，受 `INTERACT_ACROSS_USERS_FULL` 保护，普通应用无法调用）；

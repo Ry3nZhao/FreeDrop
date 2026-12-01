@@ -61,6 +61,10 @@ struct Global {
     /// on a network where mDNS would find them first).
     #[arg(long, global = true, hide = true)]
     no_mdns: bool,
+    /// Set up a direct Wi-Fi network with devices seen over Bluetooth that
+    /// share no network with this one (experimental; Windows can only host).
+    #[arg(long, global = true, env = "FREEDROP_LINK")]
+    link: bool,
     /// More log output on stderr (-v info, -vv debug, -vvv trace).
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -152,6 +156,14 @@ enum Command {
         /// a random stand-in for a beacon.
         #[arg(long, value_enum, default_value_t = VisibilityArg::Everyone)]
         r#as: VisibilityArg,
+    },
+    /// Host a direct Wi-Fi network for a while and print how to join it
+    /// (for testing the Wi-Fi Direct backend by hand).
+    #[command(hide = true)]
+    LinkHost {
+        /// Seconds to keep the network up.
+        #[arg(long, default_value_t = 120)]
+        seconds: u64,
     },
     /// Show or change settings.
     Settings {
@@ -269,6 +281,11 @@ async fn start_node(global: &Global) -> Result<Node> {
             port: global.port,
             ble: global.ble,
             mdns: !global.no_mdns,
+            links: if global.link {
+                freedrop_link::platform_link().into_iter().collect()
+            } else {
+                Vec::new()
+            },
             ..NetConfig::default()
         },
     )
@@ -346,6 +363,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::LinkHost { seconds } => link_host(seconds).await,
         Command::BleProbe { seconds, r#as } => {
             let profile = Profile::open(profile_config(&global))?;
             ble_probe(&profile, seconds, r#as).await
@@ -638,4 +656,24 @@ async fn ble_probe(profile: &Profile, seconds: u64, mode: VisibilityArg) -> Resu
     } else {
         ExitCode::FAILURE
     })
+}
+
+async fn link_host(seconds: u64) -> Result<ExitCode> {
+    let Some(link) = freedrop_link::platform_link() else {
+        anyhow::bail!("this platform has no Wi-Fi Direct backend the command line can use");
+    };
+    if !link.can_host() {
+        anyhow::bail!("this platform cannot host a Wi-Fi Direct network");
+    }
+    let hosted = link.host().await.context("cannot host a network")?;
+    println!("network:    {}", hosted.ssid);
+    println!("passphrase: {}", hosted.passphrase);
+    println!("address:    {}/{}", hosted.address, hosted.prefix);
+    println!("up for {seconds} s (Ctrl+C stops it earlier)");
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_secs(seconds)) => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    link.release().await;
+    Ok(ExitCode::SUCCESS)
 }
