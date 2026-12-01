@@ -10,6 +10,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Ry3nZhao/FreeDrop/actions/workflows/ci.yml"><img src="https://github.com/Ry3nZhao/FreeDrop/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+</p>
+
+<p align="center"><b>中文</b> · <a href="README.en.md">English</a></p>
+
+<p align="center">
   <img src="docs/images/desktop-nearby.png" width="270" alt="桌面端：附近的设备">
   &nbsp;
   <img src="docs/images/desktop-nearby-dark.png" width="270" alt="桌面端：深色外观">
@@ -46,7 +53,7 @@ flowchart LR
   subgraph B["设备 B"]
     CoreB["freedrop-core"] --> UIB["界面 / 命令行"]
   end
-  CoreA -. "发现：mDNS（局域网）<br>蓝牙 LE 广播（实验中）" .- CoreB
+  CoreA -. "发现：mDNS（局域网）<br>蓝牙 LE 广播（可选）" .- CoreB
   CoreA == "传输：QUIC / TLS 1.3 直连" ==> CoreB
 ```
 
@@ -85,7 +92,7 @@ crates/
                    Discovery / Transport 接口、对外门面 Node 和事件流（不依赖任何界面或网络库）
   freedrop-net/    S1 的两个后端：mDNS 发现、QUIC 传输
   freedrop-clipboard/  各平台的系统剪贴板（Windows、X11、Wayland data-control、Android 的逻辑部分）和测试用的文件版假剪贴板
-  freedrop-ble/    蓝牙 LE 发现后端（Windows、Android；实验中，默认关闭）
+  freedrop-ble/    蓝牙 LE 发现后端（Windows、Android；默认关闭，设置里可开）
   freedrop-cli/    命令行工具 freedrop，用来不带界面地调通协议
 docs/PROTOCOL.md   协议说明
 docs/ANDROID.md    Android 端说明
@@ -255,10 +262,20 @@ cargo test -p freedrop-clipboard --test x11                                     
   确认与自动接受、进度、取消、整体校验、路径清洗与防覆盖；桌面端共享剪贴板（文本和图片）。
 - Android 端（`apps/desktop` 的 Android 目标）：已在一台真机上验证。系统的省电策略需要设为“无限制”，
   否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
-- 未实现：断点续传、无共同网络的直连。蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭，
+- 未实现：断点续传、无共同网络的直连。蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
   只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接，前提是两台设备在同一个网络里
   （已在 Windows 和 Android 真机之间实测；没有共同网络时还连不上，见 `docs/PROTOCOL.md` 第 11 节）。
 - 图片剪贴板在 Android 与电脑之间尚未实测。
 - 只使用 IPv4。
 - 设备异常退出后，其他设备可能在一段时间内仍把它显示为在线（mDNS 缓存），向它发送失败后会被剔除。
 - 更多安全方面的说明见协议文档的“安全考虑与已知限制”。
+
+## 参与贡献
+
+欢迎 bug 报告、真机测试结果（尤其是其他手机型号和 Linux 桌面）、文档和代码。
+开始之前请看 [CONTRIBUTING.md](CONTRIBUTING.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告；
+社区交流遵守 [行为准则](CODE_OF_CONDUCT.md)。
+
+## 许可证
+
+以 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可证发布，任选其一。

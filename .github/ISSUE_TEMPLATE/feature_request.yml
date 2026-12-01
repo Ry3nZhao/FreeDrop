@@ -1,0 +1,29 @@
+name: 功能建议 / Feature request
+description: 想要一个新功能或改进 / Suggest a new feature or an improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题 / What problem would it solve
+      description: 你在什么场景下遇到了不便？ / In what situation do you run into this?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 设想的做法 / Proposed solution
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的其他办法 / Alternatives considered
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: 涉及的平台 / Platforms
+      multiple: true
+      options:
+        - Windows
+        - Linux
+        - Android
+        - 协议 / Protocol

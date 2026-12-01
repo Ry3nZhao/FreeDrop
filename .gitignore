@@ -4,3 +4,6 @@
 .DS_Store
 Thumbs.db
 *.tmp
+
+# Local Claude Code preview config
+.claude/
