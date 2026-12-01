@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 
 use crate::backend::{
-    Announcement, Discovery, DiscoveryEvent, IntroductionHandler, Introducer, PeerAddr, Sighting,
+    Announcement, Discovery, DiscoveryEvent, Introducer, IntroductionHandler, PeerAddr, Sighting,
 };
 use crate::{Error, Result};
 
@@ -144,7 +144,12 @@ impl Introducer for MemoryIntroducer {
     }
 
     fn set_handler(&self, handler: Arc<dyn IntroductionHandler>) {
-        self.hub.state.lock().unwrap().handlers.insert(self.id, handler);
+        self.hub
+            .state
+            .lock()
+            .unwrap()
+            .handlers
+            .insert(self.id, handler);
     }
 
     async fn ask(&self, addr: &PeerAddr, request: &[u8]) -> Result<Vec<u8>> {

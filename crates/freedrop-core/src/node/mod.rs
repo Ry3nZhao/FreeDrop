@@ -21,8 +21,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::backend::{
-    AdIdentity, AdmissionGate, Announcement, Discovery, DiscoveryEvent, IntroductionHandler,
-    Introducer, PeerAddr, Sighting, Transport,
+    AdIdentity, AdmissionGate, Announcement, Discovery, DiscoveryEvent, Introducer,
+    IntroductionHandler, PeerAddr, Sighting, Transport,
 };
 use crate::beacon::{self, Beacon};
 use crate::clipboard::{ClipboardBackend, ClipboardConfig, ClipboardStatus};

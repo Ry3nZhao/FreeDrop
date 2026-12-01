@@ -131,7 +131,9 @@ impl Response {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let Some((&status, rest)) = body(bytes)?.split_first() else {
-            return Err(Error::Protocol("introduction response without status".into()));
+            return Err(Error::Protocol(
+                "introduction response without status".into(),
+            ));
         };
         if status != STATUS_OK {
             return Ok(Response::Refused);
@@ -144,7 +146,11 @@ impl Response {
                 let ip = Ipv4Addr::new(a, b, c, d);
                 let port = u16::from_be_bytes([hi, lo]);
                 let addr = SocketAddr::new(IpAddr::V4(ip), port);
-                if is_local_scope(ip) && port != 0 && !addrs.contains(&addr) && addrs.len() < MAX_ADDRS {
+                if is_local_scope(ip)
+                    && port != 0
+                    && !addrs.contains(&addr)
+                    && addrs.len() < MAX_ADDRS
+                {
                     addrs.push(addr);
                 }
             }
@@ -175,7 +181,8 @@ mod tests {
 
     #[test]
     fn response_round_trip() {
-        let reachable = Response::Reachable(vec![addr("192.168.1.20:47001"), addr("10.0.0.3:5000")]);
+        let reachable =
+            Response::Reachable(vec![addr("192.168.1.20:47001"), addr("10.0.0.3:5000")]);
         assert_eq!(Response::decode(&reachable.encode()).unwrap(), reachable);
         assert_eq!(
             Response::decode(&Response::Refused.encode()).unwrap(),
@@ -234,7 +241,8 @@ mod tests {
         let many: Vec<SocketAddr> = (0..20u8)
             .map(|n| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, n)), 1))
             .collect();
-        let Response::Reachable(addrs) = Response::decode(&Response::Reachable(many).encode()).unwrap()
+        let Response::Reachable(addrs) =
+            Response::decode(&Response::Reachable(many).encode()).unwrap()
         else {
             panic!("refused");
         };
