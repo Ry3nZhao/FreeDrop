@@ -716,6 +716,120 @@ async fn stop(peer: Peer) -> TempDir {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn interrupted_transfer_continues_after_the_receiver_restarts() {
+    let hub = MemoryHub::new();
+    let mut alice = Peer::start(&hub, "Alice").await;
+    let mut bob = Peer::start(&hub, "Bob").await;
+    alice.node.set_visibility(Visibility::Everyone);
+    bob.node.set_visibility(Visibility::Everyone);
+    alice.sees(&bob, Trust::Stranger).await;
+    let bob_id = bob.id();
+
+    let content = pseudo_random(64 * 1024 * 1024, 11);
+    let source = alice.scratch("movie.bin");
+    fs::write(&source, &content).unwrap();
+
+    // Bob accepts, then quits the app part way through.
+    let first = alice
+        .node
+        .send_files(bob_id, vec![source.clone()])
+        .await
+        .unwrap();
+    bob.event(|event| matches!(event, Event::IncomingRequest(_)).then_some(()))
+        .await;
+    bob.node.respond_incoming(first, true).unwrap();
+    bob.event(|event| match event {
+        Event::TransferUpdated(t) if t.id == first && t.bytes_done >= 4 * 1024 * 1024 => Some(()),
+        _ => None,
+    })
+    .await;
+    let dir = stop(bob).await;
+    let sent = alice.finished(first).await;
+    assert_eq!(sent.state, TransferState::Failed);
+    assert!(sent.resumable);
+
+    // Nothing is visible, but what arrived is kept aside.
+    let downloads = dir.path().join("downloads");
+    let names: Vec<String> = fs::read_dir(&downloads)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].starts_with(".freedrop-r"), "{names:?}");
+
+    // Bob is back. Sending again still needs his consent, then only the
+    // rest travels.
+    let mut bob = Peer::start_in(&hub, "Bob", dir).await;
+    bob.node.set_visibility(Visibility::Everyone);
+    alice.devices(|devices| has(devices, bob_id)).await;
+    let second = alice.node.resend_transfer(first).await.unwrap();
+    bob.event(|event| {
+        matches!(event, Event::IncomingRequest(r) if r.transfer.id == second).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        alice.node.get_transfer(&second).unwrap().state,
+        TransferState::Waiting
+    );
+    bob.node.respond_incoming(second, true).unwrap();
+
+    let received = bob.finished(second).await;
+    assert_eq!(received.state, TransferState::Done, "{:?}", received.error);
+    assert!(received.resumed_bytes >= 1024 * 1024, "{received:?}");
+    assert_eq!(
+        received.saved_paths,
+        vec![bob.downloads().join("movie.bin")]
+    );
+    assert_eq!(fs::read(&received.saved_paths[0]).unwrap(), content);
+    let sent = alice.finished(second).await;
+    assert_eq!(sent.state, TransferState::Done, "{:?}", sent.error);
+    assert_eq!(sent.resumed_bytes, received.resumed_bytes);
+    assert_eq!(sent.bytes_done, content.len() as u64);
+
+    // The kept part is gone once the file is complete.
+    let names: Vec<_> = fs::read_dir(bob.downloads()).unwrap().collect();
+    assert_eq!(names.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_again_after_the_sender_restarts_continues_too() {
+    let hub = MemoryHub::new();
+    let mut alice = Peer::start(&hub, "Alice").await;
+    let mut bob = Peer::start(&hub, "Bob").await;
+    pair(&mut alice, &mut bob).await;
+    let alice_id = alice.id();
+
+    let content = pseudo_random(64 * 1024 * 1024, 12);
+    let source = alice.scratch("backup.bin");
+    fs::write(&source, &content).unwrap();
+    let first = alice
+        .node
+        .send_files(bob.id(), vec![source.clone()])
+        .await
+        .unwrap();
+    bob.event(|event| match event {
+        Event::TransferUpdated(t) if t.id == first && t.bytes_done >= 4 * 1024 * 1024 => Some(()),
+        _ => None,
+    })
+    .await;
+    // Quitting is not cancelling: Bob keeps what arrived.
+    let dir = stop(alice).await;
+    let received = bob.finished(first).await;
+    assert_eq!(received.state, TransferState::Failed, "{received:?}");
+    assert!(received.resumable);
+
+    let mut alice = Peer::start_in(&hub, "Alice", dir).await;
+    bob.devices(|devices| has(devices, alice_id)).await;
+    let second = alice.node.send_files(bob.id(), vec![source]).await.unwrap();
+    let sent = alice.finished(second).await;
+    assert_eq!(sent.state, TransferState::Done, "{:?}", sent.error);
+    assert!(sent.resumed_bytes >= 1024 * 1024, "{sent:?}");
+    let received = bob.finished(second).await;
+    assert_eq!(fs::read(&received.saved_paths[0]).unwrap(), content);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn device_removed_while_offline_learns_it_on_return() {
     let hub = MemoryHub::new();
     let mut alice = Peer::start(&hub, "Alice").await;
@@ -817,6 +931,7 @@ mod hostile {
             total_size: total,
             text_preview: None,
             thumbnail: None,
+            resume: None,
         };
         proto::send(&mut stream.send, &offer).await.unwrap();
         let id = TransferId::from_bytes(raw_id);
@@ -863,6 +978,7 @@ mod hostile {
                 kind,
                 size: data.len() as u64,
                 mtime: None,
+                offset: None,
             };
             let wire = Frame::encode(&header).unwrap().to_wire();
             self.hasher.update(&wire);

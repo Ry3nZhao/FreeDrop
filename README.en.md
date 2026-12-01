@@ -37,6 +37,7 @@
 - **Three visibility levels** — receiving off, my devices only, everyone (falls back after 10 minutes). Unpaired, nobody can see you by default.
 - **Strangers need approval** — nothing from a device that is not yours touches the disk before you accept it.
 - **Direct and encrypted** — QUIC + TLS 1.3 with self-generated device keys; every transfer is checked as a whole.
+- **Resumable** — if a transfer is interrupted (network gone, the other side quit), sending the same files again continues where it stopped; a file changed in between is sent again in full.
 - **Optional Bluetooth LE discovery** (Windows, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
 
 ## How it works
@@ -75,7 +76,7 @@ Rust 1.89 or newer; on Windows the MSVC build tools, on Linux a C compiler.
 
 ## Not there yet
 
-Resuming interrupted transfers; connecting devices that share no network (Wi-Fi Direct is planned); IPv6.
+Connecting devices that share no network (Wi-Fi Direct is planned); IPv6.
 More in the "现状与限制" section of [README.md](README.md) and in the protocol document's security notes.
 
 ## Contributing

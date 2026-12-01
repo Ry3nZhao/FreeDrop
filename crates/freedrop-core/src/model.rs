@@ -155,6 +155,19 @@ pub struct Transfer {
     pub saved_paths: Vec<PathBuf>,
     /// Creation time, milliseconds since the Unix epoch.
     pub created_at: u64,
+    /// Bytes that were not sent again because an earlier, interrupted
+    /// attempt had already delivered them (included in `bytes_done`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resumed_bytes: u64,
+    /// The transfer stopped early and can continue where it stopped. For a
+    /// received transfer the part already received is kept; for a sent one,
+    /// `Node::resend_transfer` offers the same files again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumable: bool,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// Small preview image attached to an offer.

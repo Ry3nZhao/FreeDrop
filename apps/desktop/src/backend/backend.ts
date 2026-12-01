@@ -62,6 +62,8 @@ export interface Backend {
   sendText(deviceId: string, text: string): Promise<string>
   respondIncoming(transferId: string, accept: boolean): Promise<void>
   cancelTransfer(transferId: string): Promise<void>
+  /** Offer the files of a failed send (with `resumable`) again; returns the new transfer id. */
+  resendTransfer(transferId: string): Promise<string>
   /** Show the received items of a transfer in the system file manager. */
   revealTransfer(transferId: string): Promise<void>
 

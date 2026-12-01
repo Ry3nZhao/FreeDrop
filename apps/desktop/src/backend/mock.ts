@@ -173,6 +173,8 @@ export class MockBackend implements Backend {
   private pairingTimers: ReturnType<typeof setTimeout>[] = []
   private progressTimers = new Map<string, ReturnType<typeof setInterval>>()
   private responseTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Bytes a resent transfer starts from. */
+  private resumeAt = new Map<string, number>()
   private pairedCounter = 0
   private clipboardLastSync: number | null = null
   readonly demo: DemoControls
@@ -298,20 +300,23 @@ export class MockBackend implements Backend {
     this.responseTimers.delete(id)
   }
 
-  private finish(t: Transfer, state: Transfer['state'], error?: string) {
+  private finish(t: Transfer, state: Transfer['state'], error?: string, patch: Partial<Transfer> = {}) {
     this.stopTimers(t.id)
-    this.update(t, { state, error, ...(state === 'done' ? { bytesDone: t.bytesTotal } : {}) })
+    this.update(t, { state, error, ...(state === 'done' ? { bytesDone: t.bytesTotal } : {}), ...patch })
   }
 
   private runProgress(t: Transfer, failAt?: number) {
     const isText = t.items.every((i) => i.kind === 'text')
     const duration = isText ? 500 : Math.min(8_000, Math.max(2_500, (t.bytesTotal / (8 * MB)) * 1000))
     const step = 100
-    this.update(t, { state: 'transferring', bytesDone: 0, error: undefined })
+    // A resent transfer continues where the interrupted one stopped, like the real backend.
+    const resumed = this.resumeAt.get(t.id) ?? 0
+    this.resumeAt.delete(t.id)
+    this.update(t, { state: 'transferring', bytesDone: resumed, resumedBytes: resumed || undefined, error: undefined })
     const timer = setInterval(() => {
       const next = Math.min(t.bytesTotal, t.bytesDone + (t.bytesTotal * step) / duration * rand(0.7, 1.3))
       if (failAt !== undefined && next >= t.bytesTotal * failAt) {
-        this.finish(t, 'failed', 'connection lost')
+        this.finish(t, 'failed', 'connection lost', { resumable: t.direction === 'send' && !isText })
         return
       }
       if (next >= t.bytesTotal) {
@@ -415,6 +420,14 @@ export class MockBackend implements Backend {
     const t = this.transfers.find((x) => x.id === transferId)
     if (!t || (t.state !== 'waiting' && t.state !== 'transferring')) return
     this.finish(t, t.direction === 'receive' && t.state === 'waiting' ? 'declined' : 'cancelled')
+  }
+
+  async resendTransfer(transferId: string) {
+    const t = this.transfers.find((x) => x.id === transferId)
+    if (!t || t.direction !== 'send' || !t.resumable) throw { code: 'invalid_state', message: 'cannot be sent again' }
+    const id = this.startSend(t.peerId, plain(t.items), t.thumbnail)
+    this.resumeAt.set(id, t.bytesDone)
+    return id
   }
 
   async revealTransfer(transferId: string) {

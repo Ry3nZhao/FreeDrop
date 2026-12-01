@@ -161,6 +161,7 @@ function createApp(backend: Backend) {
   const sendText = (deviceId: string, text: string) => guarded(() => backend.sendText(deviceId, text))
   const respondIncoming = (id: string, accept: boolean) => guarded(() => backend.respondIncoming(id, accept))
   const cancelTransfer = (id: string) => guarded(() => backend.cancelTransfer(id))
+  const resendTransfer = (id: string) => guarded(() => backend.resendTransfer(id))
   async function revealTransfer(id: string) {
     await guarded(() => backend.revealTransfer(id))
     if (backend.kind === 'mock') notify(i18n.global.t('toast.revealMock'))
@@ -304,7 +305,7 @@ function createApp(backend: Backend) {
     deviceById, peerName, avatarStatus,
     // actions
     init, notify, dismissInfo, dismissReceiveToast,
-    sendFiles, sendText, respondIncoming, cancelTransfer, revealTransfer,
+    sendFiles, sendText, respondIncoming, cancelTransfer, resendTransfer, revealTransfer,
     setVisibility, updateSettings,
     pairingStart, pairingJoin, pairingCancel, removeDevice,
     refreshAndroid, androidAction, sendShare,

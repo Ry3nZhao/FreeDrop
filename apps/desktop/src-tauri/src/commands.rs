@@ -5,7 +5,7 @@
 //! (see `model.rs`). Errors reject with `{ code, message }` (see `error.rs`).
 //!
 //!   commands: get_self, list_devices, list_my_devices, remove_device, list_transfers,
-//!             send_files, send_text, respond_incoming, cancel_transfer, reveal_transfer,
+//!             send_files, send_text, respond_incoming, cancel_transfer, resend_transfer, reveal_transfer,
 //!             get_visibility, set_visibility, pairing_start, pairing_join, pairing_cancel,
 //!             get_settings, set_settings, set_ui_locale, get_clipboard_status,
 //!             get_platform, get_system_theme, android_call
@@ -109,6 +109,13 @@ pub async fn respond_incoming(state: State<'_, AppState>, transfer_id: String, a
 pub async fn cancel_transfer(state: State<'_, AppState>, transfer_id: String) -> CmdResult<()> {
     state.node.cancel_transfer(self::transfer_id(&transfer_id)?)?;
     Ok(())
+}
+
+/// Offer the files of a failed send again; the receiver's kept part is not sent twice.
+#[tauri::command]
+pub async fn resend_transfer(state: State<'_, AppState>, transfer_id: String) -> CmdResult<String> {
+    let id = state.node.resend_transfer(self::transfer_id(&transfer_id)?).await?;
+    Ok(id.to_string())
 }
 
 /// Android: received items were published through MediaStore; Kotlin knows their URIs and opens

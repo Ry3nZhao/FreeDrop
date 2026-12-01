@@ -164,7 +164,7 @@ freedrop [--data-dir DIR] [--port PORT] [--name NAME] [--download-dir DIR] [-v] 
 - `<设备>` 可以写设备名（不区分大小写）、完整设备 ID，或 ID 的前 4 位以上前缀。
 - `--data-dir` 决定用哪一份身份和配对状态，默认在系统的应用数据目录；同一个数据目录同时只能被一个实例使用。
 - `--name`、`--download-dir` 会写入该数据目录的设置。
-- `run` 里可用的命令：`y`/`n`（答复最早的请求）、`devices`、`send`、`text`、`cancel`、`transfers`、
+- `run` 里可用的命令：`y`/`n`（答复最早的请求）、`devices`、`send`、`text`、`cancel`、`resend`（重发失败的传输）、`transfers`、
   `pair`、`join <码>`、`unpair`、`my`、`remove`、`visibility`、`clipboard [on|off]`、`id`、`quit`。带空格的路径用双引号括起来。
 - 来自“我的设备”的传输总是自动接受；`--accept` 只决定如何处理其他设备的请求。
 - 新装的设备默认可见性是 `mine`：没配对之前谁也看不到它。要给陌生设备发东西，接收方先切到 `everyone`
@@ -198,6 +198,8 @@ target\release\freedrop.exe --data-dir $env:TEMP\fd\b --download-dir $env:TEMP\f
 5. **文件夹与大文件**：`send Alpha C:\some\folder`、`send Alpha C:\big.iso`，
    完成后用 `Get-FileHash`（或 `sha256sum`）对比源和接收到的文件。
 6. **移除**：`remove Beta`；或在 Beta 上 `remove self` 退出。
+7. **断点续传**：发一个大文件，传到一半时在接收方输入 `quit`（或直接关掉终端）；重新启动接收方后，
+   发送方用 `resend <传输>`（或再 `send` 一次同样的文件）。完成时会打印 `continued after ... from an earlier attempt`。
 
 不想交互时，可以把 A 换成 `run --accept all`，B 用一次性的 `send` / `pair join` 命令并检查退出码。
 
@@ -259,10 +261,17 @@ cargo test -p freedrop-clipboard --test x11                                     
 ## 现状与限制
 
 - 已实现：身份、发现、三档可见性、六位码配对、“我的设备”组（加入、同步、移除）、文件/文件夹/文本传输、
-  确认与自动接受、进度、取消、整体校验、路径清洗与防覆盖；桌面端共享剪贴板（文本和图片）。
+  确认与自动接受、进度、取消、整体校验、路径清洗与防覆盖、断点续传；桌面端共享剪贴板（文本和图片）。
+- 断点续传：传输因断网、对方离线或应用退出而中断后，重新发送同一批文件（桌面端在“记录”里点“重新发送”，
+  或再拖一次同样的文件）时，接收方已收到的部分不再重传。接收方先核对对方的文件开头是否与自己留下的一致，
+  对不上（文件被改过）就整个重传；陌生设备仍要再确认一次。已收到的部分放在下载目录里的隐藏暂存目录，
+  校验通过前不会出现在最终位置；没人接着传的暂存最多留 7 天、最多 16 份。用户主动取消、校验失败时立即删除。
+  对方是旧版本时照常整个重传。细节见 `docs/PROTOCOL.md` 7.6。
+  限制：文本不续传；Android 上分享进来的文件不能在“记录”里一键重发，需要重新分享（同名的同一批文件仍会续传）；
+  续传前接收方要把已收到的内容读一遍算校验值，几 GB 时需要几秒到几十秒。
 - Android 端（`apps/desktop` 的 Android 目标）：已在一台真机上验证。系统的省电策略需要设为“无限制”，
   否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
-- 未实现：断点续传、无共同网络的直连。蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
+- 未实现：无共同网络的直连。蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
   只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接，前提是两台设备在同一个网络里
   （已在 Windows 和 Android 真机之间实测；没有共同网络时还连不上，见 `docs/PROTOCOL.md` 第 11 节）。
 - 图片剪贴板在 Android 与电脑之间尚未实测。

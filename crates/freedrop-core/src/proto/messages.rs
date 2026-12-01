@@ -202,6 +202,15 @@ pub struct TransferOffer {
     /// Small preview when the first item is an image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<Thumbnail>,
+    /// Resume key: names this batch so that a receiver which kept part of an
+    /// earlier, interrupted attempt can offer to continue it (see
+    /// [`ResumePoint`]). Absent when the sender does not resume.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::util::opt_bytes32"
+    )]
+    pub resume: Option<[u8; 32]>,
 }
 message!(TransferOffer, kind::TRANSFER_OFFER);
 
@@ -211,8 +220,24 @@ pub struct TransferAnswer {
     pub accept: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// File content the receiver already holds from an interrupted attempt
+    /// of the same batch. Only sent in reply to an offer with a resume key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resume: Vec<ResumePoint>,
 }
 message!(TransferAnswer, kind::TRANSFER_ANSWER);
+
+/// "I already hold the first `len` bytes of this file entry."
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumePoint {
+    /// Entry key, derived from the item index and the path (PROTOCOL.md 7.6).
+    #[serde(with = "crate::util::bytes")]
+    pub key: [u8; 16],
+    pub len: u64,
+    /// BLAKE3 of those `len` bytes.
+    #[serde(with = "crate::util::bytes")]
+    pub hash: [u8; 32],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +263,11 @@ pub struct TransferEntry {
     /// Modification time, seconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtime: Option<i64>,
+    /// Resumed entry: the receiver keeps the first `offset` bytes it reported
+    /// in a [`ResumePoint`], and only `size - offset` raw bytes follow.
+    /// Absent means 0. Never sent to a receiver that reported nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
 }
 message!(TransferEntry, kind::TRANSFER_ENTRY);
 
@@ -245,10 +275,12 @@ message!(TransferEntry, kind::TRANSFER_ENTRY);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferEnd {
     /// BLAKE3 over every `TransferEntry` frame (as sent) and every content
-    /// byte, in stream order.
+    /// byte on the stream, in stream order.
     #[serde(with = "crate::util::bytes")]
     pub hash: [u8; 32],
     pub entries: u64,
+    /// Content bytes on the stream; skipped prefixes of resumed entries do
+    /// not count.
     pub bytes: u64,
 }
 message!(TransferEnd, kind::TRANSFER_END);
@@ -355,10 +387,21 @@ mod tests {
                 mime: "image/jpeg".into(),
                 data: vec![0xff, 0xd8, 0xff],
             }),
+            resume: Some([3; 32]),
         });
         roundtrip(TransferAnswer {
             accept: false,
             reason: Some("declined".into()),
+            resume: vec![],
+        });
+        roundtrip(TransferAnswer {
+            accept: true,
+            reason: None,
+            resume: vec![ResumePoint {
+                key: [1; 16],
+                len: 1 << 35,
+                hash: [2; 32],
+            }],
         });
         roundtrip(TransferEntry {
             item: 0,
@@ -366,6 +409,15 @@ mod tests {
             kind: EntryKind::File,
             size: 1 << 40,
             mtime: Some(-5),
+            offset: None,
+        });
+        roundtrip(TransferEntry {
+            item: 3,
+            path: vec![],
+            kind: EntryKind::File,
+            size: 10,
+            mtime: None,
+            offset: Some(4),
         });
         roundtrip(TransferEnd {
             hash: [7; 32],
@@ -407,6 +459,97 @@ mod tests {
             size: 99,
             hash: [8; 32],
         });
+    }
+
+    /// Version 1 peers decode the new messages with their old definitions,
+    /// and the new definitions decode what version 1 peers send.
+    #[test]
+    fn resume_fields_are_compatible_with_version_1() {
+        #[derive(Serialize, Deserialize)]
+        struct V1Offer {
+            #[serde(with = "crate::util::bytes")]
+            id: [u8; 16],
+            items: Vec<OfferItem>,
+            total_size: u64,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct V1Answer {
+            accept: bool,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct V1Entry {
+            item: u32,
+            path: Vec<String>,
+            kind: EntryKind,
+            size: u64,
+        }
+        fn body<T: Serialize>(value: &T) -> Vec<u8> {
+            let mut out = Vec::new();
+            ciborium::into_writer(value, &mut out).unwrap();
+            out
+        }
+        fn old<T: serde::de::DeserializeOwned>(frame: &Frame) -> T {
+            ciborium::from_reader(frame.body.as_slice()).unwrap()
+        }
+
+        let offer = Frame::encode(&TransferOffer {
+            id: [1; 16],
+            items: vec![],
+            total_size: 0,
+            text_preview: None,
+            thumbnail: None,
+            resume: Some([7; 32]),
+        })
+        .unwrap();
+        let _: V1Offer = old(&offer);
+        let answer = Frame::encode(&TransferAnswer {
+            accept: true,
+            reason: None,
+            resume: vec![ResumePoint {
+                key: [1; 16],
+                len: 5,
+                hash: [2; 32],
+            }],
+        })
+        .unwrap();
+        assert!(old::<V1Answer>(&answer).accept);
+
+        let new: TransferOffer = Frame {
+            kind: kind::TRANSFER_OFFER,
+            body: body(&V1Offer {
+                id: [1; 16],
+                items: vec![],
+                total_size: 0,
+            }),
+        }
+        .decode()
+        .unwrap();
+        assert_eq!(new.resume, None);
+        let new: TransferAnswer = Frame {
+            kind: kind::TRANSFER_ANSWER,
+            body: body(&V1Answer { accept: true }),
+        }
+        .decode()
+        .unwrap();
+        assert!(new.resume.is_empty());
+
+        // An entry that is not resumed is encoded exactly as in version 1,
+        // so the integrity hash over entry frames is unchanged too.
+        let v1 = V1Entry {
+            item: 0,
+            path: vec!["a".into()],
+            kind: EntryKind::File,
+            size: 3,
+        };
+        let entry = TransferEntry {
+            item: 0,
+            path: vec!["a".into()],
+            kind: EntryKind::File,
+            size: 3,
+            mtime: None,
+            offset: None,
+        };
+        assert_eq!(Frame::encode(&entry).unwrap().body, body(&v1));
     }
 
     #[test]
