@@ -332,11 +332,22 @@ fn has_uuid(attribute: &CBAttribute, expected: u128) -> bool {
 
 /// The stand-in address of a remote device: the first six bytes of its
 /// CoreBluetooth identifier.
+///
+/// Read through the UUID's text form: `NSUUID::as_bytes` sends a message
+/// whose argument encoding differs between Foundation versions, which objc2
+/// rejects in debug builds.
 fn address_of(identifier: &NSUUID) -> u64 {
-    let bytes = identifier.as_bytes();
-    bytes[..6]
-        .iter()
-        .fold(0u64, |address, &byte| (address << 8) | u64::from(byte))
+    address_from_text(&identifier.UUIDString().to_string())
+}
+
+/// The first six bytes (twelve hex digits) of a UUID in text form.
+fn address_from_text(uuid: &str) -> u64 {
+    let digits: String = uuid
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(12)
+        .collect();
+    u64::from_str_radix(&digits, 16).unwrap_or(0)
 }
 
 fn peripheral_address(peripheral: &CBPeripheral) -> u64 {
@@ -819,7 +830,12 @@ mod tests {
 
     #[test]
     fn addresses_come_from_the_identifier() {
-        let uuid = NSUUID::from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-        assert_eq!(address_of(&uuid), 0x0102_0304_0506);
+        assert_eq!(
+            address_from_text("01020304-0506-0708-090A-0B0C0D0E0F10"),
+            0x0102_0304_0506
+        );
+        let uuid = NSUUID::from_string(&NSString::from_str("A1B2C3D4-E5F6-0708-090A-0B0C0D0E0F10"))
+            .expect("a valid UUID");
+        assert_eq!(address_of(&uuid), 0xA1B2_C3D4_E5F6);
     }
 }
