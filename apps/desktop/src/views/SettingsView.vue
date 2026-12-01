@@ -75,9 +75,9 @@ const clipLine = computed(() => {
     return { tone: 'warn', text: t('settings.clipUnsupported', { reason: c.reason ?? '?' }) }
   }
   if (c.state === 'stopped') return { tone: '', text: t('settings.clipStopped') }
-  if (!c.enabled) return { tone: '', text: t('settings.clipOff') }
+  if (!c.enabled) return null
   const when = c.lastSyncAt ? t('settings.clipLastSync', { when: relativeTime(c.lastSyncAt, locale.value, app.now.value) }) : t('settings.clipNever')
-  return { tone: 'ok', text: `${t('settings.clipRunning', { backend: c.backend ?? '?' })} · ${when}` }
+  return { tone: 'ok', text: when }
 })
 /** Android: how copies made on this phone reach the other devices right now. */
 const clipAndroid = computed(() => {
@@ -103,7 +103,6 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
           @blur="commitName"
           @keydown.enter="($event.target as HTMLInputElement).blur()"
         />
-        <span class="muted hint">{{ t('settings.deviceNameHint') }}</span>
       </div>
 
       <div class="item">
@@ -118,10 +117,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 
     <section class="card group">
       <div class="item">
-        <div class="grow">
-          <span class="label">{{ t('settings.clipboard') }}</span>
-          <span class="muted hint">{{ t('settings.clipboardHint') }}</span>
-        </div>
+        <span class="label grow">{{ t('settings.clipboard') }}</span>
         <Toggle
           :model-value="app.settings.value.clipboardSync"
           :label="t('settings.clipboard')"
@@ -137,10 +133,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
       </div>
       <!-- Launch at login and the tray are desktop features. -->
       <div v-if="!app.isAndroid.value" class="item">
-        <div class="grow">
-          <span class="label">{{ t('settings.autostart') }}</span>
-          <span class="muted hint">{{ t('settings.autostartHint') }}</span>
-        </div>
+        <span class="label grow">{{ t('settings.autostart') }}</span>
         <Toggle
           :model-value="app.settings.value.autostart"
           :label="t('settings.autostart')"
@@ -223,7 +216,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 
     <p class="about muted">
       FreeDrop · {{ t('settings.version', { version }) }}<br />
-      {{ app.backend.kind === 'mock' ? t('settings.backendMock') : t('settings.backendTauri') }}
+      <template v-if="app.backend.kind === 'mock'">{{ t('settings.backendMock') }}</template>
     </p>
   </div>
 </template>
