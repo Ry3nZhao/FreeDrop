@@ -6,8 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lints]
-workspace = true
+# The macOS backend calls CoreBluetooth through Objective-C bindings and
+# needs `unsafe` (confined to src/corebluetooth.rs); everything else in this
+# crate (and the rest of the workspace) stays safe.
+[lints.rust]
+unsafe_code = "deny"
 
 [dependencies]
 async-trait = "0.1"
@@ -25,6 +28,14 @@ windows = { version = "0.62", features = [
     "Foundation_Collections",
     "Storage_Streams",
 ] }
+
+# CoreBluetooth through the objc2 bindings; see src/corebluetooth.rs.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-core-bluetooth = "0.3"
+objc2-foundation = "0.3"
 
 # BlueZ over D-Bus. `bluer` is the Rust binding maintained by the BlueZ
 # project itself and covers advertising, scanning and both GATT roles.

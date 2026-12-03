@@ -51,6 +51,7 @@ own and does not interoperate with AirDrop — see [docs/PROTOCOL.md](docs/PROTO
 | Windows | desktop app, CLI | verified on real hardware |
 | Android | app (same code base as the desktop app) | verified on a Xiaomi 15S Pro (HyperOS); see [docs/ANDROID.md](docs/ANDROID.md) |
 | Linux | CLI; desktop app | CLI and clipboard backends (X11, Wayland data-control) implemented; desktop app not yet verified |
+| macOS | desktop app, CLI | implemented (clipboard, Bluetooth discovery), built in CI only, not yet tested on a Mac; see [docs/MACOS.md](docs/MACOS.md) |
 
 ## Quick start
 

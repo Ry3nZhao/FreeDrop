@@ -197,6 +197,12 @@ pub fn run() {
         .expect("error while building FreeDrop");
 
     app.run(|app, event| {
+        // macOS: clicking the Dock icon while the window is hidden brings it back.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            tray::show_main_window(app);
+            ble::set_window_open(true);
+        }
         if let RunEvent::Exit = event {
             // On Android the node outlives the window (foreground service).
             #[cfg(desktop)]

@@ -1549,10 +1549,15 @@ name = "freedrop-ble"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "block2",
  "bluer",
  "dbus",
+ "dispatch2",
  "freedrop-core",
  "futures",
+ "objc2",
+ "objc2-core-bluetooth",
+ "objc2-foundation",
  "tokio",
  "tracing",
  "windows",
@@ -1562,8 +1567,12 @@ dependencies = [
 name = "freedrop-clipboard"
 version = "0.1.0"
 dependencies = [
+ "dispatch2",
  "freedrop-core",
  "image",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "tracing",
  "wayland-client",
  "wayland-protocols",
@@ -3099,6 +3108,19 @@ checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
 dependencies = [
  "bitflags 2.13.2",
  "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-core-bluetooth"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79b30b9eacc37434a61377866f68b27acef9fa5496f25cc9ca8b2549032e0394"
+dependencies = [
+ "bitflags 2.13.2",
+ "dispatch2",
+ "objc2",
+ "objc2-core-foundation",
  "objc2-foundation",
 ]
 
@@ -4802,6 +4824,7 @@ dependencies = [
  "gtk",
  "heck 0.5.0",
  "http",
+ "image",
  "jni",
  "libc",
  "log",

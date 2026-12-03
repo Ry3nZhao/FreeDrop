@@ -20,7 +20,7 @@ const en: typeof zh = {
     receiveFailed: 'Receiving from {name} failed: {detail}',
   },
   tabs: { nearby: 'Nearby', history: 'History', devices: 'My devices', settings: 'Settings' },
-  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', unknown: 'Other device' },
+  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', unknown: 'Other device' },
   size: { unknown: 'Unknown size' },
   nearby: {
     mine: 'My devices',

@@ -35,7 +35,7 @@ pub fn valid_expiry(seconds: u32) -> bool {
 
 /// Is there a Bluetooth backend for this platform at all?
 pub fn supported() -> bool {
-    cfg!(any(windows, target_os = "android", target_os = "linux"))
+    cfg!(any(windows, target_os = "android", target_os = "linux", target_os = "macos"))
 }
 
 struct Policy {

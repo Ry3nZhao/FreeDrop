@@ -1,13 +1,14 @@
 [package]
 name = "freedrop-clipboard"
-description = "FreeDrop platform clipboards: Windows, X11, Wayland data-control and a file based test double"
+description = "FreeDrop platform clipboards: Windows, macOS, X11, Wayland data-control and a file based test double"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# The Windows backend talks to Win32 directly and needs `unsafe`; everything
-# else in this crate (and the rest of the workspace) stays safe.
+# The Windows backend talks to Win32 directly and the macOS backend to
+# AppKit; both need `unsafe`. Everything else in this crate (and the rest of
+# the workspace) stays safe.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -32,6 +33,19 @@ x11rb = { version = "0.14", features = ["xfixes"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+# NSPasteboard through the objc2 bindings; see src/macos.rs.
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSBitmapImageRep",
+    "NSImageRep",
+    "NSPasteboard",
+    "NSPasteboardItem",
+] }
+objc2-foundation = "0.3"
 
 [dev-dependencies]
 freedrop-net = { path = "../freedrop-net" }

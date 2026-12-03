@@ -17,6 +17,8 @@ pub enum DeviceKind {
     Windows,
     Linux,
     Android,
+    #[serde(rename = "macos")]
+    MacOs,
     /// A platform this build does not know about yet.
     #[serde(other)]
     Unknown,
@@ -29,6 +31,7 @@ impl DeviceKind {
             DeviceKind::Windows => "windows",
             DeviceKind::Linux => "linux",
             DeviceKind::Android => "android",
+            DeviceKind::MacOs => "macos",
             DeviceKind::Unknown => "unknown",
         }
     }
@@ -39,6 +42,7 @@ impl DeviceKind {
             "windows" => DeviceKind::Windows,
             "linux" => DeviceKind::Linux,
             "android" => DeviceKind::Android,
+            "macos" => DeviceKind::MacOs,
             _ => DeviceKind::Unknown,
         }
     }
@@ -51,6 +55,8 @@ impl DeviceKind {
             DeviceKind::Android
         } else if cfg!(target_os = "linux") {
             DeviceKind::Linux
+        } else if cfg!(target_os = "macos") {
+            DeviceKind::MacOs
         } else {
             DeviceKind::Unknown
         }
@@ -286,6 +292,21 @@ mod tests {
         let json = serde_json::to_value(vis).unwrap();
         assert_eq!(json["mode"], "everyone");
         assert_eq!(json["everyone_until"], 5);
+    }
+
+    #[test]
+    fn device_kind_names_round_trip() {
+        for kind in [
+            DeviceKind::Windows,
+            DeviceKind::Linux,
+            DeviceKind::Android,
+            DeviceKind::MacOs,
+            DeviceKind::Unknown,
+        ] {
+            let json = serde_json::to_value(kind).unwrap();
+            assert_eq!(json, kind.as_str());
+            assert_eq!(DeviceKind::parse(kind.as_str()), kind);
+        }
     }
 
     #[test]

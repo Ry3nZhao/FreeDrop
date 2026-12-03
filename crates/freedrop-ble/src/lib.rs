@@ -15,8 +15,8 @@
 //!   shared by all platforms.
 //! * [`BleDiscovery`] - the platform backend: WinRT on Windows, BlueZ on
 //!   Linux; on Android the [`bridge`] driven by the application's own radio
-//!   (see [`install_radio`]). Other platforms report that they are
-//!   unsupported.
+//!   (see [`install_radio`]); on macOS the [`bridge`] driven by
+//!   CoreBluetooth. Other platforms report that they are unsupported.
 //! * [`bridge`] - the backend for a radio that lives outside this crate.
 //!   Compiled everywhere so that its logic is tested on any machine.
 //! * [`control`] - switching a backend on and off and changing its expiry
@@ -50,9 +50,17 @@ mod bluez_gatt;
 #[cfg(target_os = "linux")]
 pub use bluez::BleDiscovery;
 
-#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
+// CoreBluetooth is reached through Objective-C bindings, all of them
+// `unsafe`; this is the only module of the crate that may use `unsafe`.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod corebluetooth;
+#[cfg(target_os = "macos")]
+pub use corebluetooth::BleDiscovery;
+
+#[cfg(not(any(windows, target_os = "android", target_os = "linux", target_os = "macos")))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "android", target_os = "linux", target_os = "macos")))]
 pub use unsupported::BleDiscovery;
 
 /// Name of the address family used in `PeerAddr::Other` for devices seen

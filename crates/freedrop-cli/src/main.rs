@@ -116,7 +116,7 @@ enum Command {
         #[arg(long, value_enum)]
         visibility: Option<VisibilityArg>,
         /// Share the clipboard with paired devices: `auto` (system
-        /// clipboard), `windows`, `x11`, `wayland`, `file:DIR` (a directory
+        /// clipboard), `windows`, `macos`, `x11`, `wayland`, `file:DIR` (a directory
         /// plays the clipboard, for testing) or `off`.
         #[arg(long, default_value = "off", value_name = "BACKEND")]
         clipboard: String,
@@ -491,6 +491,7 @@ fn start_clipboard(node: &Node, spec: &str) -> Result<()> {
         "off" => return Ok(()),
         "auto" => Choice::Auto,
         "windows" => Choice::Windows,
+        "macos" => Choice::MacOs,
         "x11" => Choice::X11,
         "wayland" => Choice::Wayland,
         other => match other.strip_prefix("file:") {
@@ -499,7 +500,7 @@ fn start_clipboard(node: &Node, spec: &str) -> Result<()> {
                 return Ok(());
             }
             _ => bail!(
-                "unknown clipboard backend {other:?} (auto, windows, x11, wayland, file:DIR, off)"
+                "unknown clipboard backend {other:?} (auto, windows, macos, x11, wayland, file:DIR, off)"
             ),
         },
     };
