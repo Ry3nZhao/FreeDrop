@@ -47,6 +47,14 @@ object ClipboardBridge {
 
   enum class Outcome { SHARED, SENSITIVE, EMPTY, UNREADABLE, UNCHANGED }
 
+  /** What made the app look at the clipboard; only used in the log. */
+  enum class Source(val label: String) {
+    FOCUS("window focus"),
+    LISTENER("copy inside the app"),
+    NOTIFICATION("notification button"),
+    SHIZUKU("Shizuku"),
+  }
+
   private lateinit var app: Context
   private lateinit var manager: ClipboardManager
   private val worker = Executors.newSingleThreadExecutor()
@@ -58,7 +66,7 @@ object ClipboardBridge {
     app = context.applicationContext
     manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     // Only delivered while the app may read the clipboard, i.e. while it has focus.
-    manager.addPrimaryClipChangedListener { readIfNew(force = false) }
+    manager.addPrimaryClipChangedListener { readIfNew(Source.LISTENER, force = false) }
   }
 
   fun authority(context: Context) = "${context.packageName}.clip"
@@ -72,45 +80,63 @@ object ClipboardBridge {
    *
    * Only the description is inspected first: fetching the content itself makes Android 12+
    * show its "pasted from your clipboard" toast.
+   *
+   * Every call is logged with its source and outcome (types and sizes only, never content).
    */
-  fun readIfNew(force: Boolean): Outcome {
+  fun readIfNew(source: Source, force: Boolean): Outcome {
     val description = try {
       manager.primaryClipDescription
     } catch (_: Exception) {
       null
-    } ?: return if (manager.hasPrimaryClip()) Outcome.UNREADABLE else Outcome.EMPTY
-    if (description.label == LABEL) return Outcome.UNCHANGED
+    }
+    if (description == null) {
+      // Android answers a read it does not allow as if the clipboard were empty.
+      return if (manager.hasPrimaryClip()) logged(source, Outcome.UNREADABLE, "refused by the system")
+      else logged(source, Outcome.EMPTY, "clipboard empty or not readable")
+    }
+    if (description.label == LABEL) return logged(source, Outcome.UNCHANGED, "our own clip")
     val stamp = if (Build.VERSION.SDK_INT >= 26) description.timestamp else 0L
     if (!force) {
-      if (stamp != 0L && stamp == lastStamp) return Outcome.UNCHANGED
+      if (stamp != 0L && stamp == lastStamp) return logged(source, Outcome.UNCHANGED, "already seen")
       lastStamp = stamp
-      if (stamp != 0L && System.currentTimeMillis() - stamp > FRESH_MS) return Outcome.UNCHANGED
+      if (stamp != 0L && System.currentTimeMillis() - stamp > FRESH_MS) {
+        return logged(source, Outcome.UNCHANGED, "copied ${(System.currentTimeMillis() - stamp) / 1000} s ago, too old")
+      }
     } else {
       lastStamp = stamp
     }
-    if (!CoreState.clipboard) return Outcome.UNCHANGED
+    if (!CoreState.clipboard) return logged(source, Outcome.UNCHANGED, "clipboard sync is off")
     // Password managers mark their clips; such content is neither read nor shared.
     if (description.extras?.getBoolean(EXTRA_IS_SENSITIVE, false) == true) {
       report(null, null, sensitive = true)
-      return Outcome.SENSITIVE
+      return logged(source, Outcome.SENSITIVE, "marked sensitive, not read")
     }
     val clip = try {
       manager.primaryClip
     } catch (_: Exception) {
       null
-    } ?: return Outcome.UNREADABLE
-    if (clip.itemCount == 0) return Outcome.EMPTY
+    } ?: return logged(source, Outcome.UNREADABLE, "refused by the system")
+    if (clip.itemCount == 0) return logged(source, Outcome.EMPTY, "no items")
     val item = clip.getItemAt(0)
     val uri = item.uri
     val isImage = uri != null && ((0 until description.mimeTypeCount).any { description.getMimeType(it).startsWith("image/") })
     if (isImage) {
-      worker.execute { report(null, encodePng(uri!!), sensitive = false) }
+      worker.execute {
+        val png = encodePng(uri!!)
+        Log.i(Native.TAG, "clipboard read (${source.label}): image, ${png?.size ?: 0} bytes as PNG" + if (png == null) ", not shared" else "")
+        report(null, png, sensitive = false)
+      }
       return Outcome.SHARED
     }
     val text = item.text?.toString() ?: if (uri == null) item.coerceToText(app)?.toString() else null
-    if (text.isNullOrEmpty()) return Outcome.EMPTY
+    if (text.isNullOrEmpty()) return logged(source, Outcome.EMPTY, "no text")
     report(text, null, sensitive = false)
-    return Outcome.SHARED
+    return logged(source, Outcome.SHARED, "text, ${text.toByteArray().size} bytes")
+  }
+
+  private fun logged(source: Source, outcome: Outcome, detail: String): Outcome {
+    Log.i(Native.TAG, "clipboard read (${source.label}): $outcome, $detail")
+    return outcome
   }
 
   /** The engine only syncs PNG; whatever image format was copied is re-encoded. */
@@ -237,13 +263,18 @@ class ClipSyncActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     // If focus never arrives (e.g. the keyguard is up), do not linger.
-    window.decorView.postDelayed({ if (!done) finishWith(ClipboardBridge.Outcome.UNREADABLE) }, 3000)
+    window.decorView.postDelayed({
+      if (!done) {
+        Log.i(Native.TAG, "clipboard read (${ClipboardBridge.Source.NOTIFICATION.label}): ${ClipboardBridge.Outcome.UNREADABLE}, never got focus")
+        finishWith(ClipboardBridge.Outcome.UNREADABLE)
+      }
+    }, 3000)
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (!hasFocus || done) return
-    finishWith(ClipboardBridge.readIfNew(force = true))
+    finishWith(ClipboardBridge.readIfNew(ClipboardBridge.Source.NOTIFICATION, force = true))
   }
 
   private fun finishWith(outcome: ClipboardBridge.Outcome) {

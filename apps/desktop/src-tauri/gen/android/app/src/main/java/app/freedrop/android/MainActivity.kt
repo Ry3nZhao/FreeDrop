@@ -122,7 +122,7 @@ class MainActivity : TauriActivity() {
     // With focus the app may read the clipboard: pick up what was copied just before.
     if (hasFocus) {
       try {
-        ClipboardBridge.readIfNew(force = false)
+        ClipboardBridge.readIfNew(ClipboardBridge.Source.FOCUS, force = false)
       } catch (t: Throwable) {
         Log.w(Native.TAG, "clipboard check failed", t)
       }

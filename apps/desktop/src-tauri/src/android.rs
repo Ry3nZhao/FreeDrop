@@ -237,8 +237,12 @@ impl tracing::field::Visit for LogLine {
 impl tracing::Subscriber for Logcat {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         let (level, target) = (*metadata.level(), metadata.target());
+        // Clipboard lines name types, sizes and offer ids, never content (protocol 8.3).
         (level <= tracing::Level::WARN && target.starts_with("freedrop_"))
-            || (level <= tracing::Level::DEBUG && target.starts_with("freedrop_ble"))
+            || (level <= tracing::Level::DEBUG
+                && ["freedrop_ble", "freedrop_core::node::clip", "freedrop_clipboard"]
+                    .iter()
+                    .any(|prefix| target.starts_with(prefix)))
     }
 
     fn event(&self, event: &tracing::Event<'_>) {
