@@ -170,6 +170,10 @@ pub struct Transfer {
     /// `Node::resend_transfer` offers the same files again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resumable: bool,
+    /// The transfer runs over a direct link this node set up or joined
+    /// (Wi-Fi Direct) rather than a network both devices were already on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
 }
 
 fn is_zero(value: &u64) -> bool {

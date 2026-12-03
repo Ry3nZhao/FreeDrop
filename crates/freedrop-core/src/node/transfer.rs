@@ -778,6 +778,7 @@ impl Inner {
             created_at: now_unix_ms(),
             resumed_bytes: 0,
             resumable: false,
+            direct: false,
         };
         let cancel = CancellationToken::new();
         self.register_transfer(transfer, cancel.clone(), None, plan.paths.clone());
@@ -829,7 +830,11 @@ async fn send_work(
     let session = inner.connect_device(&device).await?;
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(session.conn.clone());
     let peer_name = session.display_name();
-    inner.update_transfer(&id, |transfer| transfer.peer_name = peer_name.clone());
+    let direct = inner.over_link(&session.conn);
+    inner.update_transfer(&id, |transfer| {
+        transfer.peer_name = peer_name.clone();
+        transfer.direct = direct;
+    });
 
     let mut stream = session.conn.open_stream().await?;
     let has_files = plan
@@ -1090,6 +1095,7 @@ pub(crate) async fn receive(
         created_at: now_unix_ms(),
         resumed_bytes: 0,
         resumable: false,
+        direct: inner.over_link(&session.conn),
     };
     let cancel = CancellationToken::new();
     let (decision_tx, decision_rx) = oneshot::channel();

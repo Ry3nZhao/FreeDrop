@@ -450,6 +450,8 @@ async fn paired_devices_auto_accept_folders_and_text() {
     let received = bob.finished(id).await;
     assert_eq!(received.state, TransferState::Done, "{:?}", received.error);
     assert_eq!(alice.finished(id).await.state, TransferState::Done);
+    // A network both devices share is not a direct link.
+    assert!(!received.direct);
     assert_eq!(received.items[0].kind, ItemKind::Folder);
     assert_eq!(received.items[0].file_count, 4);
     assert_eq!(
@@ -1447,8 +1449,12 @@ mod direct_link {
             .send_text(alice.id(), "across the direct link".into())
             .await
             .unwrap();
-        assert_eq!(bob.finished(id).await.state, TransferState::Done);
-        assert_eq!(alice.finished(id).await.state, TransferState::Done);
+        let sent = bob.finished(id).await;
+        let received = alice.finished(id).await;
+        assert_eq!(sent.state, TransferState::Done);
+        assert_eq!(received.state, TransferState::Done);
+        // Both sides know the transfer ran over the link.
+        assert!(sent.direct && received.direct);
 
         // A stranger asking for a link gets nothing in `mine` mode.
         let stranger = hub.discovery().introducer();

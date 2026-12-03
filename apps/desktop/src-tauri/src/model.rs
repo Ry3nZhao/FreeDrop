@@ -39,6 +39,8 @@ pub struct UiTransfer {
     resumed_bytes: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     resumable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    direct: bool,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -103,6 +105,7 @@ pub fn transfer(t: &core::Transfer, text: Option<&str>, thumbnail: Option<&core:
         }),
         resumed_bytes: t.resumed_bytes,
         resumable: t.resumable,
+        direct: t.direct,
     }
 }
 
