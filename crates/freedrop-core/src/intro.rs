@@ -15,7 +15,7 @@
 //! Fields of an unknown type are skipped, so new ones can be added without a
 //! new version. A message with another version is rejected as a whole.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::backend::MAX_INTRODUCTION_LEN;
 use crate::{Error, Result};
@@ -23,7 +23,7 @@ use crate::{Error, Result};
 /// Version of the message layout.
 pub const VERSION: u8 = 1;
 
-/// Most addresses taken from a response.
+/// Most addresses taken from a response, per address family.
 pub const MAX_ADDRS: usize = 8;
 
 const STATUS_OK: u8 = 0;
@@ -34,6 +34,10 @@ const FIELD_KNOCK: u8 = 1;
 /// Response field: IPv4 address (4 bytes) and UDP port (2 bytes, big endian)
 /// of a QUIC endpoint. May repeat, best first.
 const FIELD_QUIC_V4: u8 = 1;
+/// Response field: IPv6 address (16 bytes) and UDP port (2 bytes, big
+/// endian) of a QUIC endpoint. May repeat, best first. Link-local addresses
+/// go without their scope, which only means something on the sender.
+const FIELD_QUIC_V6: u8 = 2;
 
 /// "How can I reach you?"
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,9 +108,14 @@ impl Request {
 /// The response is not authenticated, so it must not be able to point us at
 /// arbitrary hosts: only addresses that cannot lie beyond the local networks
 /// are used.
-fn is_local_scope(ip: Ipv4Addr) -> bool {
-    let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
-    ip.is_private() || ip.is_link_local() || ip.is_loopback() || shared
+fn is_local_scope(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+            ip.is_private() || ip.is_link_local() || ip.is_loopback() || shared
+        }
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
+    }
 }
 
 impl Response {
@@ -124,6 +133,17 @@ impl Response {
                     value.extend_from_slice(&addr.port().to_be_bytes());
                     put_field(&mut out, FIELD_QUIC_V4, &value);
                 }
+                // After the IPv4 ones, which is all that devices from before
+                // IPv6 support read. Only the ones a receiver would use.
+                let v6 = addrs.iter().filter_map(|addr| match addr {
+                    SocketAddr::V6(v6) if is_local_scope(IpAddr::V6(*v6.ip())) => Some(v6),
+                    _ => None,
+                });
+                for addr in v6.take(MAX_ADDRS) {
+                    let mut value = addr.ip().octets().to_vec();
+                    value.extend_from_slice(&addr.port().to_be_bytes());
+                    put_field(&mut out, FIELD_QUIC_V6, &value);
+                }
                 out
             }
         }
@@ -138,21 +158,27 @@ impl Response {
         if status != STATUS_OK {
             return Ok(Response::Refused);
         }
-        let mut addrs = Vec::new();
+        let mut addrs: Vec<SocketAddr> = Vec::new();
         for (kind, value) in fields(rest) {
-            if kind == FIELD_QUIC_V4
-                && let &[a, b, c, d, hi, lo] = value
-            {
-                let ip = Ipv4Addr::new(a, b, c, d);
-                let port = u16::from_be_bytes([hi, lo]);
-                let addr = SocketAddr::new(IpAddr::V4(ip), port);
-                if is_local_scope(ip)
-                    && port != 0
-                    && !addrs.contains(&addr)
-                    && addrs.len() < MAX_ADDRS
-                {
-                    addrs.push(addr);
+            let (ip, port) = match (kind, value) {
+                (FIELD_QUIC_V4, &[a, b, c, d, hi, lo]) => {
+                    (IpAddr::V4(Ipv4Addr::new(a, b, c, d)), [hi, lo])
                 }
+                (FIELD_QUIC_V6, value) if value.len() == 18 => {
+                    let mut ip = [0u8; 16];
+                    ip.copy_from_slice(&value[..16]);
+                    (IpAddr::V6(Ipv6Addr::from(ip)), [value[16], value[17]])
+                }
+                _ => continue,
+            };
+            let addr = SocketAddr::new(ip, u16::from_be_bytes(port));
+            let same_family = addrs.iter().filter(|a| a.is_ipv4() == addr.is_ipv4());
+            if is_local_scope(ip)
+                && addr.port() != 0
+                && !addrs.contains(&addr)
+                && same_family.count() < MAX_ADDRS
+            {
+                addrs.push(addr);
             }
         }
         Ok(Response::Reachable(addrs))
@@ -239,13 +265,67 @@ mod tests {
     #[test]
     fn at_most_max_addrs_are_used() {
         let many: Vec<SocketAddr> = (0..20u8)
-            .map(|n| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, n)), 1))
+            .flat_map(|n| {
+                [
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, n)), 1),
+                    SocketAddr::new(
+                        IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, n.into())),
+                        1,
+                    ),
+                ]
+            })
             .collect();
-        let Response::Reachable(addrs) =
-            Response::decode(&Response::Reachable(many).encode()).unwrap()
-        else {
+        let encoded = Response::Reachable(many).encode();
+        assert!(encoded.len() <= MAX_INTRODUCTION_LEN);
+        let Response::Reachable(addrs) = Response::decode(&encoded).unwrap() else {
             panic!("refused");
         };
-        assert_eq!(addrs.len(), MAX_ADDRS);
+        assert_eq!(
+            addrs.iter().filter(|addr| addr.is_ipv4()).count(),
+            MAX_ADDRS
+        );
+        assert_eq!(
+            addrs.iter().filter(|addr| addr.is_ipv6()).count(),
+            MAX_ADDRS
+        );
+    }
+
+    #[test]
+    fn ipv6_endpoints_round_trip_and_stay_local() {
+        let response = Response::Reachable(vec![
+            addr("[fe80::1:2%7]:47001"),
+            addr("192.168.1.20:47001"),
+            addr("[2001:db8::1]:47001"),
+            addr("[fd12:3456::9]:47001"),
+            addr("[::1]:47001"),
+        ]);
+        // IPv4 first; the scope stays behind, global addresses are dropped.
+        assert_eq!(
+            Response::decode(&response.encode()).unwrap(),
+            Response::Reachable(vec![
+                addr("192.168.1.20:47001"),
+                addr("[fe80::1:2]:47001"),
+                addr("[fd12:3456::9]:47001"),
+                addr("[::1]:47001"),
+            ])
+        );
+    }
+
+    #[test]
+    fn readers_without_ipv6_still_find_the_ipv4_endpoints() {
+        let bytes = Response::Reachable(vec![addr("[fd00::1]:9"), addr("10.1.2.3:9")]).encode();
+        // How a reader that only knows field 1 sees the message.
+        let v4: Vec<&[u8]> = fields(&bytes[2..])
+            .filter(|&(kind, _)| kind == FIELD_QUIC_V4)
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(v4, [&[10u8, 1, 2, 3, 0, 9][..]]);
+        // A malformed IPv6 field is skipped like an unknown one.
+        let mut bytes = vec![VERSION, 0, FIELD_QUIC_V6, 4, 1, 2, 3, 4];
+        bytes.extend_from_slice(&[FIELD_QUIC_V4, 6, 10, 0, 0, 1, 0, 9]);
+        assert_eq!(
+            Response::decode(&bytes).unwrap(),
+            Response::Reachable(vec![addr("10.0.0.1:9")])
+        );
     }
 }

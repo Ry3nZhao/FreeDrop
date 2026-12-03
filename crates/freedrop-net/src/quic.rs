@@ -11,7 +11,7 @@
 //! processing the ClientHello and sends no certificate - and thereby no
 //! stable identifier - to callers that are not admitted.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -53,6 +53,8 @@ type SharedGate = Arc<RwLock<Option<Arc<dyn AdmissionGate>>>>;
 pub struct QuicTransport {
     endpoint: quinn::Endpoint,
     local: SocketAddr,
+    /// Address families the socket can reach: (IPv4, IPv6).
+    families: (bool, bool),
     provider: Arc<CryptoProvider>,
     certificate: CertificateDer<'static>,
     private_key: PrivatePkcs8KeyDer<'static>,
@@ -63,6 +65,11 @@ pub struct QuicTransport {
 impl QuicTransport {
     /// Bind a UDP socket and start listening. Use port 0 for an ephemeral
     /// port. Must be called from within a Tokio runtime.
+    ///
+    /// `[::]` asks for a dual-stack socket that serves IPv4 and IPv6 alike;
+    /// where the system cannot provide one (IPv6 switched off, dual-stack
+    /// sockets not allowed) it falls back to `0.0.0.0`. Any other address is
+    /// bound as it is and serves only its own address family.
     pub fn bind(identity: &Identity, addr: SocketAddr) -> Result<Arc<Self>> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let pkcs8 = identity.to_pkcs8_der()?;
@@ -91,8 +98,17 @@ impl QuicTransport {
         ));
         server.transport_config(Arc::new(transport_config()));
 
-        let endpoint = quinn::Endpoint::server(server, addr)?;
+        let (socket, dual_stack) = bind_socket(addr)?;
+        let runtime = quinn::default_runtime()
+            .ok_or_else(|| Error::Transport("no async runtime found".into()))?;
+        let endpoint = quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(server),
+            socket,
+            runtime,
+        )?;
         let local = endpoint.local_addr()?;
+        let families = (local.is_ipv4() || dual_stack, local.is_ipv6());
 
         // Run handshakes concurrently so one slow peer cannot stall others.
         let (tx, rx) = mpsc::channel::<Arc<dyn Connection>>(32);
@@ -118,6 +134,7 @@ impl QuicTransport {
         Ok(Arc::new(QuicTransport {
             endpoint,
             local,
+            families,
             provider,
             certificate,
             private_key,
@@ -151,6 +168,29 @@ impl QuicTransport {
         ));
         client.transport_config(Arc::new(transport_config()));
         Ok(client)
+    }
+}
+
+/// The UDP socket for [`QuicTransport::bind`], and whether it is dual-stack.
+fn bind_socket(addr: SocketAddr) -> std::io::Result<(UdpSocket, bool)> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    if addr.ip() != IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
+        return Ok((UdpSocket::bind(addr)?, false));
+    }
+    let dual_stack = || -> std::io::Result<UdpSocket> {
+        let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+        // Windows defaults to IPv6 only, Linux follows a sysctl; say it.
+        socket.set_only_v6(false)?;
+        socket.bind(&addr.into())?;
+        Ok(socket.into())
+    };
+    match dual_stack() {
+        Ok(socket) => Ok((socket, true)),
+        Err(err) => {
+            debug!("no dual-stack socket ({err}), using IPv4 only");
+            let v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), addr.port());
+            Ok((UdpSocket::bind(v4)?, false))
+        }
     }
 }
 
@@ -337,31 +377,101 @@ impl ClientCertVerifier for AnyDevice {
     }
 }
 
-/// Order candidate addresses: same subnet as one of our interfaces first,
-/// then other private addresses, loopback and link-local last.
-fn rank_addresses(addrs: &mut [SocketAddr]) {
-    let interfaces: Vec<(Ipv4Addr, Ipv4Addr)> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|interface| match interface.addr {
-            if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => Some((v4.ip, v4.netmask)),
-            _ => None,
-        })
-        .collect();
-    addrs.sort_by_key(|addr| address_rank(addr.ip(), &interfaces));
+/// Addresses and netmasks of the non-loopback interfaces, and which of them
+/// have an IPv6 link-local address.
+struct LocalNets {
+    nets: Vec<(IpAddr, IpAddr)>,
+    /// Indexes of the interfaces that have an IPv6 link-local address.
+    link_local_scopes: Vec<u32>,
 }
 
-fn address_rank(ip: IpAddr, interfaces: &[(Ipv4Addr, Ipv4Addr)]) -> u8 {
-    let IpAddr::V4(ip) = ip else { return 5 };
-    let same_subnet = interfaces.iter().any(|(local, mask)| {
-        let mask = u32::from(*mask);
-        mask != 0 && u32::from(*local) & mask == u32::from(ip) & mask
-    });
-    if ip.is_link_local() {
+impl LocalNets {
+    fn get() -> Self {
+        let mut local = LocalNets {
+            nets: Vec::new(),
+            link_local_scopes: Vec::new(),
+        };
+        for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+            match interface.addr {
+                if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => {
+                    local.nets.push((v4.ip.into(), v4.netmask.into()));
+                }
+                if_addrs::IfAddr::V6(v6) if !v6.ip.is_loopback() => {
+                    local.nets.push((v6.ip.into(), v6.netmask.into()));
+                    if v6.ip.is_unicast_link_local()
+                        && let Some(index) = interface.index
+                        && !local.link_local_scopes.contains(&index)
+                    {
+                        local.link_local_scopes.push(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        local
+    }
+}
+
+/// An IPv6 link-local address only means something together with the
+/// interface it is reached through. One that comes without (from an
+/// introduction, which cannot know our interfaces) is tried on every
+/// interface that has a link-local address itself.
+fn add_scopes(addrs: Vec<SocketAddr>, scopes: &[u32]) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for addr in addrs {
+        let candidates = match addr {
+            SocketAddr::V6(v6)
+                if v6.ip().is_unicast_link_local() && v6.scope_id() == 0 && !scopes.is_empty() =>
+            {
+                scopes
+                    .iter()
+                    .map(|&scope| SocketAddr::V6(SocketAddrV6::new(*v6.ip(), v6.port(), 0, scope)))
+                    .collect()
+            }
+            other => vec![other],
+        };
+        for candidate in candidates {
+            if !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+/// Order candidate addresses: same subnet as one of our interfaces first,
+/// then other private (IPv6: unique local) addresses, then the rest,
+/// loopback and link-local last. IPv4 goes first among equals.
+fn rank_addresses(addrs: &mut [SocketAddr], local: &LocalNets) {
+    addrs.sort_by_key(|addr| (address_rank(addr.ip(), &local.nets), addr.is_ipv6()));
+}
+
+fn same_net(ip: IpAddr, local: IpAddr, mask: IpAddr) -> bool {
+    match (ip, local, mask) {
+        (IpAddr::V4(ip), IpAddr::V4(local), IpAddr::V4(mask)) => {
+            let mask = u32::from(mask);
+            mask != 0 && u32::from(local) & mask == u32::from(ip) & mask
+        }
+        (IpAddr::V6(ip), IpAddr::V6(local), IpAddr::V6(mask)) => {
+            let mask = u128::from(mask);
+            mask != 0 && u128::from(local) & mask == u128::from(ip) & mask
+        }
+        _ => false,
+    }
+}
+
+fn address_rank(ip: IpAddr, nets: &[(IpAddr, IpAddr)]) -> u8 {
+    let ip = ip.to_canonical();
+    let (link_local, private) = match ip {
+        IpAddr::V4(ip) => (ip.is_link_local(), ip.is_private()),
+        IpAddr::V6(ip) => (ip.is_unicast_link_local(), ip.is_unique_local()),
+    };
+    let same_subnet = nets.iter().any(|&(local, mask)| same_net(ip, local, mask));
+    if link_local {
         4
     } else if same_subnet {
         0
-    } else if ip.is_private() {
+    } else if private {
         1
     } else if ip.is_loopback() {
         3
@@ -385,21 +495,31 @@ impl Transport for QuicTransport {
             return vec![PeerAddr::Quic(self.local)];
         }
         // Bound to every interface: one endpoint per interface address.
+        let (v4, v6) = self.families;
+        let port = self.local.port();
         if_addrs::get_if_addrs()
             .unwrap_or_default()
             .into_iter()
             .filter_map(|interface| match interface.addr {
-                if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => Some(PeerAddr::Quic(
-                    SocketAddr::new(IpAddr::V4(v4.ip), self.local.port()),
-                )),
+                if_addrs::IfAddr::V4(addr) if v4 && !addr.ip.is_loopback() => {
+                    Some(SocketAddr::new(IpAddr::V4(addr.ip), port))
+                }
+                if_addrs::IfAddr::V6(addr) if v6 && !addr.ip.is_loopback() => {
+                    let scope = match interface.index {
+                        Some(index) if addr.ip.is_unicast_link_local() => index,
+                        _ => 0,
+                    };
+                    Some(SocketAddr::V6(SocketAddrV6::new(addr.ip, port, 0, scope)))
+                }
                 _ => None,
             })
+            .map(PeerAddr::Quic)
             .collect()
     }
 
     fn supports(&self, addr: &PeerAddr) -> bool {
-        // The socket is IPv4; see README for the IPv6 status.
-        matches!(addr, PeerAddr::Quic(addr) if addr.is_ipv4() == self.local.is_ipv4())
+        let (v4, v6) = self.families;
+        matches!(addr, PeerAddr::Quic(addr) if if addr.is_ipv4() { v4 } else { v6 })
     }
 
     fn set_gate(&self, gate: Arc<dyn AdmissionGate>) {
@@ -413,7 +533,7 @@ impl Transport for QuicTransport {
         addrs: &[PeerAddr],
         options: ConnectOptions,
     ) -> Result<Arc<dyn Connection>> {
-        let mut targets: Vec<SocketAddr> = addrs
+        let targets: Vec<SocketAddr> = addrs
             .iter()
             .filter(|addr| self.supports(addr))
             .filter_map(|addr| match addr {
@@ -421,11 +541,12 @@ impl Transport for QuicTransport {
                 _ => None,
             })
             .collect();
-        targets.dedup();
+        let local = LocalNets::get();
+        let mut targets = add_scopes(targets, &local.link_local_scopes);
         if targets.is_empty() {
             return Err(Error::Transport("no usable address".into()));
         }
-        rank_addresses(&mut targets);
+        rank_addresses(&mut targets, &local);
         let client = self.client_config(options.expected_peer)?;
         let server_name = knock_to_sni(options.knock.as_deref());
 
@@ -501,7 +622,9 @@ impl Connection for QuicConnection {
     }
 
     fn remote(&self) -> String {
-        self.conn.remote_address().to_string()
+        // IPv4 peers of a dual-stack socket show up as `::ffff:a.b.c.d`.
+        let addr = self.conn.remote_address();
+        SocketAddr::new(addr.ip().to_canonical(), addr.port()).to_string()
     }
 
     async fn open_stream(&self) -> Result<BiStream> {
@@ -583,13 +706,151 @@ mod tests {
     #[test]
     fn same_subnet_addresses_come_first() {
         let interfaces = [(
-            Ipv4Addr::new(192, 168, 1, 10),
-            Ipv4Addr::new(255, 255, 255, 0),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+            IpAddr::V4(Ipv4Addr::new(255, 255, 255, 0)),
         )];
         let rank = |ip: [u8; 4]| address_rank(IpAddr::V4(Ipv4Addr::from(ip)), &interfaces);
         assert!(rank([192, 168, 1, 77]) < rank([10, 0, 0, 5]));
         assert!(rank([10, 0, 0, 5]) < rank([8, 8, 8, 8]));
         assert!(rank([8, 8, 8, 8]) < rank([127, 0, 0, 1]));
         assert!(rank([127, 0, 0, 1]) < rank([169, 254, 3, 4]));
+    }
+
+    #[test]
+    fn ipv6_addresses_are_ranked_like_ipv4() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let interfaces = [(ip("2001:db8:1:2::10"), ip("ffff:ffff:ffff:ffff::"))];
+        let rank = |text: &str| address_rank(ip(text), &interfaces);
+        assert_eq!(rank("2001:db8:1:2::77"), 0);
+        assert!(rank("fd00::5") < rank("2001:db8:9::1"));
+        assert!(rank("2001:db8:9::1") < rank("::1"));
+        assert!(rank("::1") < rank("fe80::1"));
+        // An IPv4-mapped address is ranked as the IPv4 address it is.
+        assert_eq!(rank("::ffff:10.0.0.5"), rank("10.0.0.5"));
+
+        let local = LocalNets {
+            nets: interfaces.to_vec(),
+            link_local_scopes: vec![],
+        };
+        let mut addrs: Vec<SocketAddr> = [
+            "[fe80::1%3]:1",
+            "[fd00::5]:1",
+            "10.0.0.5:1",
+            "[2001:db8:1:2::77]:1",
+        ]
+        .iter()
+        .map(|text| text.parse().unwrap())
+        .collect();
+        rank_addresses(&mut addrs, &local);
+        let ordered: Vec<String> = addrs.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            ordered,
+            [
+                "[2001:db8:1:2::77]:1",
+                "10.0.0.5:1",
+                "[fd00::5]:1",
+                "[fe80::1%3]:1"
+            ]
+        );
+    }
+
+    #[test]
+    fn link_local_addresses_without_scope_are_tried_on_every_interface() {
+        let addr = |text: &str| text.parse::<SocketAddr>().unwrap();
+        let expanded = add_scopes(
+            vec![
+                addr("[fe80::1]:9"),
+                addr("[fe80::2%7]:9"),
+                addr("10.0.0.1:9"),
+                addr("10.0.0.1:9"),
+            ],
+            &[3, 5],
+        );
+        assert_eq!(
+            expanded,
+            [
+                addr("[fe80::1%3]:9"),
+                addr("[fe80::1%5]:9"),
+                addr("[fe80::2%7]:9"),
+                addr("10.0.0.1:9"),
+            ]
+        );
+        // Without a link-local interface there is nothing to add.
+        assert_eq!(
+            add_scopes(vec![addr("[fe80::1]:9")], &[]),
+            [addr("[fe80::1]:9")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_specific_address_serves_only_its_family() {
+        let identity = Identity::generate();
+        let v4 = PeerAddr::Quic("10.0.0.1:9".parse().unwrap());
+        let v6 = PeerAddr::Quic("[fd00::1]:9".parse().unwrap());
+        let only_v6 = QuicTransport::bind(&identity, "[::1]:0".parse().unwrap()).unwrap();
+        assert!(only_v6.supports(&v6));
+        assert!(!only_v6.supports(&v4));
+        only_v6.shutdown().await;
+        let only_v4 = QuicTransport::bind(&identity, "127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(only_v4.supports(&v4));
+        assert!(!only_v4.supports(&v6));
+        only_v4.shutdown().await;
+    }
+
+    /// Binding `[::]` on Windows asks the user about the firewall, so this
+    /// runs elsewhere only.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn the_ipv6_wildcard_serves_both_families() {
+        struct Everyone;
+        impl AdmissionGate for Everyone {
+            fn admit(&self, _knock: Option<&[u8]>) -> bool {
+                true
+            }
+        }
+        let server_identity = Identity::generate();
+        let server = QuicTransport::bind(
+            &server_identity,
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+        )
+        .unwrap();
+        server.set_gate(Arc::new(Everyone));
+        let port = server.local_addr().port();
+        let accepting = tokio::spawn({
+            let server = server.clone();
+            async move {
+                for _ in 0..2 {
+                    server.accept().await.unwrap();
+                }
+            }
+        });
+        for (client_ip, server_ip) in [
+            (
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ),
+            (
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ),
+        ] {
+            let target = PeerAddr::Quic(SocketAddr::new(server_ip, port));
+            assert!(server.supports(&target));
+            let client =
+                QuicTransport::bind(&Identity::generate(), SocketAddr::new(client_ip, 0)).unwrap();
+            let options = ConnectOptions {
+                expected_peer: Some(server_identity.device_id()),
+                knock: None,
+            };
+            let conn = client.connect(&[target], options).await.unwrap();
+            assert_eq!(conn.peer_key(), server_identity.public_key());
+            conn.close(0, "done");
+            client.shutdown().await;
+        }
+        tokio::time::timeout(Duration::from_secs(5), accepting)
+            .await
+            .unwrap()
+            .unwrap();
+        server.shutdown().await;
     }
 }

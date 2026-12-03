@@ -16,6 +16,10 @@
 //! The service instance name and the host name are random and are replaced
 //! whenever the announcement changes, so they do not identify the device.
 //!
+//! The host name has A and AAAA records for the addresses of each interface.
+//! IPv6 link-local addresses are reported with the interface they were seen
+//! on, so they can be dialled.
+//!
 //! # Unicast presence
 //!
 //! Some networks deliver multicast in one direction only (seen in practice:
@@ -38,10 +42,11 @@
 //! them, so someone who started after it would not learn about it otherwise.
 //!
 //! The packet holds exactly what we multicast anyway and only goes to devices
-//! that announced or asked for the FreeDrop service themselves.
+//! that announced or asked for the FreeDrop service themselves. The unicast
+//! presence uses IPv4 only; the IPv6 records go out by multicast.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -107,16 +112,12 @@ pub struct MdnsDiscovery {
 }
 
 impl MdnsDiscovery {
-    /// Start the mDNS responder on all non-loopback IPv4 interfaces.
+    /// Start the mDNS responder on all non-loopback interfaces, IPv4 and
+    /// IPv6.
     pub fn new() -> Result<Self> {
         let daemon = ServiceDaemon::new().map_err(discovery_error)?;
-        // The QUIC transport is IPv4 for now, so IPv6 records would only
-        // advertise unreachable addresses.
         daemon
-            .disable_interface(IfKind::IPv6)
-            .map_err(discovery_error)?;
-        daemon
-            .disable_interface(IfKind::LoopbackV4)
+            .disable_interface(vec![IfKind::LoopbackV4, IfKind::LoopbackV6])
             .map_err(discovery_error)?;
         Ok(MdnsDiscovery {
             daemon,
@@ -197,13 +198,8 @@ fn sighting_from(service: &ResolvedService) -> Option<Sighting> {
     let addrs: Vec<PeerAddr> = service
         .addresses
         .iter()
-        .filter_map(|address| match address {
-            ScopedIp::V4(v4) => Some(PeerAddr::Quic(SocketAddr::new(
-                IpAddr::V4(*v4.addr()),
-                service.port,
-            ))),
-            _ => None,
-        })
+        .filter_map(|address| socket_addr(address, service.port))
+        .map(PeerAddr::Quic)
         .collect();
     if addrs.is_empty() {
         return None;
@@ -215,6 +211,24 @@ fn sighting_from(service: &ResolvedService) -> Option<Sighting> {
         proto,
         addrs,
     })
+}
+
+/// A resolved address as a dialable socket address: IPv6 link-local ones
+/// keep the interface they were seen on.
+fn socket_addr(address: &ScopedIp, port: u16) -> Option<SocketAddr> {
+    match address {
+        ScopedIp::V4(v4) => Some(SocketAddr::new(IpAddr::V4(*v4.addr()), port)),
+        ScopedIp::V6(v6) => {
+            let ip = *v6.addr();
+            let scope = if ip.is_unicast_link_local() {
+                v6.scope_id().index
+            } else {
+                0
+            };
+            Some(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, scope)))
+        }
+        _ => None,
+    }
 }
 
 fn put_name(out: &mut Vec<u8>, name: &str) {

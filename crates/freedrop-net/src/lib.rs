@@ -15,7 +15,7 @@
 pub mod mdns;
 pub mod quic;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 pub use freedrop_core::backend::{Connection, Discovery, Transport};
@@ -28,7 +28,9 @@ pub use quic::QuicTransport;
 pub struct NetConfig {
     /// UDP port for QUIC; 0 picks a free port.
     pub port: u16,
-    /// Local address to bind to.
+    /// Local address to bind to. The default `[::]` serves IPv4 and IPv6
+    /// with one dual-stack socket, or IPv4 alone where that is not possible
+    /// (see [`QuicTransport::bind`]).
     pub bind: IpAddr,
     /// Also announce and look for devices over Bluetooth LE. Off by default
     /// until it has been tried out on real devices.
@@ -46,7 +48,7 @@ impl Default for NetConfig {
     fn default() -> Self {
         NetConfig {
             port: 0,
-            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            bind: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             ble: false,
             ble_control: freedrop_ble::BleControl::default(),
             mdns: true,
