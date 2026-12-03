@@ -344,13 +344,19 @@ fn goodbye_packet(fullname: &str) -> Vec<u8> {
 fn send_unicast(peer: Ipv4Addr, build: impl FnOnce(Ipv4Addr) -> Vec<u8>) {
     let send = || -> std::io::Result<()> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        // Connecting picks the local address to announce.
         socket.connect((peer, MDNS_PORT))?;
         let IpAddr::V4(local) = socket.local_addr()?.ip() else {
             return Ok(());
         };
         let packet = build(local);
-        socket.send(&packet)?;
-        socket.send_to(&packet, (peer, PRESENCE_PORT)).map(drop)
+        let to_mdns = socket.send(&packet);
+        // Connect again rather than `send_to`: macOS refuses `send_to` on a
+        // connected socket (EISCONN).
+        let to_presence = socket
+            .connect((peer, PRESENCE_PORT))
+            .and_then(|()| socket.send(&packet));
+        to_mdns.and(to_presence).map(drop)
     };
     if let Err(err) = send() {
         debug!("cannot send unicast mDNS to {peer}: {err}");
