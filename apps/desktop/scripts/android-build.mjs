@@ -8,22 +8,26 @@
 //   1. builds the frontend (type check + vite build),
 //   2. cross-compiles the Rust library for every requested target with the NDK toolchain,
 //   3. copies the libraries into jniLibs/<abi>/,
-//   4. runs Gradle with -PfreedropPrebuiltRust=true so its Rust task does nothing.
+//   4. builds the keyboard's dictionary (rime-ice, pinned in crates/freedrop-ime/dict/source.json)
+//      into gen/android/app/src/main/assets/ime/pinyin.lex,
+//   5. runs Gradle with -PfreedropPrebuiltRust=true so its Rust task does nothing.
 //
 // usage: node scripts/android-build.mjs [--release] [--targets aarch64,armv7,i686,x86_64]
-//                                       [--check] [--no-frontend] [--no-gradle]
+//                                       [--check] [--no-frontend] [--no-dict] [--no-gradle]
 //   --check   only `cargo check` the targets (no frontend, no Gradle)
 //
 // Needs JAVA_HOME and ANDROID_HOME; NDK_HOME is optional (newest NDK under ANDROID_HOME/ndk).
 
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const tauriDir = join(appDir, 'src-tauri')
 const androidDir = join(tauriDir, 'gen', 'android')
+const repoDir = resolve(appDir, '..', '..')
 const isWindows = process.platform === 'win32'
 
 const TARGETS = {
@@ -139,6 +143,45 @@ for (const name of names) {
 }
 
 if (checkOnly || flag('--no-gradle')) process.exit(0)
+
+// ------------------------------------------------------------------ keyboard dictionary
+
+if (!flag('--no-dict')) await buildDictionary()
+
+async function buildDictionary() {
+  const imeDir = join(repoDir, 'crates', 'freedrop-ime')
+  const sourcePath = join(imeDir, 'dict', 'source.json')
+  const source = JSON.parse(readFileSync(sourcePath, 'utf8'))
+  const cacheDir = join(repoDir, 'target', 'rime-ice', source.commit)
+  const sha256 = (data) => createHash('sha256').update(data).digest('hex')
+  const files = []
+  for (const { path, sha256: want } of source.files) {
+    const local = join(cacheDir, ...path.split('/'))
+    if (!existsSync(local) || sha256(readFileSync(local)) !== want) {
+      const url = `https://raw.githubusercontent.com/iDvel/rime-ice/${source.commit}/${path}`
+      console.log(`downloading ${url}`)
+      const response = await fetch(url)
+      if (!response.ok) fail(`${url}: HTTP ${response.status}`)
+      const data = Buffer.from(await response.arrayBuffer())
+      if (sha256(data) !== want) fail(`${path}: SHA-256 does not match dict/source.json`)
+      mkdirSync(dirname(local), { recursive: true })
+      writeFileSync(local, data)
+    }
+    files.push(local)
+  }
+  const out = join(androidDir, 'app', 'src', 'main', 'assets', 'ime', 'pinyin.lex')
+  // Rebuild when the pinned files or the compiler changed.
+  const newest = Math.max(
+    statSync(sourcePath).mtimeMs,
+    ...readdirSync(join(imeDir, 'src'), { recursive: true }).map((f) => statSync(join(imeDir, 'src', f)).mtimeMs),
+  )
+  if (existsSync(out) && statSync(out).mtimeMs > newest) {
+    console.log(`dictionary up to date: ${out}`)
+    return
+  }
+  mkdirSync(dirname(out), { recursive: true })
+  run('cargo', ['run', '--release', '-p', 'freedrop-ime', '--bin', 'freedrop-dictc', '--', out, ...files], { cwd: repoDir })
+}
 
 // ------------------------------------------------------------------ gradle
 

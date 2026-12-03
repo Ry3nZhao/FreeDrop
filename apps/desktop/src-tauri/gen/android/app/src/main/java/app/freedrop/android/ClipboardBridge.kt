@@ -18,6 +18,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
+import app.freedrop.android.ime.ImePrefs
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
@@ -51,6 +52,13 @@ object ClipboardBridge {
   private lateinit var manager: ClipboardManager
   private val worker = Executors.newSingleThreadExecutor()
 
+  /**
+   * Whether a FreeDrop window has input focus. Without focus the change listener only fires when
+   * FreeDrop's keyboard is the default keyboard (the system lets the default keyboard's app read
+   * the clipboard); then copies are only read if the keyboard's "hand copies to FreeDrop" is on.
+   */
+  @Volatile var appFocused = false
+
   /** `ClipDescription.getTimestamp()` of the last clip that was looked at. */
   @Volatile private var lastStamp = 0L
 
@@ -58,7 +66,10 @@ object ClipboardBridge {
     app = context.applicationContext
     manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     // Only delivered while the app may read the clipboard, i.e. while it has focus.
-    manager.addPrimaryClipChangedListener { readIfNew(force = false) }
+    manager.addPrimaryClipChangedListener {
+      if (!appFocused && !ImePrefs.relayClipboard(app)) return@addPrimaryClipChangedListener
+      readIfNew(force = false)
+    }
   }
 
   fun authority(context: Context) = "${context.packageName}.clip"

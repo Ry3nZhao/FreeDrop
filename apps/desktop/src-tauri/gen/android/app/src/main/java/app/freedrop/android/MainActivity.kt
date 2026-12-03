@@ -119,6 +119,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
+    ClipboardBridge.appFocused = hasFocus
     // With focus the app may read the clipboard: pick up what was copied just before.
     if (hasFocus) {
       try {

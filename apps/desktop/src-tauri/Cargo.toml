@@ -57,6 +57,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 tracing = "0.1"
+freedrop-ime = { path = "../../../crates/freedrop-ime" }
 
 # Crypto and hashing are painfully slow unoptimised (same setting as the root workspace).
 [profile.dev.package."*"]

@@ -257,6 +257,7 @@ adb shell setprop log.tag.FreeDrop VERBOSE                                      
 | 前台自动 | FreeDrop 窗口获得焦点时，检查剪贴板里是否有**两分钟内**的新内容 | 文本、图片 |
 | 通知上的“同步剪贴板” | 随时；点一下会有一个不可见的窗口短暂获得焦点，读完即关 | 文本、图片 |
 | Shizuku | 后台自动，无需任何操作 | 仅文本 |
+| FreeDrop 输入法 | 把它设为默认输入法后，后台自动（第 11 节） | 文本、图片 |
 
 说明：前两条是无 Shizuku 时的退化方案。Android 12 及以上，每次真正读取其他应用的剪贴板内容时系统会弹出
 “FreeDrop 已从剪贴板粘贴”的提示，这是系统行为；为了少打扰，应用先只看剪贴板的描述（标签、时间、敏感标记），
@@ -372,3 +373,20 @@ adb shell setprop log.tag.FreeDrop VERBOSE                                      
 - 剪贴板：文本到期后不恢复、不清空（7.1）；Shizuku 路径只支持文本（7.3）；无 Shizuku 时后台复制不会自动同步（7.2）。
 - 大文件接收后发布到公共目录是一次复制。
 - 发布版（release）构建没有配置签名；目前只验证了调试包的构建。
+
+## 11. 输入法
+
+FreeDrop 自带一个拼音输入法（“FreeDrop 输入法”），设计见 `IME-DESIGN.md`。
+
+- **组成**：Kotlin 的 `InputMethodService`（`gen/android/.../ime/`：键盘绘制、触控热区、布局规划、设置页）加 Rust 引擎
+  `crates/freedrop-ime`（词库、拼音切分、组句、纠错、下一个字母概率、联想、本机学习），经 `src-tauri/src/android_ime.rs` 的 JNI 调用。
+  输入法服务运行在 FreeDrop 自己的进程里。
+- **词库**：雾凇拼音（GPL-3.0-only）的完整档，构建时由 `scripts/android-build.mjs` 按 `crates/freedrop-ime/dict/source.json`
+  下载并校验，编译成 `assets/ime/pinyin.lex`（约 31.5 MB，APK 里压缩后约 15 MB）；首次使用时解压到应用的 no-backup 目录。
+- **启用**：系统设置 → 语言与输入法（各厂商名称不同）→ 启用“FreeDrop 输入法”，再设为默认；或者在输入法的设置页里按按钮跳转。
+  键盘上长按“中/A”键可以切换到别的输入法。
+- **剪贴板**：设为默认输入法后，系统允许 FreeDrop 进程在后台读取剪贴板，7.2 节的变化监听因此在后台也生效。
+  输入法设置里的“把复制的内容交给 FreeDrop 同步”关闭时，FreeDrop 不在前台就不读取；FreeDrop 的“共享剪贴板”总开关优先。
+- **隐私**：输入法不发起网络请求，不记录输入内容；学习的只有“选过的词 / 词对的次数”和每个键的平均触点偏移，
+  密码框和无痕输入不学习，设置页可一键清除。
+

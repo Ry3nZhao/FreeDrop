@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">"FreeDrop"</string>
     <string name="main_activity_title">"FreeDrop"</string>
+    <string name="ime_name">FreeDrop 输入法</string>
+    <string name="ime_subtype">拼音</string>
+    <string name="ime_settings">FreeDrop 输入法设置</string>
 </resources>
