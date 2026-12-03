@@ -89,12 +89,14 @@
             android:taskAffinity=""
             android:theme="@style/Theme.FreeDrop.Transparent" />
 
-        <!-- The keyboard (docs/IME-DESIGN.md). Runs in the app's process. -->
+        <!-- The keyboard (docs/IME-DESIGN.md, docs/IME-BRIDGE.md). Its own process loads only the
+             keyboard's small library, not FreeDrop's core. -->
         <service
             android:name=".ime.FreeDropIme"
             android:exported="true"
             android:label="@string/ime_name"
-            android:permission="android.permission.BIND_INPUT_METHOD">
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:process=":ime">
             <intent-filter>
                 <action android:name="android.view.InputMethod" />
             </intent-filter>
@@ -103,12 +105,13 @@
                 android:resource="@xml/method" />
         </service>
 
-        <!-- Opened from system settings (input method settings), hence exported. -->
-        <activity
-            android:name=".ime.ImeSettingsActivity"
+        <!-- The keyboard's settings page in FreeDrop, opened from the system's input method
+             settings (hence exported). MainActivity recognises this name. -->
+        <activity-alias
+            android:name=".ImeSettings"
             android:exported="true"
             android:label="@string/ime_settings"
-            android:theme="@style/Theme.freedrop_desktop" />
+            android:targetActivity=".MainActivity" />
 
         <service
             android:name=".FreeDropService"

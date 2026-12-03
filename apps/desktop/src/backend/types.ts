@@ -189,9 +189,38 @@ export interface AndroidStatus {
   coreError: string | null
   /** the Bluetooth radio as the native side sees it */
   ble?: { bluetooth: 'on' | 'off' | 'none'; permission: 'granted' | 'denied' }
+  /** The FreeDrop keyboard: in use, turned on in system settings but not in use, or off. */
+  ime?: 'default' | 'enabled' | 'off'
 }
 
-export type AndroidAction = 'notifications' | 'nearby_wifi' | 'battery' | 'shizuku' | 'app_settings' | 'bluetooth'
+/**
+ * The FreeDrop keyboard's settings (`config.json`, owned by crates/freedrop-keyboard/src/config.rs;
+ * same field names). The keyboard runs in its own process and reads them when it next opens.
+ */
+export interface ImeConfig {
+  /** Dictionary size (docs/IME-DESIGN.md, section 3). */
+  tier: 'lite' | 'standard' | 'full'
+  learning: boolean
+  relay_clipboard: boolean
+  touch_areas: 'off' | 'standard' | 'strong'
+  personal_touch: boolean
+  show_touch_areas: boolean
+  double_space: boolean
+  auto_cap: boolean
+  split: 'auto' | 'on' | 'off'
+}
+
+export type AndroidAction =
+  | 'notifications'
+  | 'nearby_wifi'
+  | 'battery'
+  | 'shizuku'
+  | 'app_settings'
+  | 'bluetooth'
+  /** system settings where keyboards are turned on (the user's own step) */
+  | 'ime_enable'
+  /** the system's keyboard picker */
+  | 'ime_pick'
 
 /** Room taken by system bars / cutout / keyboard, in CSS pixels. */
 export interface SafeInsets {
@@ -216,6 +245,8 @@ export interface BackendEvents {
   /** Android: permissions / Shizuku / background state may have changed. */
   android_status: undefined
   android_insets: SafeInsets
+  /** Android: a page should be opened (fetch which with android.takeOpen). */
+  android_open: undefined
 }
 
 export type BackendEventName = keyof BackendEvents

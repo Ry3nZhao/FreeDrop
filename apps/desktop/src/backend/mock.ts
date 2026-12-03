@@ -8,6 +8,7 @@ import {
   type BackendEvents,
   type ClipboardStatus,
   type Device,
+  type ImeConfig,
   type PairingState,
   type PendingShare,
   type Platform,
@@ -116,6 +117,7 @@ export class MockBackend implements Backend {
     shizukuActive: false,
     shizukuError: null,
     coreError: null,
+    ime: 'enabled',
   }
   private pendingShare: PendingShare | null = this.fakeAndroid
     ? {
@@ -160,6 +162,25 @@ export class MockBackend implements Backend {
       return share
     },
     insets: async () => null,
+    takeOpen: async () => null,
+    imeConfig: async () => ({ ...this.imeConfig }),
+    setImeConfig: async (patch: Partial<ImeConfig>) => {
+      Object.assign(this.imeConfig, patch)
+      return { ...this.imeConfig }
+    },
+    clearImeLearned: async () => {},
+  }
+
+  private imeConfig: ImeConfig = {
+    tier: 'standard',
+    learning: true,
+    relay_clipboard: true,
+    touch_areas: 'standard',
+    personal_touch: true,
+    show_touch_areas: false,
+    double_space: true,
+    auto_cap: true,
+    split: 'auto',
   }
 
   private listeners = new Map<string, Set<Handler>>()

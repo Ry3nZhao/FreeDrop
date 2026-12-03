@@ -1618,7 +1618,7 @@ dependencies = [
  "freedrop-ble",
  "freedrop-clipboard",
  "freedrop-core",
- "freedrop-ime",
+ "freedrop-keyboard",
  "freedrop-link",
  "freedrop-net",
  "glib",
@@ -1643,6 +1643,15 @@ name = "freedrop-ime"
 version = "0.1.0"
 dependencies = [
  "memmap2",
+]
+
+[[package]]
+name = "freedrop-keyboard"
+version = "0.1.0"
+dependencies = [
+ "freedrop-ime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

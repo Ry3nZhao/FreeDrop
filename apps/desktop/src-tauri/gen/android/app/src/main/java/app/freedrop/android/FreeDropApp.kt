@@ -24,6 +24,8 @@ class FreeDropApp : Application() {
   override fun onCreate() {
     super.onCreate()
     L.init(this)
+    // The keyboard's own process (docs/IME-BRIDGE.md) loads only its small library.
+    if (Application.getProcessName().endsWith(":ime")) return
     Notifier.createChannels(this)
     // Staging area for received files; Media.publish moves them into the shared collections.
     val incoming = File(getExternalFilesDir(null) ?: filesDir, "incoming")

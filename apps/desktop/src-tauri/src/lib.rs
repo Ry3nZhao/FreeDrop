@@ -161,6 +161,9 @@ pub fn run() {
             commands::get_platform,
             commands::get_system_theme,
             commands::android_call,
+            commands::ime_get_config,
+            commands::ime_set_config,
+            commands::ime_clear_learned,
         ])
         .setup(|app| {
             let state = match start_core(app) {

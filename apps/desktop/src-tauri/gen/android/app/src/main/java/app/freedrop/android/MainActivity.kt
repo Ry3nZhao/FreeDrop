@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +25,9 @@ import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
   companion object {
+    /** A page of the UI to open ("ime": the keyboard's settings). */
+    const val EXTRA_OPEN = "app.freedrop.android.OPEN"
+
     /** The UI is on screen: it shows requests and progress itself, so notifications stay quiet. */
     @Volatile var resumed = false
       private set
@@ -40,6 +44,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     current = WeakReference(this)
     handleShare(intent)
+    handleOpen(intent)
 
     // Back: first inside the web UI (it pushes a history entry for sheets and tabs), then leave
     // the app to the background instead of destroying the window.
@@ -75,6 +80,22 @@ class MainActivity : TauriActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleShare(intent)
+    handleOpen(intent)
+  }
+
+  /**
+   * Opened to show one page: from the keyboard's settings tool, or from the system's input method
+   * settings (the `.ImeSettings` alias of this activity).
+   */
+  private fun handleOpen(intent: Intent?) {
+    if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+    val page = intent.getStringExtra(EXTRA_OPEN)
+      ?: if (intent.component?.className?.endsWith(".ImeSettings") == true) "ime" else null
+    if (page != null) {
+      Ui.open = page
+      Native.uiEvent("android_open")
+    }
+    intent.removeExtra(EXTRA_OPEN)
   }
 
   /** FreeDrop was picked in another app's share sheet: remember what to send; the UI asks to whom. */
@@ -172,7 +193,24 @@ object Ui {
       .put("shizukuError", ShizukuClip.lastError ?: JSONObject.NULL)
       .put("coreError", Native.startError ?: JSONObject.NULL)
       .put("ble", BleRadio.status())
+      .put("ime", imeStatus(context))
   }
+
+  /** The FreeDrop keyboard: "default", "enabled" (but another one is in use) or "off". */
+  private fun imeStatus(context: Context): String {
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    val current = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
+    return when {
+      current.startsWith("${context.packageName}/") -> "default"
+      imm.enabledInputMethodList.any { it.packageName == context.packageName } -> "enabled"
+      else -> "off"
+    }
+  }
+
+  /** A page the UI should open (see MainActivity.EXTRA_OPEN), taken once. */
+  @Volatile var open: String? = null
+
+  fun takeOpen(): String = synchronized(this) { (open ?: "").also { open = null } }
 
   private fun request(activity: MainActivity, permission: String) {
     activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("asked:$permission", true).apply()
@@ -225,6 +263,9 @@ object Ui {
           }
           "bluetooth" -> BleRadio.requestPermissions(activity)
           "app_settings" -> appSettings(activity)
+          // Turning a keyboard on is the user's own step in system settings.
+          "ime_enable" -> activity.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+          "ime_pick" -> (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
       } catch (e: Exception) {
         Log.w(Native.TAG, "action $name failed", e)

@@ -246,3 +246,15 @@ fn degraded_keyboard_still_types() {
     let f = kb.node_click(k.id as i32);
     assert_eq!(commits(&f.actions).len(), 1);
 }
+
+#[test]
+fn a_failed_dictionary_is_not_asked_for_again() {
+    let d = dir("failed");
+    let mut kb = Keyboard::new(&d, &d, "zh");
+    assert!(kb.window(phone()).actions.contains(&Action::LoadDictionary));
+    kb.dictionary_failed();
+    assert!(!kb.refresh().actions.contains(&Action::LoadDictionary));
+    // Still types (letters while there is no dictionary).
+    let f = kb.start_input(TEXT, 0, false);
+    assert!(!f.ops.is_empty());
+}

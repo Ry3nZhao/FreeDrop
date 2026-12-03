@@ -376,17 +376,26 @@ adb shell setprop log.tag.FreeDrop VERBOSE                                      
 
 ## 11. 输入法
 
-FreeDrop 自带一个拼音输入法（“FreeDrop 输入法”），设计见 `IME-DESIGN.md`。
+FreeDrop 自带一个拼音输入法（“FreeDrop 输入法”），设计见 `IME-DESIGN.md`，Rust 与 Kotlin 之间的接口见 `IME-BRIDGE.md`。
 
-- **组成**：Kotlin 的 `InputMethodService`（`gen/android/.../ime/`：键盘绘制、触控热区、布局规划、设置页）加 Rust 引擎
-  `crates/freedrop-ime`（词库、拼音切分、组句、纠错、下一个字母概率、联想、本机学习），经 `src-tauri/src/android_ime.rs` 的 JNI 调用。
-  输入法服务运行在 FreeDrop 自己的进程里。
-- **词库**：雾凇拼音（GPL-3.0-only）的完整档，构建时由 `scripts/android-build.mjs` 按 `crates/freedrop-ime/dict/source.json`
-  下载并校验，编译成 `assets/ime/pinyin.lex`（约 31.5 MB，APK 里压缩后约 15 MB）；首次使用时解压到应用的 no-backup 目录。
-- **启用**：系统设置 → 语言与输入法（各厂商名称不同）→ 启用“FreeDrop 输入法”，再设为默认；或者在输入法的设置页里按按钮跳转。
-  键盘上长按“中/A”键可以切换到别的输入法。
-- **剪贴板**：设为默认输入法后，系统允许 FreeDrop 进程在后台读取剪贴板，7.2 节的变化监听因此在后台也生效。
-  输入法设置里的“把复制的内容交给 FreeDrop 同步”关闭时，FreeDrop 不在前台就不读取；FreeDrop 的“共享剪贴板”总开关优先。
-- **隐私**：输入法不发起网络请求，不记录输入内容；学习的只有“选过的词 / 词对的次数”和每个键的平均触点偏移，
-  密码框和无痕输入不学习，设置页可一键清除。
-
+- **组成**：键盘的逻辑全在 Rust——`crates/freedrop-keyboard`（布局、触控热区、组字和手势、候选栏状态、绘制清单、配置）
+  加 `crates/freedrop-ime`（词库、拼音切分、组句、纠错、联想、本机学习），由 `crates/freedrop-ime-android` 编成
+  `libfreedrop_ime.so`。Kotlin 只是一层外壳（`gen/android/.../ime/`）：`FreeDropIme` 转发回调并执行编辑动作，
+  `KeyboardView` 按绘制清单作画并画候选栏，`ImeAccess` 提供无障碍节点。
+- **进程**：输入法服务声明为 `android:process=":ime"`，这个进程只加载 `libfreedrop_ime.so`（3 MB 左右），
+  `FreeDropApp` 在这里不启动 FreeDrop 核心。主进程不加载键盘库。
+- **词库**：雾凇拼音（GPL-3.0-only），构建时由 `scripts/android-build.mjs` 按 `crates/freedrop-ime/dict/source.json`
+  下载并校验，编译成三层：`assets/ime/base.lex`（8.6 MB）、`ext.lex`（6.5 MB）、`tencent.lex`（17.7 MB）。
+  用户在设置里选档位（精简 / 标准 / 完整，默认标准），输入法只把该档需要的层解压到 no-backup 目录，不需要的层删掉。
+- **设置**：在 FreeDrop 的“设置 → 输入法”里（Vue 页面 `KeyboardSheet.vue`，经 `ime_get_config` / `ime_set_config` /
+  `ime_clear_learned` 命令由主进程的 Rust 读写 `filesDir/ime/config.json`）。键盘工具栏的齿轮和系统输入法设置里的
+  “设置”都会打开这一页（后者经 `MainActivity` 的别名 `.ImeSettings`）。
+- **启用**：系统设置 → 语言与输入法（各厂商名称不同）→ 启用“FreeDrop 输入法”，再设为默认；设置页的按钮可以跳到系统设置
+  或弹出输入法选择器。键盘上长按“中/A”键也能切换到别的输入法。
+- **剪贴板**：设为默认输入法后，系统允许 FreeDrop 这个应用在后台读取剪贴板，7.2 节主进程里的变化监听因此在后台也生效。
+  设置里的“把复制的内容交给 FreeDrop 同步”关闭时，FreeDrop 不在前台就不读取（`ClipboardBridge` 经 `Native.toCore("ime_relay")`
+  问主进程的 Rust）；FreeDrop 的“共享剪贴板”总开关优先。
+- **隐私**：输入法不发起网络请求，不记录输入内容，日志里只有错误和 panic 的位置；学习的只有“选过的词 / 词对的次数”和每个键的
+  平均触点偏移，密码框和无痕输入不学习，设置页可一键清除。
+- **调试**：`adb logcat -s FreeDropIme`。键盘核心崩溃时会退回“字母直接上屏”的英文键盘并记一条日志。
+  发布版的未裁剪符号留在 `target/android-symbols/<abi>/libfreedrop_ime.so`。

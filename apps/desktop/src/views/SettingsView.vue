@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BleMode, ClipboardStatus, LanguageSetting } from '../backend'
 import AndroidSetup from '../components/AndroidSetup.vue'
+import KeyboardSheet from '../components/KeyboardSheet.vue'
 import Toggle from '../components/Toggle.vue'
 import VisibilitySwitch from '../components/VisibilitySwitch.vue'
 import Icon from '../components/Icon.vue'
@@ -89,6 +90,23 @@ const clipAndroid = computed(() => {
   if (!app.isAndroid.value || !a || !clip.value?.enabled) return null
   return a.shizukuActive ? t('android.clipViaShizuku') : t('android.clipForeground')
 })
+// The FreeDrop keyboard's settings (Android), also opened from the keyboard and system settings.
+const keyboardOpen = ref(false)
+watch(
+  () => app.openPage.value,
+  (page) => {
+    if (page === 'ime') {
+      keyboardOpen.value = true
+      app.openPage.value = null
+    }
+  },
+  { immediate: true },
+)
+const imeLabel = computed(() => {
+  const s = app.androidStatus.value?.ime
+  return s === 'default' ? t('ime.statusDefault') : s === 'enabled' ? t('ime.statusEnabled') : t('ime.statusOff')
+})
+
 const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.value.enabled && app.myDevices.value.length === 0)
 </script>
 
@@ -197,6 +215,18 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
         </div>
         <AndroidSetup full />
       </section>
+
+      <h2 class="section-title">{{ t('ime.row') }}</h2>
+      <section class="card group rows">
+        <button class="item keyboard-row" @click="keyboardOpen = true">
+          <div class="grow">
+            <span class="label">{{ t('ime.title') }}</span>
+            <span class="hint state" :class="app.androidStatus.value?.ime === 'default' ? 'ok' : ''"><i class="dot" />{{ imeLabel }}</span>
+          </div>
+          <Icon name="chevron-right" :size="16" />
+        </button>
+      </section>
+      <KeyboardSheet :open="keyboardOpen" @close="keyboardOpen = false" />
     </template>
 
     <h2 class="section-title">{{ t('settings.general') }}</h2>
@@ -250,6 +280,14 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
   padding: 12px 0;
   min-height: 52px;
   min-width: 0;
+}
+.keyboard-row {
+  width: 100%;
+  text-align: left;
+  color: var(--ink);
+}
+.keyboard-row > :last-child {
+  color: var(--ink-3);
 }
 .item.col {
   flex-direction: column;

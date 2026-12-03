@@ -19,6 +19,9 @@ object L {
     if (stored != null) zh = stored.startsWith("zh")
   }
 
+  /** `zh` or `en`. */
+  val lang get() = if (zh) "zh" else "en"
+
   fun setLocale(context: Context, tag: String) {
     zh = tag.startsWith("zh")
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, tag).apply()
@@ -61,6 +64,11 @@ object L {
     "ime.send" to ("发送" to "Send"),
     "ime.next" to ("下一项" to "Next"),
     "ime.done" to ("完成" to "Done"),
+    "ime.more" to ("更多候选" to "More candidates"),
+    "ime.float" to ("悬浮键盘" to "Floating keyboard"),
+    "ime.dock" to ("停靠键盘" to "Dock keyboard"),
+    "ime.settings" to ("输入法设置" to "Keyboard settings"),
+    "ime.hide" to ("收起键盘" to "Hide keyboard"),
     "ime.title" to ("FreeDrop 输入法" to "FreeDrop Keyboard"),
     "ime.statusDefault" to ("正在使用：FreeDrop 输入法是默认输入法" to "In use: FreeDrop Keyboard is the default keyboard"),
     "ime.statusEnabled" to ("已启用，但还不是默认输入法" to "Enabled, but not the default keyboard"),

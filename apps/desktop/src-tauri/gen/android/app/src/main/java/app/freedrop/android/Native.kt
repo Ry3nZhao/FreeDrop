@@ -107,6 +107,7 @@ object Native {
       "ui.status" -> Ui.status(app).toString()
       "ui.action" -> Ui.action(payload).let { "" }
       "ui.take_share" -> ShareInbox.take()
+      "ui.take_open" -> Ui.takeOpen()
       "ui.insets" -> Ui.insets.toString()
       "ui.open_received" -> Media.openReceived(app, payload).let { "" }
       else -> throw IllegalArgumentException("unknown request: $kind")

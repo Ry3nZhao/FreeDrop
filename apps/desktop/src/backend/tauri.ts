@@ -9,6 +9,7 @@ import type {
   BackendEvents,
   ClipboardStatus,
   Device,
+  ImeConfig,
   PendingShare,
   Platform,
   SafeInsets,
@@ -45,6 +46,10 @@ export class TauriBackend implements Backend {
       const value = JSON.parse(await invoke<string>('android_call', { kind: 'ui.insets' })) as Partial<SafeInsets>
       return typeof value.top === 'number' ? (value as SafeInsets) : null
     },
+    takeOpen: async () => (await invoke<string>('android_call', { kind: 'ui.take_open' })) || null,
+    imeConfig: () => invoke<ImeConfig>('ime_get_config'),
+    setImeConfig: (patch: Partial<ImeConfig>) => invoke<ImeConfig>('ime_set_config', { patch }),
+    clearImeLearned: () => invoke<void>('ime_clear_learned'),
   }
 
   getSelf = () => invoke<Device>('get_self')

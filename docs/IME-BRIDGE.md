@@ -13,7 +13,7 @@
 | 触控模型和热区：高斯触点、上下文概率、中心区保护、个人化偏移、前 3 个假设 | `ImeAccess`：`ExploreByTouchHelper`，节点数据向 Rust 要 |
 | 组字和按键手势：长按、连删、空格拖光标、Shift、双击空格、退格撤销上屏 | 折叠状态（`androidx.window`）、窗口尺寸和 insets 的收集 |
 | 候选、联想数据；候选栏处于哪种状态 | 解压 APK 里的词库层文件 |
-| 配置（`config.json`）和输入法自己的状态（`state.json`） | 剪贴板中转仍由主进程的 `ClipboardBridge` 负责，它通过主进程的 Rust 读配置 |
+| 配置（`config.json`）和输入法自己的状态（`state.json`） | 剪贴板中转仍由主进程的 `ClipboardBridge` 负责，它经 `Native.toCore("ime_relay")` 由主进程的 Rust 读配置 |
 
 ## 2. 进程、库与文件
 
@@ -30,6 +30,9 @@
 | `user.txt` 学习的词频和词对 | `noBackupFilesDir/ime/` | 输入法 |
 | `base.lex`、`ext.lex`、`tencent.lex` 词库层 | `noBackupFilesDir/ime/`（从 APK 的 `assets/ime/` 解压） | Kotlin 外壳 |
 
+- 设置页：FreeDrop 的“设置 → 输入法”（Vue），经 Tauri 命令 `ime_get_config` / `ime_set_config` / `ime_clear_learned`
+  由主进程的 Rust（`src-tauri/src/android_ime.rs`，用 `freedrop_keyboard::config`）读写 `config.json`。
+  键盘上的“设置”动作和系统输入法设置里的入口（`method.xml` 指向 `MainActivity` 的别名 `.ImeSettings`）都打开这一页。
 - 设置的生效：输入法在每次 `startInput` 和 `refresh` 时检查 `config.json` 的修改时间，变了就重新读。
   “清除学习数据”由主进程把 `clear_generation` 加一并删除 `user.txt`、`touch.txt`；输入法读到新代号后清空内存里的数据，
   避免稍后保存时又写回去。

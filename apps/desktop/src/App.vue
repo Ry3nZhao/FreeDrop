@@ -45,6 +45,15 @@ watch(
   },
 )
 
+// Opened for a page (Android: the keyboard's settings): it lives under Settings.
+watch(
+  () => app.openPage.value,
+  (page) => {
+    if (page === 'ime') tab.value = 'settings'
+  },
+  { immediate: true },
+)
+
 // Android first run: explain the permissions once. Everything in it is optional.
 const SETUP_KEY = 'freedrop.android.setupShown'
 const setupOpen = ref(false)

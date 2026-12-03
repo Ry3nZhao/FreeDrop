@@ -18,7 +18,6 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
-import app.freedrop.android.ime.ImePrefs
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
@@ -67,9 +66,17 @@ object ClipboardBridge {
     manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     // Only delivered while the app may read the clipboard, i.e. while it has focus.
     manager.addPrimaryClipChangedListener {
-      if (!appFocused && !ImePrefs.relayClipboard(app)) return@addPrimaryClipChangedListener
+      // In the background this is only delivered while FreeDrop's keyboard is the default one;
+      // its "hand copies to FreeDrop" setting decides (read by the main process's Rust).
+      if (!appFocused && !relayAllowed()) return@addPrimaryClipChangedListener
       readIfNew(force = false)
     }
+  }
+
+  private fun relayAllowed() = try {
+    Native.toCore("ime_relay", "") != "0"
+  } catch (_: Throwable) {
+    true
   }
 
   fun authority(context: Context) = "${context.packageName}.clip"

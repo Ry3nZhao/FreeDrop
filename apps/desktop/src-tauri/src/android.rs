@@ -55,6 +55,12 @@ struct Core {
 
 static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 static CORE: OnceLock<Core> = OnceLock::new();
+/// `filesDir/core`, known even when the core failed to start.
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn data_dir() -> Option<PathBuf> {
+    DATA_DIR.get().cloned()
+}
 static START_ERROR: Mutex<Option<String>> = Mutex::new(None);
 static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 
@@ -280,6 +286,7 @@ fn start(config: &str) -> Result<(), String> {
     let config: StartConfig = serde_json::from_str(config).map_err(|e| format!("bad start configuration: {e}"))?;
     let _ = tracing::subscriber::set_global_default(Logcat);
     let data_dir = PathBuf::from(&config.data_dir);
+    let _ = DATA_DIR.set(data_dir.clone());
     // The Bluetooth backend is always part of the node; whether it does anything is the user's
     // setting, applied through the switch. While it is off the radio (BleRadio.kt) is never asked
     // for anything. No window yet: the application class starts the node.
@@ -464,6 +471,9 @@ fn to_core(kind: &str, payload: &str) -> Result<String, String> {
         let event = value.get("event").and_then(Value::as_str).unwrap_or_default().to_owned();
         emit_ui(&event, value.get("payload").cloned().unwrap_or(Value::Null));
         return Ok(String::new());
+    }
+    if kind == "ime_relay" {
+        return Ok(if crate::android_ime::relay() { "1" } else { "0" }.into());
     }
     if kind == "window" {
         // The window came on screen ("1") or left it: Bluetooth discovery may follow it.

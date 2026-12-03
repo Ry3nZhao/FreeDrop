@@ -1,6 +1,7 @@
 import type {
   AndroidAction,
   AndroidStatus,
+  ImeConfig,
   BackendEventName,
   BackendEvents,
   ClipboardStatus,
@@ -32,6 +33,13 @@ export interface AndroidBridge {
   /** Takes what was shared into the app, if anything (it is handed out once). */
   takeShare(): Promise<PendingShare | null>
   insets(): Promise<SafeInsets | null>
+  /** Takes the page the app was opened for ('ime': the keyboard's settings), if any. */
+  takeOpen(): Promise<string | null>
+  /** The FreeDrop keyboard's settings. */
+  imeConfig(): Promise<ImeConfig>
+  setImeConfig(patch: Partial<ImeConfig>): Promise<ImeConfig>
+  /** Deletes the words and touch habits the keyboard learned on this phone. */
+  clearImeLearned(): Promise<void>
 }
 
 export interface Backend {

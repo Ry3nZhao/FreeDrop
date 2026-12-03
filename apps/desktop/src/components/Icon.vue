@@ -5,7 +5,7 @@ export type IconName =
   | 'off' | 'person' | 'everyone'
   | 'arrow-up' | 'arrow-down' | 'check' | 'x' | 'alert' | 'clock'
   | 'file' | 'folder' | 'image' | 'text' | 'plus' | 'trash' | 'copy' | 'flask' | 'external' | 'send'
-  | 'direct' | 'resume' | 'clipboard' | 'bluetooth'
+  | 'direct' | 'resume' | 'clipboard' | 'bluetooth' | 'chevron-right'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 20 })
 
@@ -35,6 +35,7 @@ const glyphs: Record<IconName, string> = {
   everyone: '<circle cx="12" cy="12" r="6.5"/>',
 
   'arrow-up': '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  'chevron-right': '<path d="M9 6l6 6-6 6"/>',
   'arrow-down': '<path d="M12 5v14M6 13l6 6 6-6"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',

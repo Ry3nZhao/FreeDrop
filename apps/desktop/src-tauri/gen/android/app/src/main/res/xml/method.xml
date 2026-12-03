@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The FreeDrop keyboard (ime/FreeDropIme.kt): pinyin with an English mode. -->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
-    android:settingsActivity="app.freedrop.android.ime.ImeSettingsActivity"
+    android:settingsActivity="app.freedrop.android.ImeSettings"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype
         android:label="@string/ime_subtype"

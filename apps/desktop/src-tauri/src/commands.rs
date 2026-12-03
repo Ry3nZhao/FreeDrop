@@ -8,7 +8,8 @@
 //!             send_files, send_text, respond_incoming, cancel_transfer, resend_transfer, reveal_transfer,
 //!             get_visibility, set_visibility, pairing_start, pairing_join, pairing_cancel,
 //!             get_settings, set_settings, set_ui_locale, get_clipboard_status,
-//!             get_platform, get_system_theme, android_call
+//!             get_platform, get_system_theme, android_call,
+//!             ime_get_config, ime_set_config, ime_clear_learned
 //!   events:   devices_changed, transfer_updated, incoming_request, pairing_state,
 //!             visibility_changed          (emitted by events.rs)
 
@@ -414,4 +415,42 @@ pub async fn android_call(kind: String, payload: Option<String>) -> CmdResult<St
         let _ = payload;
         Err(CmdError::new("invalid_state", "only available on Android"))
     }
+}
+
+/// Android only: the FreeDrop keyboard's settings (`freedrop_keyboard::config::Config` as JSON).
+#[tauri::command]
+pub fn ime_get_config() -> CmdResult<Value> {
+    #[cfg(target_os = "android")]
+    {
+        let c = crate::android_ime::get().map_err(|e| CmdError::new("io", e))?;
+        serde_json::to_value(c).map_err(|e| CmdError::new("io", e.to_string()))
+    }
+    #[cfg(not(target_os = "android"))]
+    Err(CmdError::new("invalid_state", "only available on Android"))
+}
+
+/// Android only: changes some of the keyboard's settings; returns all of them.
+#[tauri::command]
+pub fn ime_set_config(patch: Value) -> CmdResult<Value> {
+    #[cfg(target_os = "android")]
+    {
+        let c = crate::android_ime::set(patch).map_err(|e| CmdError::new("invalid_input", e))?;
+        serde_json::to_value(c).map_err(|e| CmdError::new("io", e.to_string()))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = patch;
+        Err(CmdError::new("invalid_state", "only available on Android"))
+    }
+}
+
+/// Android only: deletes what the keyboard learned on this device.
+#[tauri::command]
+pub fn ime_clear_learned() -> CmdResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_ime::clear().map_err(|e| CmdError::new("io", e))
+    }
+    #[cfg(not(target_os = "android"))]
+    Err(CmdError::new("invalid_state", "only available on Android"))
 }

@@ -136,6 +136,9 @@ pub struct Keyboard {
     loading: bool,
     /// The tier whose layers are open (or being opened).
     tier: Option<Tier>,
+    /// A tier whose layers could not be opened: not asked for again until the tier changes
+    /// (a broken file would otherwise be retried on every refresh).
+    failed: Option<Tier>,
 
     window: Option<Window>,
     plan: Option<Plan>,
@@ -201,6 +204,7 @@ impl Keyboard {
             engine: None,
             loading: false,
             tier: None,
+            failed: None,
             window: None,
             plan: None,
             float_pos: None,
@@ -292,6 +296,7 @@ impl Keyboard {
             }
         }
         self.loading = false;
+        self.failed = None;
         self.tier = Some(self.config.config.tier);
         self.apply_learning();
         Ok(())
@@ -299,10 +304,11 @@ impl Keyboard {
 
     pub fn dictionary_failed(&mut self) {
         self.loading = false;
+        self.failed = Some(self.config.config.tier);
     }
 
     fn want_dictionary(&mut self, out: &mut Out) {
-        if self.degraded || self.loading {
+        if self.degraded || self.loading || self.failed == Some(self.config.config.tier) {
             return;
         }
         if self.engine.is_none() || self.tier != Some(self.config.config.tier) {

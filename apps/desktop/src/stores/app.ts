@@ -56,6 +56,8 @@ function createApp(backend: Backend) {
   const share = ref<PendingShare | null>(null)
   /** Android: permissions, background service, Shizuku. */
   const androidStatus = ref<AndroidStatus | null>(null)
+  /** Android: a page the app was opened for ('ime': the keyboard's settings), until shown. */
+  const openPage = ref<string | null>(null)
 
   /** Incoming requests that still need a decision, oldest first. */
   const incomingQueue = ref<string[]>([])
@@ -241,13 +243,23 @@ function createApp(backend: Backend) {
     style.setProperty('--keyboard', `${i.keyboard}px`)
   }
 
+  async function takeOpen() {
+    try {
+      const page = await backend.android.takeOpen()
+      if (page) openPage.value = page
+    } catch {
+      /* nothing to open */
+    }
+  }
+
   async function initAndroid() {
     enableBackHandling()
     backend.on('android_share', () => void takeShare())
+    backend.on('android_open', () => void takeOpen())
     backend.on('android_status', () => void refreshAndroid())
     backend.on('android_insets', applyInsets)
     void backend.android.insets().then(applyInsets).catch(() => {})
-    await Promise.all([refreshAndroid(), takeShare()])
+    await Promise.all([refreshAndroid(), takeShare(), takeOpen()])
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -294,7 +306,7 @@ function createApp(backend: Backend) {
     backend,
     // state
     self, devices, myDevices, transfers, visibility, settings, pairing, ready, now,
-    platform, isAndroid, share, androidStatus,
+    platform, isAndroid, share, androidStatus, openPage,
     incomingQueue, receiveToasts, infoToasts, drag,
     // derived
     nearbyMine, nearbyOthers, currentIncoming, incomingBacklog,
