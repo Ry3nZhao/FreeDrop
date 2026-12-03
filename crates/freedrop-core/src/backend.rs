@@ -156,6 +156,11 @@ pub trait Connection: Send + Sync + 'static {
 
     /// Resolves once the connection is gone, for whatever reason.
     async fn closed(&self);
+
+    /// Whether the connection is gone already. The default never says so.
+    fn is_closed(&self) -> bool {
+        false
+    }
 }
 
 /// Establishes [`Connection`]s.
@@ -234,6 +239,69 @@ pub trait Introducer: Send + Sync + 'static {
     async fn ask(&self, addr: &PeerAddr, request: &[u8]) -> Result<Vec<u8>>;
 
     async fn shutdown(&self);
+}
+
+/// A network this device set up for others to join, see [`Link::host`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct HostedLink {
+    pub ssid: String,
+    pub passphrase: String,
+    /// This device's address on that network.
+    pub address: std::net::Ipv4Addr,
+    /// Prefix length of that network.
+    pub prefix: u8,
+    /// Channel frequency in MHz, if known.
+    pub frequency: Option<u16>,
+}
+
+impl std::fmt::Debug for HostedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostedLink")
+            .field("ssid", &self.ssid)
+            .field("address", &self.address)
+            .field("prefix", &self.prefix)
+            .field("frequency", &self.frequency)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Sets up a network between two devices that share none (Wi-Fi Direct),
+/// see [`crate::link`].
+///
+/// The node decides when: it asks the device it wants to reach to host and
+/// joins what it is told, or hosts when asked. Both calls may take seconds.
+/// The node releases the link once no connection has used it for a while.
+#[async_trait]
+pub trait Link: Send + Sync + 'static {
+    /// Short backend name, e.g. `"wifi-direct"`.
+    fn name(&self) -> &'static str;
+
+    /// Can this device host a network others join?
+    fn can_host(&self) -> bool;
+
+    /// Can this device join a network another device hosts?
+    fn can_join(&self) -> bool;
+
+    /// Is `ip` on a network this device is connected to right now (same
+    /// subnet), i.e. directly reachable without a link?
+    fn on_link(&self, ip: std::net::IpAddr) -> bool;
+
+    /// Start hosting, or return the network already hosted. Resolves once
+    /// others can join.
+    async fn host(&self) -> Result<HostedLink>;
+
+    /// Join the network another device hosts. Resolves once this device has
+    /// an address on it.
+    async fn join(&self, credentials: &crate::link::LinkCredentials) -> Result<()>;
+
+    /// How long a link may go unused before the node releases it. The
+    /// default suits Wi-Fi Direct; tests use less.
+    fn idle_timeout(&self) -> std::time::Duration {
+        crate::link::LINK_IDLE
+    }
+
+    /// Stop hosting and leave any joined network.
+    async fn release(&self);
 }
 
 /// Convenience for backends: turn any displayable error into

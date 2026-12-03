@@ -6,6 +6,7 @@
 //! commands and events of a desktop or mobile shell.
 
 mod clip;
+mod link;
 mod pair;
 mod session;
 mod sync;
@@ -22,7 +23,7 @@ use tracing::{debug, warn};
 
 use crate::backend::{
     AdIdentity, AdmissionGate, Announcement, Discovery, DiscoveryEvent, Introducer,
-    IntroductionHandler, PeerAddr, Sighting, Transport,
+    IntroductionHandler, Link, PeerAddr, Sighting, Transport,
 };
 use crate::beacon::{self, Beacon};
 use crate::clipboard::{ClipboardBackend, ClipboardConfig, ClipboardStatus};
@@ -60,6 +61,8 @@ pub struct Backends {
     pub transports: Vec<Arc<dyn Transport>>,
     /// Side channels for devices discovered without a network address.
     pub introducers: Vec<Arc<dyn Introducer>>,
+    /// Ways to set up a network with a device that shares none.
+    pub links: Vec<Arc<dyn Link>>,
 }
 
 /// A running FreeDrop node. Cheap to clone; all clones share one node.
@@ -79,6 +82,10 @@ pub(crate) struct Inner {
     pub(crate) shutdown: CancellationToken,
     announce_wake: Notify,
     clip: Mutex<clip::ClipState>,
+    /// Runtime the node was started on, for work kicked off from backend
+    /// callbacks that may run on other threads.
+    rt: tokio::runtime::Handle,
+    link: Mutex<link::LinkState>,
 }
 
 /// A sighting plus what we made of it.
@@ -223,6 +230,8 @@ impl Node {
             shutdown: CancellationToken::new(),
             announce_wake: Notify::new(),
             clip: Mutex::new(clip::ClipState::default()),
+            rt: tokio::runtime::Handle::current(),
+            link: Mutex::new(link::LinkState::default()),
         });
         {
             let mut st = inner.lock();
@@ -256,6 +265,9 @@ impl Node {
         }
         tokio::spawn(inner.clone().discovery_loop(rx));
         tokio::spawn(inner.clone().announcer());
+        if !inner.backends.links.is_empty() {
+            tokio::spawn(inner.clone().link_reaper());
+        }
 
         // Forget interrupted transfers nobody continued in time.
         let download_dir = inner.download_dir();
@@ -526,6 +538,9 @@ impl Node {
         }
         for introducer in &self.inner.backends.introducers {
             introducer.shutdown().await;
+        }
+        for link in &self.inner.backends.links {
+            link.release().await;
         }
         for transport in &self.inner.backends.transports {
             transport.shutdown().await;
@@ -964,12 +979,17 @@ impl Inner {
     /// Answer "how can I reach you?" (see [`intro`]). Whoever would be let
     /// in for a connection is told the endpoints; everybody else learns
     /// nothing.
-    fn introduce_self(&self, request: &[u8]) -> intro::Response {
+    fn introduce_self(self: &Arc<Self>, request: &[u8]) -> intro::Response {
         let Ok(request) = intro::Request::decode(request) else {
             return intro::Response::Refused;
         };
         if !self.admit(request.knock.as_deref()) {
             return intro::Response::Refused;
+        }
+        if let Some(offer) = &request.link
+            && let Some(answer) = self.answer_link(offer)
+        {
+            return intro::Response::Link(answer);
         }
         let addrs = self
             .backends

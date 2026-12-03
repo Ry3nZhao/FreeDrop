@@ -31,13 +31,44 @@ const STATUS_REFUSED: u8 = 1;
 
 /// Request field: the knock, see [`crate::beacon::make_knock`].
 const FIELD_KNOCK: u8 = 1;
+/// Request field: the asker wants a direct link, see [`LinkOffer`].
+const FIELD_LINK_OFFER: u8 = 2;
 /// Response field: IPv4 address (4 bytes) and UDP port (2 bytes, big endian)
 /// of a QUIC endpoint. May repeat, best first.
 const FIELD_QUIC_V4: u8 = 1;
+/// Response field: sealed credentials of a direct link ([`crate::link`]).
+const FIELD_LINK_READY: u8 = 2;
+/// Response field: the link is being set up; ask again after this many
+/// milliseconds (2 bytes, big endian).
+const FIELD_LINK_PENDING: u8 = 3;
 /// Response field: IPv6 address (16 bytes) and UDP port (2 bytes, big
 /// endian) of a QUIC endpoint. May repeat, best first. Link-local addresses
 /// go without their scope, which only means something on the sender.
-const FIELD_QUIC_V6: u8 = 2;
+const FIELD_QUIC_V6: u8 = 4;
+
+const LINK_CAN_JOIN: u8 = 1;
+const LINK_CAN_HOST: u8 = 2;
+
+/// "We share no network; can we make one?" Sent by a device that found no
+/// common network in a plain introduction (S2b-2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkOffer {
+    /// The asker can join a network the asked device hosts.
+    pub can_join: bool,
+    /// The asker could host one itself.
+    pub can_host: bool,
+    /// One-off X25519 key the credentials are sealed to.
+    pub key: [u8; crate::link::KEY_LEN],
+}
+
+/// The asked device's answer to a [`LinkOffer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkAnswer {
+    /// The network is being set up; ask again after `retry_ms`.
+    Pending { retry_ms: u16 },
+    /// Sealed [`crate::link::LinkCredentials`].
+    Ready(Vec<u8>),
+}
 
 /// "How can I reach you?"
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,6 +76,8 @@ pub struct Request {
     /// Proof of group membership for devices in `mine` visibility. It is
     /// spent by this request; the connection that follows needs a new one.
     pub knock: Option<Vec<u8>>,
+    /// Present when the asker wants a direct link.
+    pub link: Option<LinkOffer>,
 }
 
 /// The answer to a [`Request`].
@@ -56,6 +89,9 @@ pub enum Response {
     /// QUIC endpoints of the device on the networks it is connected to.
     /// Empty if it has no network at all.
     Reachable(Vec<SocketAddr>),
+    /// Answer to a [`LinkOffer`]. A device that cannot set up a link
+    /// answers [`Response::Reachable`] instead.
+    Link(LinkAnswer),
 }
 
 fn put_field(out: &mut Vec<u8>, kind: u8, value: &[u8]) {
@@ -66,7 +102,7 @@ fn put_field(out: &mut Vec<u8>, kind: u8, value: &[u8]) {
 }
 
 /// Iterate the fields of `bytes`; a truncated field ends the message.
-fn fields(mut bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+pub(crate) fn fields(mut bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     std::iter::from_fn(move || {
         let (&kind, rest) = bytes.split_first()?;
         let (&len, rest) = rest.split_first()?;
@@ -89,14 +125,38 @@ impl Request {
         if let Some(knock) = &self.knock {
             put_field(&mut out, FIELD_KNOCK, knock);
         }
+        if let Some(offer) = &self.link {
+            let mut flags = 0;
+            if offer.can_join {
+                flags |= LINK_CAN_JOIN;
+            }
+            if offer.can_host {
+                flags |= LINK_CAN_HOST;
+            }
+            let mut value = vec![flags];
+            value.extend_from_slice(&offer.key);
+            put_field(&mut out, FIELD_LINK_OFFER, &value);
+        }
         out
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut request = Request::default();
         for (kind, value) in fields(body(bytes)?) {
-            if kind == FIELD_KNOCK {
-                request.knock = Some(value.to_vec());
+            match kind {
+                FIELD_KNOCK => request.knock = Some(value.to_vec()),
+                FIELD_LINK_OFFER => {
+                    if let Some((&flags, key)) = value.split_first()
+                        && let Ok(key) = key.try_into()
+                    {
+                        request.link = Some(LinkOffer {
+                            can_join: flags & LINK_CAN_JOIN != 0,
+                            can_host: flags & LINK_CAN_HOST != 0,
+                            key,
+                        });
+                    }
+                }
+                _ => {}
             }
         }
         Ok(request)
@@ -108,7 +168,7 @@ impl Request {
 /// The response is not authenticated, so it must not be able to point us at
 /// arbitrary hosts: only addresses that cannot lie beyond the local networks
 /// are used.
-fn is_local_scope(ip: IpAddr) -> bool {
+pub(crate) fn is_local_scope(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
@@ -146,6 +206,16 @@ impl Response {
                 }
                 out
             }
+            Response::Link(answer) => {
+                let mut out = vec![VERSION, STATUS_OK];
+                match answer {
+                    LinkAnswer::Pending { retry_ms } => {
+                        put_field(&mut out, FIELD_LINK_PENDING, &retry_ms.to_be_bytes())
+                    }
+                    LinkAnswer::Ready(sealed) => put_field(&mut out, FIELD_LINK_READY, sealed),
+                }
+                out
+            }
         }
     }
 
@@ -160,6 +230,17 @@ impl Response {
         }
         let mut addrs: Vec<SocketAddr> = Vec::new();
         for (kind, value) in fields(rest) {
+            match (kind, value) {
+                (FIELD_LINK_READY, _) => {
+                    return Ok(Response::Link(LinkAnswer::Ready(value.to_vec())));
+                }
+                (FIELD_LINK_PENDING, &[hi, lo]) => {
+                    return Ok(Response::Link(LinkAnswer::Pending {
+                        retry_ms: u16::from_be_bytes([hi, lo]),
+                    }));
+                }
+                _ => {}
+            }
             let (ip, port) = match (kind, value) {
                 (FIELD_QUIC_V4, &[a, b, c, d, hi, lo]) => {
                     (IpAddr::V4(Ipv4Addr::new(a, b, c, d)), [hi, lo])
@@ -199,6 +280,15 @@ mod tests {
             Request::default(),
             Request {
                 knock: Some(vec![7; 24]),
+                link: None,
+            },
+            Request {
+                knock: None,
+                link: Some(LinkOffer {
+                    can_join: true,
+                    can_host: false,
+                    key: [9; 32],
+                }),
             },
         ] {
             assert_eq!(Request::decode(&request.encode()).unwrap(), request);
@@ -216,6 +306,13 @@ mod tests {
         );
         let nowhere = Response::Reachable(Vec::new());
         assert_eq!(Response::decode(&nowhere.encode()).unwrap(), nowhere);
+        for answer in [
+            LinkAnswer::Pending { retry_ms: 750 },
+            LinkAnswer::Ready(vec![3; 171]),
+        ] {
+            let link = Response::Link(answer);
+            assert_eq!(Response::decode(&link.encode()).unwrap(), link);
+        }
     }
 
     #[test]

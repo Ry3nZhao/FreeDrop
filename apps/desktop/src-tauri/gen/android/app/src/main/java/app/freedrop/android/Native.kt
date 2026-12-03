@@ -101,6 +101,9 @@ object Native {
       "ble.exchange" -> BleRadio.exchange(payload)
       "ble.connectable" -> BleGatt.connectable(payload.toLong(16))
       "ble.servers" -> BleGatt.servers()
+      "wifi.host" -> WifiLink.host(payload)
+      "wifi.join" -> WifiLink.join(payload)
+      "wifi.release" -> WifiLink.release()
       "ui.status" -> Ui.status(app).toString()
       "ui.action" -> Ui.action(payload).let { "" }
       "ui.take_share" -> ShareInbox.take()

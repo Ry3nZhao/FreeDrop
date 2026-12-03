@@ -274,9 +274,10 @@ cargo test -p freedrop-clipboard --test x11                                     
   续传前接收方要把已收到的内容读一遍算校验值，几 GB 时需要几秒到几十秒。
 - Android 端（`apps/desktop` 的 Android 目标）：已在一台真机上验证。系统的省电策略需要设为“无限制”，
   否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
-- 未实现：无共同网络的直连。蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
-  只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接，前提是两台设备在同一个网络里
-  （已在 Windows 和 Android 真机之间实测；没有共同网络时还连不上，见 `docs/PROTOCOL.md` 第 11 节）。
+- 蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
+  只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接（已在 Windows 和 Android 真机之间实测）。
+  两台设备不在同一个网络里时，被问的一方临时建一个 Wi-Fi Direct 网络、发起方加入（`docs/PROTOCOL.md` 11.6）；
+  Windows 目前只能建组、不能加入，所以只有“手机发给电脑”和手机之间能走通。
 - 图片剪贴板在 Android 与电脑之间尚未实测。
 - 支持 IPv4 和 IPv6（双栈），IPv6 目前只在本机回环上测试过，尚未在真实的 IPv6 网络上实测；
   经蓝牙引见只传递 IPv6 的本地范围地址（唯一本地、链路本地），见 `docs/PROTOCOL.md` 第 10 节。

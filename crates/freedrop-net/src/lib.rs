@@ -24,7 +24,7 @@ pub use mdns::MdnsDiscovery;
 pub use quic::QuicTransport;
 
 /// Network options for [`start_node`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct NetConfig {
     /// UDP port for QUIC; 0 picks a free port.
     pub port: u16,
@@ -42,6 +42,29 @@ pub struct NetConfig {
     /// Look for devices with mDNS. On by default; off is for testing other
     /// discovery backends on a network where mDNS would find devices first.
     pub mdns: bool,
+    /// Backends that set up a network between devices that share none
+    /// (Wi-Fi Direct). Supplied by the application; none by default.
+    pub links: Vec<Arc<dyn freedrop_core::backend::Link>>,
+}
+
+impl std::fmt::Debug for NetConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetConfig")
+            .field("port", &self.port)
+            .field("bind", &self.bind)
+            .field("ble", &self.ble)
+            .field("ble_control", &self.ble_control)
+            .field("mdns", &self.mdns)
+            .field(
+                "links",
+                &self
+                    .links
+                    .iter()
+                    .map(|link| link.name())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 impl Default for NetConfig {
@@ -52,6 +75,7 @@ impl Default for NetConfig {
             ble: false,
             ble_control: freedrop_ble::BleControl::default(),
             mdns: true,
+            links: Vec::new(),
         }
     }
 }
@@ -87,6 +111,7 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
             discoveries,
             transports: vec![transport],
             introducers,
+            links: net.links.clone(),
         },
     )
     .await
