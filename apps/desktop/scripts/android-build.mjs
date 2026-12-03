@@ -6,10 +6,14 @@
 // Developer Mode (or elevated). This script does the same work with a plain copy:
 //
 //   1. builds the frontend (type check + vite build),
-//   2. cross-compiles the Rust library for every requested target with the NDK toolchain,
-//   3. copies the libraries into jniLibs/<abi>/,
-//   4. builds the keyboard's dictionary (rime-ice, pinned in crates/freedrop-ime/dict/source.json)
-//      into gen/android/app/src/main/assets/ime/pinyin.lex,
+//   2. cross-compiles the Rust library for every requested target with the NDK toolchain, and the
+//      keyboard's own small library (crates/freedrop-ime-android -> libfreedrop_ime.so, loaded only
+//      by the :ime process),
+//   3. copies the libraries into jniLibs/<abi>/ (release: the keyboard library's symbols are kept
+//      in target/android-symbols/<abi>/ for reading crash reports, the copy in the APK is stripped),
+//   4. builds the keyboard's dictionary layers (rime-ice, pinned in
+//      crates/freedrop-ime/dict/source.json) into gen/android/app/src/main/assets/ime/
+//      base.lex, ext.lex and tencent.lex (docs/IME-DESIGN.md, section 3),
 //   5. runs Gradle with -PfreedropPrebuiltRust=true so its Rust task does nothing.
 //
 // usage: node scripts/android-build.mjs [--release] [--targets aarch64,armv7,i686,x86_64]
@@ -129,7 +133,13 @@ for (const name of names) {
   const cargoArgs = [checkOnly ? 'check' : 'build', '--lib', '--target', target.triple, '--features', 'tauri/custom-protocol']
   if (release) cargoArgs.push('--release')
   run('cargo', cargoArgs, { cwd: tauriDir, env })
-  if (checkOnly) continue
+  if (checkOnly) {
+    run('cargo', ['check', '-p', 'freedrop-ime-android', '--lib', '--target', target.triple], {
+      cwd: repoDir,
+      env: { ...env, [`CARGO_TARGET_${envKey}_RUSTFLAGS`]: '-Clink-arg=-llog' },
+    })
+    continue
+  }
 
   const built = join(tauriDir, 'target', target.triple, profile, `lib${libName}.so`)
   if (!existsSync(built)) fail(`${built} was not produced`)
@@ -140,6 +150,29 @@ for (const name of names) {
   if (lstatSync(dest, { throwIfNoEntry: false })) rmSync(dest, { force: true })
   copyFileSync(built, dest)
   console.log(`copied ${built} -> ${dest} (${(statSync(dest).size / 1048576).toFixed(1)} MiB)`)
+
+  // The keyboard library lives in the root workspace.
+  const imeEnv = { ...env, [`CARGO_TARGET_${envKey}_RUSTFLAGS`]: '-Clink-arg=-llog' }
+  if (release) {
+    imeEnv.CARGO_PROFILE_RELEASE_STRIP = 'none'
+    imeEnv.CARGO_PROFILE_RELEASE_DEBUG = 'line-tables-only'
+  }
+  const imeArgs = ['build', '-p', 'freedrop-ime-android', '--lib', '--target', target.triple]
+  if (release) imeArgs.push('--release')
+  run('cargo', imeArgs, { cwd: repoDir, env: imeEnv })
+  const imeBuilt = join(repoDir, 'target', target.triple, profile, 'libfreedrop_ime.so')
+  if (!existsSync(imeBuilt)) fail(`${imeBuilt} was not produced`)
+  const imeDest = join(jniDir, 'libfreedrop_ime.so')
+  if (lstatSync(imeDest, { throwIfNoEntry: false })) rmSync(imeDest, { force: true })
+  if (release) {
+    const symDir = join(repoDir, 'target', 'android-symbols', target.abi)
+    mkdirSync(symDir, { recursive: true })
+    copyFileSync(imeBuilt, join(symDir, 'libfreedrop_ime.so'))
+    run(join(toolBin, `llvm-strip${isWindows ? '.exe' : ''}`), ['--strip-debug', '-o', imeDest, imeBuilt])
+  } else {
+    copyFileSync(imeBuilt, imeDest)
+  }
+  console.log(`copied ${imeBuilt} -> ${imeDest} (${(statSync(imeDest).size / 1048576).toFixed(1)} MiB)`)
 }
 
 if (checkOnly || flag('--no-gradle')) process.exit(0)
@@ -154,7 +187,7 @@ async function buildDictionary() {
   const source = JSON.parse(readFileSync(sourcePath, 'utf8'))
   const cacheDir = join(repoDir, 'target', 'rime-ice', source.commit)
   const sha256 = (data) => createHash('sha256').update(data).digest('hex')
-  const files = []
+  const files = {}
   for (const { path, sha256: want } of source.files) {
     const local = join(cacheDir, ...path.split('/'))
     if (!existsSync(local) || sha256(readFileSync(local)) !== want) {
@@ -167,20 +200,34 @@ async function buildDictionary() {
       mkdirSync(dirname(local), { recursive: true })
       writeFileSync(local, data)
     }
-    files.push(local)
+    files[path.split('/').pop().replace('.dict.yaml', '')] = local
   }
-  const out = join(androidDir, 'app', 'src', 'main', 'assets', 'ime', 'pinyin.lex')
+  // The tiers' layers (docs/IME-DESIGN.md, section 3); each holds what it adds to the ones before.
+  const layers = [
+    ['base.lex', ['8105', 'base']],
+    ['ext.lex', ['ext', 'others']],
+    ['tencent.lex', ['tencent']],
+  ]
+  const outDir = join(androidDir, 'app', 'src', 'main', 'assets', 'ime')
+  // The single-file dictionary of earlier builds.
+  rmSync(join(outDir, 'pinyin.lex'), { force: true })
   // Rebuild when the pinned files or the compiler changed.
   const newest = Math.max(
     statSync(sourcePath).mtimeMs,
     ...readdirSync(join(imeDir, 'src'), { recursive: true }).map((f) => statSync(join(imeDir, 'src', f)).mtimeMs),
   )
-  if (existsSync(out) && statSync(out).mtimeMs > newest) {
-    console.log(`dictionary up to date: ${out}`)
+  const outs = layers.map(([name]) => join(outDir, name))
+  if (outs.every((o) => existsSync(o) && statSync(o).mtimeMs > newest)) {
+    console.log(`dictionary up to date: ${outDir}`)
     return
   }
-  mkdirSync(dirname(out), { recursive: true })
-  run('cargo', ['run', '--release', '-p', 'freedrop-ime', '--bin', 'freedrop-dictc', '--', out, ...files], { cwd: repoDir })
+  mkdirSync(outDir, { recursive: true })
+  const dictcArgs = layers.flatMap(([name, sources]) => [
+    '--layer',
+    join(outDir, name),
+    ...sources.map((s) => files[s] ?? fail(`dict/source.json has no ${s}.dict.yaml`)),
+  ])
+  run('cargo', ['run', '--release', '-p', 'freedrop-ime', '--bin', 'freedrop-dictc', '--', ...dictcArgs], { cwd: repoDir })
 }
 
 // ------------------------------------------------------------------ gradle

@@ -1,0 +1,18 @@
+[package]
+name = "freedrop-ime-android"
+description = "JNI entry points of the FreeDrop keyboard (libfreedrop_ime.so, loaded only by the :ime process)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "freedrop_ime"
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+freedrop-keyboard = { path = "../freedrop-keyboard" }
+# Renamed: this library is itself called freedrop_ime (the .so name the shell loads).
+engine = { package = "freedrop-ime", path = "../freedrop-ime" }
+jni = "0.22"
