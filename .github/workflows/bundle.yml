@@ -7,13 +7,13 @@
 #   Windows  .msi and NSIS setup .exe (unsigned)
 #   Linux    .deb and .AppImage
 #
-# Run it from the Actions tab (workflow_dispatch) or by pushing the macOS branch.
+# Run it from the Actions tab (workflow_dispatch) or by pushing the macOS or integration branch.
 name: Bundle
 
 on:
   workflow_dispatch:
   push:
-    branches: [claude/macos-2b2c6e]
+    branches: [claude/macos-2b2c6e, claude/integration-abe3ff]
 
 permissions:
   contents: read

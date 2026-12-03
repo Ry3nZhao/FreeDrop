@@ -66,7 +66,7 @@ flowchart LR
 |------|------|------|
 | Windows | 桌面应用、命令行 | 已在真机上验证 |
 | Android | 应用（与桌面端同一份代码） | 已在小米 15S Pro（HyperOS）上验证；其他机型未测，注意事项见 [docs/ANDROID.md](docs/ANDROID.md) |
-| Linux | 命令行；桌面应用 | 命令行和剪贴板后端（X11、Wayland data-control）已实现；桌面应用尚未验证 |
+| Linux | 命令行；桌面应用 | 命令行和剪贴板后端（X11、Wayland data-control）、蓝牙发现（BlueZ）已实现；桌面应用和蓝牙尚未真机验证 |
 | macOS | 桌面应用、命令行 | 已实现（剪贴板、蓝牙发现），只经过 CI 编译，真机待测；安装和首次打开见 [docs/MACOS.md](docs/MACOS.md) |
 
 Windows 电脑与 Android 手机之间实测过：互相发现、双向传文件、配对、双向剪贴板（文本）、手机熄屏时接收。
@@ -272,17 +272,20 @@ cargo test -p freedrop-clipboard --test x11                                     
   校验通过前不会出现在最终位置；没人接着传的暂存最多留 7 天、最多 16 份。用户主动取消、校验失败时立即删除。
   对方是旧版本时照常整个重传。细节见 `docs/PROTOCOL.md` 7.6。
   限制：文本不续传；Android 上分享进来的文件不能在“记录”里一键重发，需要重新分享（同名的同一批文件仍会续传）；
-  续传前接收方要把已收到的内容读一遍算校验值，几 GB 时需要几秒到几十秒。
+  续传前接收方要把已收到的内容读一遍算校验值，几 GB 时需要几秒到几十秒。尚未在真机上实测。
 - Android 端（`apps/desktop` 的 Android 目标）：已在一台真机上验证。系统的省电策略需要设为“无限制”，
   否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
-- 蓝牙 LE 发现有 Windows、Linux（BlueZ）和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
-  只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接（已在 Windows 和 Android 真机之间实测；Linux 后端尚未真机实测）。
-  两台设备不在同一个网络里时，被问的一方临时建一个 Wi-Fi Direct 网络、发起方加入（`docs/PROTOCOL.md` 11.6）；
-  Windows 目前只能建组、不能加入，所以只有“手机发给电脑”和手机之间能走通。
+- 蓝牙 LE 发现有 Windows、Linux（BlueZ）、macOS（CoreBluetooth）和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
+  只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接（已在 Windows 和 Android 真机之间实测；
+  Linux 和 macOS 后端尚未真机实测）。
+- 无共同网络的直连：两台设备不在同一个网络里时，被问的一方临时建一个 Wi-Fi Direct 网络、发起方加入
+  （`docs/PROTOCOL.md` 11.6），需要先打开蓝牙发现。Windows 目前只能建组、不能加入，Linux 和 macOS 没有直连后端，
+  所以只有“手机发给 Windows 电脑”和手机之间能走通；尚未在真机上走完全程。
 - 图片剪贴板在 Android 与电脑之间尚未实测。
 - 支持 IPv4 和 IPv6（双栈），IPv6 目前只在本机回环上测试过，尚未在真实的 IPv6 网络上实测；
   经蓝牙引见只传递 IPv6 的本地范围地址（唯一本地、链路本地），见 `docs/PROTOCOL.md` 第 10 节。
-- 设备身份密钥只有 Windows 上是加密保存的（DPAPI）；Linux 和 Android 上是明文文件，靠文件权限和应用沙箱保护。
+- 设备身份密钥只有 Windows 上是加密保存的（DPAPI）；Linux、macOS 和 Android 上是明文文件，靠文件权限和应用沙箱保护。
+  密钥文件格式已固定，早期版本写下的 `identity.key` 不再兼容，升级后要删掉它重新配对（见“命令行工具”一节）。
 - 设备异常退出后，其他设备可能在一段时间内仍把它显示为在线（mDNS 缓存），向它发送失败后会被剔除。
 - 更多安全方面的说明见协议文档的“安全考虑与已知限制”。
 

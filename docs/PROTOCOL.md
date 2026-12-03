@@ -525,9 +525,9 @@ S2 的目标是**不在同一个网络里也能互相看见、互相传**，并�
 
 | 步骤 | 内容 | 状态 |
 |------|------|------|
-| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux（BlueZ）已实现，尚未真机实测 |
-| S2b-1 | 经蓝牙 GATT 向对方问到它的网络地址（“引见”），之后照常走 QUIC（11.3） | Windows、Android 已实现，两个方向在真机之间实测通过（11.3）；Linux（BlueZ）已实现，尚未真机实测 |
-| S2b-2 | 没有共同网络时建立 Wi-Fi Direct 组，凭据经同一条 GATT 通道交给对方（11.6） | 核心流程有自动测试；Windows 只能建组，Android 能建组和加入；真机见 11.6 |
+| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux（BlueZ）、macOS（CoreBluetooth）已实现，尚未真机实测 |
+| S2b-1 | 经蓝牙 GATT 向对方问到它的网络地址（“引见”），之后照常走 QUIC（11.3） | Windows、Android 已实现，两个方向在真机之间实测通过（11.3）；Linux（BlueZ）、macOS（CoreBluetooth）已实现，尚未真机实测 |
+| S2b-2 | 没有共同网络时建立 Wi-Fi Direct 组，凭据经同一条 GATT 通道交给对方（11.6） | 核心流程有自动测试；Windows 只能建组，Android 能建组和加入，Linux 和 macOS 没有后端；尚未在真机上走完全程（11.6） |
 | S2c | 剪贴板通知经蓝牙送达（内容仍走 QUIC） | 未实现 |
 
 蓝牙发现目前仍默认关闭（只经蓝牙发现、又与本机没有共同网络的设备，靠 S2b-2 临时建一个 Wi-Fi Direct 网络，见 11.6）。

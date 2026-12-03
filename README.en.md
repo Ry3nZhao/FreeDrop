@@ -38,7 +38,7 @@
 - **Strangers need approval** — nothing from a device that is not yours touches the disk before you accept it.
 - **Direct and encrypted** — QUIC + TLS 1.3 with self-generated device keys; every transfer is checked as a whole.
 - **Resumable** — if a transfer is interrupted (network gone, the other side quit), sending the same files again continues where it stopped; a file changed in between is sent again in full.
-- **Optional Bluetooth LE discovery** (Windows, Linux, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
+- **Optional Bluetooth LE discovery** (Windows, Linux, macOS, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
 
 ## How it works
 
@@ -77,9 +77,9 @@ Rust 1.89 or newer; on Windows the MSVC build tools, on Linux a C compiler.
 
 ## Not there yet
 
-Connecting devices that share no network (Wi-Fi Direct is planned).
-IPv6 works alongside IPv4 but has so far only been tested over loopback, not on a real IPv6 network.
-The device key is encrypted at rest (DPAPI, current user) on Windows only; on Linux and Android it is a plain file protected by file permissions.
+Devices that share no network make a Wi-Fi Direct network between them, but only Android can join one and Linux and macOS have no backend, so this works from a phone to a Windows computer and between phones; it has not been tried end to end on real devices yet.
+Resuming transfers, IPv6 (tested over loopback only) and Bluetooth discovery on Linux and macOS have not been tested on real devices yet.
+The device key is encrypted at rest (DPAPI, current user) on Windows only; on Linux, macOS and Android it is a plain file protected by file permissions. Key files written by earlier versions are not read any more: delete `identity.key` and pair again.
 More in the "现状与限制" section of [README.md](README.md) and in the protocol document's security notes.
 
 ## Contributing
