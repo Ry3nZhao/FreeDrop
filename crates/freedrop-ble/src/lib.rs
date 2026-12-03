@@ -58,9 +58,19 @@ mod corebluetooth;
 #[cfg(target_os = "macos")]
 pub use corebluetooth::BleDiscovery;
 
-#[cfg(not(any(windows, target_os = "android", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(
+    windows,
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos"
+)))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "android", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(
+    windows,
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos"
+)))]
 pub use unsupported::BleDiscovery;
 
 /// Name of the address family used in `PeerAddr::Other` for devices seen

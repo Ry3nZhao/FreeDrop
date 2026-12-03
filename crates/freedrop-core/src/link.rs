@@ -125,7 +125,8 @@ impl LinkCredentials {
             return Err(bad("passphrase must be 8 to 63 bytes"));
         }
         // Not authenticated: must not be able to point us at arbitrary hosts.
-        if !crate::intro::is_local_scope((*self.endpoint.ip()).into()) || self.endpoint.port() == 0 {
+        if !crate::intro::is_local_scope((*self.endpoint.ip()).into()) || self.endpoint.port() == 0
+        {
             return Err(bad("endpoint is not on a local network"));
         }
         Ok(())
