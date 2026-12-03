@@ -1,0 +1,12 @@
+{
+  "comment": "The rime-ice files the Android keyboard's dictionary is compiled from, in import order (earlier files win on duplicates). License: GPL-3.0-only. Fetched and compiled by apps/desktop/scripts/android-build.mjs; see crates/freedrop-ime/README.md.",
+  "repository": "https://github.com/iDvel/rime-ice",
+  "commit": "927e1cf1d3eeb9bf4be85e3f684dba4dd485b6f6",
+  "files": [
+    { "path": "cn_dicts/8105.dict.yaml", "sha256": "1f9a42b91dea6982baee2551981780271aeffd78876662b9c9f324e56b37b120" },
+    { "path": "cn_dicts/base.dict.yaml", "sha256": "c1f07daa4680a437a04169211e4a80b19923fd61cff322753d3ee98a7e1bffc8" },
+    { "path": "cn_dicts/ext.dict.yaml", "sha256": "f713d82f5a3c38bf955fef631353c6bd08c3e1ae6674d7db0c4f286480d760a1" },
+    { "path": "cn_dicts/tencent.dict.yaml", "sha256": "af31db5df83239e50ee6da015ab5801953be544117fcf7419988ca315f55102b" },
+    { "path": "cn_dicts/others.dict.yaml", "sha256": "c7475d773e619f61b88d47fa8ec789aba02aa0d1c98edaed309e53487b048b32" }
+  ]
+}

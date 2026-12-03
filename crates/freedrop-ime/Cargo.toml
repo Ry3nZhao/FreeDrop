@@ -1,0 +1,18 @@
+[package]
+name = "freedrop-ime"
+description = "FreeDrop keyboard engine: pinyin dictionary index, decoding, next-letter prediction and correction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Only the memory map of the dictionary file needs `unsafe` (lexicon.rs); everything else stays safe.
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+memmap2 = "0.9"
+
+[[bin]]
+name = "freedrop-dictc"
+path = "src/bin/dictc.rs"

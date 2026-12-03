@@ -12,8 +12,8 @@ Third-party data bundled with the Android app / Android 应用内置的第三方
 -------------------------------------------------------------------------------------------
 
 雾凇拼音 rime-ice — pinyin dictionaries used by the FreeDrop keyboard
-  Source:   https://github.com/iDvel/rime-ice  (files cn_dicts/*.dict.yaml, en_dicts/*.dict.yaml)
-  Pinned:   see crates/freedrop-ime/dict/SOURCE for the exact commit
+  Source:   https://github.com/iDvel/rime-ice  (files cn_dicts/*.dict.yaml)
+  Pinned:   crates/freedrop-ime/dict/source.json (commit and file hashes)
   License:  GPL-3.0-only
   Copyright (C) iDvel and the rime-ice contributors
 

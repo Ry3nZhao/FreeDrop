@@ -1,0 +1,110 @@
+//! The engine of the FreeDrop keyboard (Android): a compact pinyin dictionary compiled from
+//! rime-ice, decoding of typed letters into candidates, the probability of each next letter (for
+//! the keyboard's dynamic touch areas), spelling correction, prediction after a word is entered,
+//! and what the keyboard learns on the device.
+//!
+//! Nothing here touches the network or logs what is typed.
+
+pub mod compile;
+pub mod decoder;
+pub mod lexicon;
+pub mod syllables;
+pub mod user;
+
+use std::io;
+use std::path::Path;
+
+pub use decoder::{Candidate, Decoded, Decoder, Key};
+pub use lexicon::Lexicon;
+pub use user::UserDict;
+
+/// A dictionary plus the learned words.
+pub struct Engine {
+    lex: Lexicon,
+    user: UserDict,
+    learning: bool,
+}
+
+impl Engine {
+    /// Opens a compiled dictionary and the learned-words file (created when first saved).
+    pub fn open(dict: &Path, user: Option<&Path>) -> io::Result<Self> {
+        let lex = Lexicon::open(dict)?;
+        let user = match user {
+            Some(p) => UserDict::load(p, lex.syllables()),
+            None => UserDict::new(),
+        };
+        Ok(Engine {
+            lex,
+            user,
+            learning: true,
+        })
+    }
+
+    pub fn from_parts(lex: Lexicon, user: UserDict) -> Self {
+        Engine {
+            lex,
+            user,
+            learning: true,
+        }
+    }
+
+    pub fn lexicon(&self) -> &Lexicon {
+        &self.lex
+    }
+
+    fn decoder(&self) -> Decoder<'_> {
+        Decoder::new(
+            &self.lex,
+            if self.learning {
+                Some(&self.user)
+            } else {
+                None
+            },
+        )
+    }
+
+    pub fn decode(&self, keys: &[Key]) -> Decoded {
+        self.decoder().decode(keys)
+    }
+
+    pub fn next_letters(&self, letters: &[u8]) -> [f32; 26] {
+        self.decoder().next_letters(letters)
+    }
+
+    pub fn predict(&self, prev: &str, max: usize) -> Vec<String> {
+        self.decoder().predict(prev, max)
+    }
+
+    /// Whether learned words are used and new ones recorded.
+    pub fn set_learning(&mut self, on: bool) {
+        self.learning = on;
+    }
+
+    /// Records that `text` was picked for `reading` (space separated syllables).
+    pub fn learn(&mut self, text: &str, reading: &str) {
+        if !self.learning {
+            return;
+        }
+        if let Some(r) = self.lex.syllables().parse_reading(reading) {
+            self.user.learn(r, text);
+        }
+    }
+
+    pub fn learn_pair(&mut self, a: &str, b: &str) {
+        if self.learning {
+            self.user.learn_pair(a, b);
+        }
+    }
+
+    pub fn clear_learned(&mut self) -> io::Result<()> {
+        self.user.clear()
+    }
+
+    pub fn save(&mut self) -> io::Result<()> {
+        self.user.save(self.lex.syllables())
+    }
+
+    pub fn format_reading(&self, reading: &[syllables::SylId]) -> String {
+        self.lex.syllables().format_reading(reading)
+    }
+}
