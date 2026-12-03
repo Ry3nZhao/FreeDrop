@@ -10,7 +10,7 @@
 //! the user only has to be allowed to talk to `bluetoothd`, which desktop
 //! sessions are by default.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,6 +52,12 @@ pub(crate) fn to_u64(address: Address) -> u64 {
 pub(crate) fn from_u64(address: u64) -> Address {
     let bytes = address.to_be_bytes();
     Address::new([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
+}
+
+/// The FreeDrop payload among a device's manufacturer data, if it sent one.
+/// 0xFFFF is anybody's test identifier, so the magic byte must match too.
+fn ours(data: &HashMap<u16, Vec<u8>>) -> Option<&Vec<u8>> {
+    data.get(&COMPANY_ID).filter(|p| p.first() == Some(&MAGIC))
 }
 
 fn bluez_error(err: bluer::Error) -> Error {
@@ -227,8 +233,10 @@ async fn scan(
                     }
                     // Devices BlueZ already knew are listed too, with what
                     // they last sent. Only one that is in range now (it has
-                    // a signal strength) counts; its advertisements follow
-                    // as changes.
+                    // a signal strength) counts. What it sent with the
+                    // advertisement that made BlueZ list it is read here:
+                    // later advertisements arrive as changes, but the first
+                    // one may not.
                     if let Ok(Some(rssi)) = device.rssi().await {
                         let server = device
                             .uuids()
@@ -238,6 +246,12 @@ async fn scan(
                             .is_some_and(|uuids| uuids.contains(&service));
                         if server {
                             shared.peers.heard(to_u64(address), Some(rssi));
+                        }
+                        if let Ok(Some(data)) = device.manufacturer_data().await
+                            && let Some(payload) = ours(&data)
+                            && receptions.send((payload.clone(), to_u64(address))).is_err()
+                        {
+                            break;
                         }
                     }
                 }
@@ -254,9 +268,7 @@ async fn scan(
                 let address = to_u64(address);
                 match property {
                     DeviceProperty::ManufacturerData(data) => {
-                        // 0xFFFF is anybody's test identifier.
-                        let ours = data.get(&COMPANY_ID).filter(|p| p.first() == Some(&MAGIC));
-                        if let Some(payload) = ours
+                        if let Some(payload) = ours(&data)
                             && receptions.send((payload.clone(), address)).is_err()
                         {
                             break;
