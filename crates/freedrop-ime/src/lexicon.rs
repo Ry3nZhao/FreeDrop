@@ -356,6 +356,8 @@ pub struct LexiconBuilder {
     syl_freq: Vec<f32>,
     /// (reading, text, ln weight)
     words: Vec<(Vec<SylId>, String, f32)>,
+    /// ln Z to store instead of this file's own (layers of one dictionary share it).
+    lnz: Option<f32>,
 }
 
 impl LexiconBuilder {
@@ -365,7 +367,14 @@ impl LexiconBuilder {
             syllables,
             syl_freq: freq,
             words: Vec::new(),
+            lnz: None,
         }
+    }
+
+    /// Stores `lnz` as the dictionary's ln Z, so that the costs of words in separately built
+    /// layers compare (see [`crate::compile::Compiler::build_layers`]).
+    pub fn set_lnz(&mut self, lnz: f32) {
+        self.lnz = Some(lnz);
     }
 
     pub fn add(&mut self, reading: Vec<SylId>, text: String, ln_weight: f32) {
@@ -387,7 +396,7 @@ impl LexiconBuilder {
             .sort_by(|a, b| a.0.cmp(&b.0).then(b.2.total_cmp(&a.2)).then(a.1.cmp(&b.1)));
         self.words.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1);
         let total: f64 = self.words.iter().map(|w| (w.2 as f64).exp()).sum();
-        let lnz = total.max(1.0).ln() as f32;
+        let lnz = self.lnz.unwrap_or(total.max(1.0).ln() as f32);
 
         let mut readings: Vec<(Vec<SylId>, Range<usize>)> = Vec::new();
         let mut i = 0;

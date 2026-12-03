@@ -18,23 +18,56 @@ pub use decoder::{Candidate, Decoded, Decoder, Key};
 pub use lexicon::Lexicon;
 pub use user::UserDict;
 
-/// A dictionary plus the learned words.
+/// A dictionary (one or more layers) plus the learned words.
 pub struct Engine {
-    lex: Lexicon,
+    layers: Vec<Lexicon>,
     user: UserDict,
     learning: bool,
+}
+
+fn mismatch() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "dictionary layers do not belong together",
+    )
+}
+
+/// Opens dictionary layers and checks that they belong to one dictionary (same syllables, same
+/// ln Z). An empty list is an error.
+pub fn open_layers(paths: &[&Path]) -> io::Result<Vec<Lexicon>> {
+    let mut layers = Vec::with_capacity(paths.len());
+    for p in paths {
+        let lex = Lexicon::open(p)?;
+        if let Some(first) = layers.first() {
+            let first: &Lexicon = first;
+            if first.syllables().names() != lex.syllables().names() || first.lnz() != lex.lnz() {
+                return Err(mismatch());
+            }
+        }
+        layers.push(lex);
+    }
+    if layers.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no dictionary"));
+    }
+    Ok(layers)
 }
 
 impl Engine {
     /// Opens a compiled dictionary and the learned-words file (created when first saved).
     pub fn open(dict: &Path, user: Option<&Path>) -> io::Result<Self> {
-        let lex = Lexicon::open(dict)?;
+        Self::open_layers(&[dict], user)
+    }
+
+    /// Opens the layers of a dictionary (first the base, then each addition) and the learned
+    /// words.
+    pub fn open_layers(dicts: &[&Path], user: Option<&Path>) -> io::Result<Self> {
+        let layers = open_layers(dicts)?;
         let user = match user {
-            Some(p) => UserDict::load(p, lex.syllables()),
+            Some(p) => UserDict::load(p, layers[0].syllables()),
             None => UserDict::new(),
         };
         Ok(Engine {
-            lex,
+            layers,
             user,
             learning: true,
         })
@@ -42,19 +75,36 @@ impl Engine {
 
     pub fn from_parts(lex: Lexicon, user: UserDict) -> Self {
         Engine {
-            lex,
+            layers: vec![lex],
             user,
             learning: true,
         }
     }
 
+    /// Switches to other layers of the same dictionary (another size), keeping what was learned.
+    pub fn set_layers(&mut self, layers: Vec<Lexicon>) -> io::Result<()> {
+        let same = layers
+            .first()
+            .is_some_and(|l| l.syllables().names() == self.layers[0].syllables().names());
+        if !same {
+            return Err(mismatch());
+        }
+        self.layers = layers;
+        Ok(())
+    }
+
+    /// The first (base) layer.
     pub fn lexicon(&self) -> &Lexicon {
-        &self.lex
+        &self.layers[0]
+    }
+
+    pub fn layers(&self) -> &[Lexicon] {
+        &self.layers
     }
 
     fn decoder(&self) -> Decoder<'_> {
         Decoder::new(
-            &self.lex,
+            &self.layers,
             if self.learning {
                 Some(&self.user)
             } else {
@@ -85,7 +135,7 @@ impl Engine {
         if !self.learning {
             return;
         }
-        if let Some(r) = self.lex.syllables().parse_reading(reading) {
+        if let Some(r) = self.layers[0].syllables().parse_reading(reading) {
             self.user.learn(r, text);
         }
     }
@@ -101,10 +151,10 @@ impl Engine {
     }
 
     pub fn save(&mut self) -> io::Result<()> {
-        self.user.save(self.lex.syllables())
+        self.user.save(self.layers[0].syllables())
     }
 
     pub fn format_reading(&self, reading: &[syllables::SylId]) -> String {
-        self.lex.syllables().format_reading(reading)
+        self.layers[0].syllables().format_reading(reading)
     }
 }

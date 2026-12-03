@@ -103,7 +103,8 @@ struct Token {
 
 #[derive(Clone, Debug)]
 enum Word {
-    Reading(usize),
+    /// (layer, reading index)
+    Reading(usize, usize),
     User(String),
     Raw,
     Skip,
@@ -123,7 +124,8 @@ struct Edge {
 }
 
 pub struct Decoder<'a> {
-    pub lex: &'a Lexicon,
+    /// The dictionary's layers (same syllables and ln Z); at least one.
+    pub layers: &'a [Lexicon],
     pub user: Option<&'a UserDict>,
 }
 
@@ -215,25 +217,32 @@ fn tokenize(syl: &Syllables, s: &[u8]) -> Vec<Vec<Token>> {
 }
 
 impl<'a> Decoder<'a> {
-    pub fn new(lex: &'a Lexicon, user: Option<&'a UserDict>) -> Self {
-        Decoder { lex, user }
+    pub fn new(layers: &'a [Lexicon], user: Option<&'a UserDict>) -> Self {
+        assert!(!layers.is_empty(), "a decoder needs a dictionary");
+        Decoder { layers, user }
+    }
+
+    fn syllables(&self) -> &'a Syllables {
+        self.layers[0].syllables()
     }
 
     fn word_cost(&self, q: u8) -> f32 {
-        (self.lex.lnz() - q as f32 / Q_SCALE).max(0.0)
+        (self.layers[0].lnz() - q as f32 / Q_SCALE).max(0.0)
     }
 
     fn user_cost(&self, count: u32) -> f32 {
-        (self.lex.lnz() - USER_BASE - USER_BOOST * (1.0 + count as f32).log2()).max(0.0)
+        (self.layers[0].lnz() - USER_BASE - USER_BOOST * (1.0 + count as f32).log2()).max(0.0)
     }
 
     fn lattice(&self, s: &[u8]) -> Lattice {
-        let toks = tokenize(self.lex.syllables(), s);
+        let toks = tokenize(self.syllables(), s);
         let n = s.len();
         let mut edges = Vec::new();
         for start in 0..n {
             let before = edges.len();
-            self.walk(&toks, start, &mut edges);
+            for layer in 0..self.layers.len() {
+                self.walk(layer, &toks, start, &mut edges);
+            }
             self.user_edges(&toks, start, &mut edges);
             // Keep the best few per span.
             let mut mine: Vec<Edge> = edges.drain(before..).collect();
@@ -315,8 +324,10 @@ impl<'a> Decoder<'a> {
     }
 
     /// Depth-first walk over tokens from `start`, narrowing the dictionary range.
-    fn walk(&self, toks: &[Vec<Token>], start: usize, edges: &mut Vec<Edge>) {
+    fn walk(&self, layer: usize, toks: &[Vec<Token>], start: usize, edges: &mut Vec<Edge>) {
         struct St<'s> {
+            lex: &'s Lexicon,
+            layer: usize,
             toks: &'s [Vec<Token>],
             start: usize,
             prefix: Vec<SylId>,
@@ -326,7 +337,10 @@ impl<'a> Decoder<'a> {
             buf: Vec<SylId>,
             steps: usize,
         }
+        let lex = &self.layers[layer];
         let mut st = St {
+            lex,
+            layer,
             toks,
             start,
             prefix: Vec::new(),
@@ -336,7 +350,6 @@ impl<'a> Decoder<'a> {
             buf: Vec::new(),
             steps: 0,
         };
-        let lex = self.lex;
         let n_readings = lex.n_readings();
 
         fn go(
@@ -371,13 +384,16 @@ impl<'a> Decoder<'a> {
                 st.key.clear();
                 st.key.extend_from_slice(&st.prefix);
                 st.key.push(t.lo);
-                let mut lo = d.lex.lower_bound(&st.key, &mut st.scratch).max(range.start);
+                let mut lo = st
+                    .lex
+                    .lower_bound(&st.key, &mut st.scratch)
+                    .max(range.start);
                 while lo < range.end {
                     st.steps += 1;
                     if st.steps > MAX_STEPS {
                         return;
                     }
-                    let r = d.lex.reading(lo, &mut st.buf);
+                    let r = st.lex.reading(lo, &mut st.buf);
                     if st.buf.len() <= depth {
                         break;
                     }
@@ -388,15 +404,15 @@ impl<'a> Decoder<'a> {
                     let exact = st.buf.len() == depth + 1;
                     st.key.truncate(depth);
                     st.key.push(s + 1);
-                    let hi = d.lex.lower_bound(&st.key, &mut st.scratch).min(range.end);
+                    let hi = st.lex.lower_bound(&st.key, &mut st.scratch).min(range.end);
                     st.prefix.push(s);
                     st.cuts.push(t.end);
                     if exact {
                         edges.push(Edge {
                             start: st.start,
                             end: t.end,
-                            cost: cost + t.cost + d.word_cost(d.lex.best_q(r)),
-                            word: Word::Reading(lo),
+                            cost: cost + t.cost + d.word_cost(st.lex.best_q(r)),
+                            word: Word::Reading(st.layer, lo),
                             reading: st.prefix.clone(),
                             cuts: st.cuts.clone(),
                             rough,
@@ -471,10 +487,11 @@ impl<'a> Decoder<'a> {
 
     fn edge_text(&self, e: &Edge, s: &[u8]) -> String {
         match &e.word {
-            Word::Reading(i) => {
+            Word::Reading(layer, i) => {
+                let lex = &self.layers[*layer];
                 let mut buf = Vec::new();
-                let r = self.lex.reading(*i, &mut buf);
-                let lex_best = self.lex.entries(r, 1).into_iter().next();
+                let r = lex.reading(*i, &mut buf);
+                let lex_best = lex.entries(r, 1).into_iter().next();
                 let user_best = self.user.and_then(|u| u.words_for(&e.reading).first());
                 match (lex_best, user_best) {
                     (Some((t, q)), Some((ut, n))) => {
@@ -576,9 +593,10 @@ impl<'a> Decoder<'a> {
                 i += 1;
                 let penalty = e.cost; // includes the word's own cost for the best entry
                 match &e.word {
-                    Word::Reading(ri) => {
-                        let r = self.lex.reading(*ri, &mut buf);
-                        let entries = self.lex.entries(r, ENTRIES_PER_READING);
+                    Word::Reading(layer, ri) => {
+                        let lex = &self.layers[*layer];
+                        let r = lex.reading(*ri, &mut buf);
+                        let entries = lex.entries(r, ENTRIES_PER_READING);
                         let best = entries.first().map(|x| self.word_cost(x.1)).unwrap_or(0.0);
                         let base = penalty - best;
                         for (text, q) in entries {
@@ -723,7 +741,7 @@ impl<'a> Decoder<'a> {
 
     /// How likely each letter `a`..`z` is to be typed next after `letters` (sums to 1).
     pub fn next_letters(&self, letters: &[u8]) -> [f32; 26] {
-        let syl = self.lex.syllables();
+        let syl = self.syllables();
         let n = letters.len();
         let mut out = [0f32; 26];
         // Cheapest cover of letters[..p] with whole (or abbreviated) syllables.
@@ -787,12 +805,12 @@ impl<'a> Decoder<'a> {
                 }
                 let mut key = ctx.clone();
                 key.push(s);
-                let r = self.lex.prefix_range(&key, scratch);
-                if r.is_empty() {
-                    0.05
-                } else {
-                    1.0 + (r.len() as f32).ln()
-                }
+                let n: usize = self
+                    .layers
+                    .iter()
+                    .map(|lex| lex.prefix_range(&key, scratch).len())
+                    .sum();
+                if n == 0 { 0.05 } else { 1.0 + (n as f32).ln() }
             };
             // Continue the open syllable with letter c.
             let mut name = open.to_string();
@@ -842,8 +860,17 @@ impl<'a> Decoder<'a> {
         }
         let chars: Vec<char> = prev.chars().collect();
         // Longer words that start with what was just entered (中国 → 人).
+        let continuations = |first: char| -> Vec<String> {
+            let mut all: Vec<(String, u8)> = self
+                .layers
+                .iter()
+                .flat_map(|lex| lex.continuations(first))
+                .collect();
+            all.sort_by_key(|w| std::cmp::Reverse(w.1));
+            all.into_iter().map(|w| w.0).collect()
+        };
         if chars.len() >= 2 {
-            for (w, _) in self.lex.continuations(chars[0]) {
+            for w in continuations(chars[0]) {
                 if let Some(rest) = w.strip_prefix(prev) {
                     push(&mut out, rest);
                 }
@@ -851,7 +878,7 @@ impl<'a> Decoder<'a> {
         }
         // Words that start with the last character (天 → 气).
         if let Some(&last) = chars.last() {
-            for (w, _) in self.lex.continuations(last) {
+            for w in continuations(last) {
                 let rest: String = w.chars().skip(1).collect();
                 push(&mut out, &rest);
             }
@@ -872,7 +899,7 @@ mod tests {
     #[test]
     fn whole_words_and_sentences() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         let d = dec.decode(&keys("nihao"));
         assert_eq!(texts(&d)[0], "你好");
         assert_eq!(d.preedit, "ni hao");
@@ -891,7 +918,7 @@ mod tests {
     #[test]
     fn ambiguity_by_frequency() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         // xian: 先 (one syllable) outranks 西安 (xi an), both offered.
         let d = dec.decode(&keys("xian"));
         let t = texts(&d);
@@ -908,7 +935,7 @@ mod tests {
     #[test]
     fn abbreviations_and_unfinished_syllables() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         assert_eq!(texts(&dec.decode(&keys("bjdx")))[0], "北京大学");
         assert_eq!(texts(&dec.decode(&keys("zhongg")))[0], "中国");
         assert_eq!(texts(&dec.decode(&keys("zg")))[0], "中国");
@@ -920,7 +947,7 @@ mod tests {
     #[test]
     fn corrects_a_near_key() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         // "nihai": the last touch was between i and o.
         let mut k = keys("nihai");
         k[4].alts = vec![(b'i', -0.5), (b'o', -1.0)];
@@ -937,7 +964,7 @@ mod tests {
     #[test]
     fn corrects_swapped_letters() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         let d = dec.decode(&keys("nihoa"));
         assert_eq!(texts(&d)[0], "你好");
         assert!(d.candidates[0].corrected);
@@ -946,7 +973,7 @@ mod tests {
     #[test]
     fn next_letter_follows_pinyin() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         let p = dec.next_letters(b"zh");
         let at = |c: u8| p[(c - b'a') as usize];
         // zhong and zhuo: only o and u continue (plus h-syllables after a "z" abbreviation).
@@ -974,7 +1001,7 @@ mod tests {
             user.learn(syl.parse_reading("ni").unwrap(), "泥");
         }
         user.learn_pair("中国", "人");
-        let dec = Decoder::new(&lex, Some(&user));
+        let dec = Decoder::new(std::slice::from_ref(&lex), Some(&user));
         let d = dec.decode(&keys("zhongguoxue"));
         assert_eq!(texts(&d)[0], "中国学");
         let d = dec.decode(&keys("ni"));
@@ -985,7 +1012,7 @@ mod tests {
     #[test]
     fn prediction_from_the_dictionary() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         let p = dec.predict("中", 5);
         assert!(p.contains(&"国".to_string()), "{p:?}");
         let p = dec.predict("中国", 5);
@@ -995,7 +1022,7 @@ mod tests {
     #[test]
     fn unreadable_letters_stay_raw() {
         let lex = sample();
-        let dec = Decoder::new(&lex, None);
+        let dec = Decoder::new(std::slice::from_ref(&lex), None);
         let d = dec.decode(&keys("vvv"));
         assert!(d.candidates.is_empty() || d.candidates[0].text.contains('v'));
     }

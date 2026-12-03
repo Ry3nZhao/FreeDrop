@@ -24,6 +24,8 @@ pub struct Stats {
 }
 
 struct Word {
+    /// Index of the file it came from (in the order added).
+    file: usize,
     text: String,
     reading: Option<Vec<String>>,
     weight: f64,
@@ -32,6 +34,7 @@ struct Word {
 #[derive(Default)]
 pub struct Compiler {
     words: Vec<Word>,
+    files: usize,
     pub stats: Stats,
 }
 
@@ -105,16 +108,38 @@ impl Compiler {
                 .unwrap_or(DEFAULT_WEIGHT)
                 .max(DEFAULT_WEIGHT);
             self.words.push(Word {
+                file: self.files,
                 text: text.to_string(),
                 reading,
                 weight,
             });
         }
+        self.files += 1;
         Ok(())
     }
 
-    /// Builds the binary dictionary.
-    pub fn build(mut self) -> io::Result<(Vec<u8>, Stats)> {
+    /// Builds the binary dictionary from all files.
+    pub fn build(self) -> io::Result<(Vec<u8>, Stats)> {
+        let files = self.files;
+        let (mut layers, stats) = self.build_layers(&[files])?;
+        Ok((layers.remove(0), stats))
+    }
+
+    /// Builds one dictionary in layers: layer k holds the words of the files before `ends[k]`
+    /// that no earlier layer has. Readings of words without one may come from any file, and all
+    /// layers share the syllable table and ln Z, so any prefix of the layers opened together
+    /// ([`crate::Engine::open_layers`]) reads like a dictionary of just those files.
+    pub fn build_layers(mut self, ends: &[usize]) -> io::Result<(Vec<Vec<u8>>, Stats)> {
+        if ends.is_empty()
+            || ends[0] == 0
+            || ends.windows(2).any(|w| w[0] >= w[1])
+            || ends[ends.len() - 1] != self.files
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "each layer needs files, and the last one ends with the last file",
+            ));
+        }
         // Syllable inventory: every syllable that occurs in a reading (lowercase letters only).
         let mut names: Vec<String> = self
             .words
@@ -155,8 +180,17 @@ impl Compiler {
             }
         }
 
-        let mut builder = LexiconBuilder::new(names.clone(), freq);
+        let mut builders: Vec<LexiconBuilder> = ends
+            .iter()
+            .map(|_| LexiconBuilder::new(names.clone(), freq.clone()))
+            .collect();
+        let layer_of = |file: usize| {
+            ends.iter()
+                .position(|&e| file < e)
+                .unwrap_or(ends.len() - 1)
+        };
         let mut seen: std::collections::HashSet<(String, Vec<SylId>)> = Default::default();
+        let mut total = 0f64;
         let mut stats = std::mem::take(&mut self.stats);
         for w in &self.words {
             let reading = match &w.reading {
@@ -181,10 +215,17 @@ impl Compiler {
             if !seen.insert((w.text.clone(), reading.clone())) {
                 continue;
             }
-            builder.add(reading, w.text.clone(), w.weight.ln() as f32);
+            total += w.weight;
+            builders[layer_of(w.file)].add(reading, w.text.clone(), w.weight.ln() as f32);
             stats.words += 1;
         }
-        Ok((builder.build()?, stats))
+        let lnz = total.max(1.0).ln() as f32;
+        let mut out = Vec::with_capacity(builders.len());
+        for mut b in builders {
+            b.set_lnz(lnz);
+            out.push(b.build()?);
+        }
+        Ok((out, stats))
     }
 }
 
@@ -258,6 +299,28 @@ mod tests {
         let e = lex.entries(r, 5);
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].1, (50f32.ln() * 12.0).round() as u8);
+    }
+
+    #[test]
+    fn layers_share_syllables_and_scale() {
+        let mut c = Compiler::new();
+        c.add_yaml(CHARS).unwrap();
+        c.add_yaml(WORDS).unwrap();
+        c.add_yaml(NOCODE).unwrap();
+        let (layers, _) = c.build_layers(&[2, 3]).unwrap();
+        let a = Lexicon::from_bytes(layers[0].clone()).unwrap();
+        let b = Lexicon::from_bytes(layers[1].clone()).unwrap();
+        assert_eq!(a.syllables().names(), b.syllables().names());
+        assert_eq!(a.lnz(), b.lnz());
+        // The second layer has only the words of the third file, read with the first two.
+        assert_eq!(b.n_entries(), 2);
+        assert_eq!(a.n_entries(), 8);
+        let together = crate::decoder::Decoder::new(&[a, b], None)
+            .decode(&crate::decoder::keys("zhongguoyinhang"));
+        assert_eq!(together.candidates[0].text, "中国银行");
+        let mut c = Compiler::new();
+        c.add_yaml(CHARS).unwrap();
+        assert!(c.build_layers(&[0, 1]).is_err());
     }
 
     #[test]
