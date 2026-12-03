@@ -69,9 +69,17 @@ jobs:
             os: windows-latest
           - name: macOS
             os: macos-latest
+          - name: Linux
+            os: ubuntu-22.04
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev libdbus-1-dev pkg-config
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -95,3 +103,7 @@ jobs:
       - name: Clippy
         working-directory: apps/desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Tests of the Linux-only code
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --lib linux_desktop

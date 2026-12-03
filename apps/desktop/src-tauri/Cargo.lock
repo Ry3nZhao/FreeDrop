@@ -1620,6 +1620,7 @@ dependencies = [
  "freedrop-core",
  "freedrop-link",
  "freedrop-net",
+ "glib",
  "jni",
  "serde",
  "serde_json",

@@ -80,6 +80,7 @@ Rust 1.89 or newer; on Windows the MSVC build tools, on Linux a C compiler.
 Devices that share no network make a Wi-Fi Direct network between them, but only Android can join one and Linux and macOS have no backend, so this works from a phone to a Windows computer and between phones; it has not been tried end to end on real devices yet.
 Resuming transfers, IPv6 (tested over loopback only) and Bluetooth discovery on macOS have not been tested on real devices yet. Bluetooth discovery on Linux has been tested with Windows in both directions and from a phone to Linux; Linux discovering a phone is untested, because the phone's signal at the test laptop was too weak for a meaningful test (see `docs/PROTOCOL.md` 11.4).
 The device key is encrypted at rest (DPAPI, current user) on Windows only; on Linux, macOS and Android it is a plain file protected by file permissions. Key files written by earlier versions are converted to the current format on start, keeping the identity and the pairings.
+When a downloaded AppImage is run on Linux, FreeDrop writes a menu entry (`FreeDrop.desktop`) and icons into `~/.local/share`, because on Wayland the window icon comes from that entry. Nothing is written when the deb or rpm package is installed; once the AppImage is deleted the entry is hidden, but the files stay until removed by hand.
 More in the "现状与限制" section of [README.md](README.md) and in the protocol document's security notes.
 
 ## Contributing

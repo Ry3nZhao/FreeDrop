@@ -288,6 +288,8 @@ cargo test -p freedrop-clipboard --test x11                                     
   经蓝牙引见只传递 IPv6 的本地范围地址（唯一本地、链路本地），见 `docs/PROTOCOL.md` 第 10 节。
 - 设备身份密钥只有 Windows 上是加密保存的（DPAPI）；Linux、macOS 和 Android 上是明文文件，靠文件权限和应用沙箱保护。
   密钥文件格式已固定，早期版本写下的 `identity.key` 会在启动时自动转换，不需要重新配对（见“命令行工具”一节）。
+- Linux 上直接运行下载的 AppImage 时，FreeDrop 会在 `~/.local/share` 写入菜单项 `FreeDrop.desktop` 和图标：
+  Wayland 下窗口图标要靠它。已经装了 deb 或 rpm 时不写；AppImage 删掉后菜单项自动隐藏，文件需要手动删。
 - 设备异常退出后，其他设备可能在一段时间内仍把它显示为在线（mDNS 缓存），向它发送失败后会被剔除。
 - 更多安全方面的说明见协议文档的“安全考虑与已知限制”。
 

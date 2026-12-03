@@ -4,6 +4,8 @@ mod ble;
 mod commands;
 mod error;
 mod events;
+#[cfg(target_os = "linux")]
+mod linux_desktop;
 mod model;
 mod state;
 #[cfg(desktop)]
@@ -111,6 +113,10 @@ fn log_start_error(app: &tauri::App, message: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before GTK starts: the window's app id has to match the desktop entry.
+    #[cfg(target_os = "linux")]
+    linux_desktop::init();
+
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
 

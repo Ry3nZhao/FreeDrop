@@ -42,6 +42,11 @@ tauri-plugin-opener = "2"
 window-vibrancy = "0.8"
 winreg = "0.56"
 
+# Linux: sets the program name GTK uses as the window's app id (src/linux_desktop.rs). Already in
+# Tauri's dependency tree on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.18"
+
 # macOS: the menu bar icon is a template image loaded from PNG (src/tray.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
