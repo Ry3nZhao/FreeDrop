@@ -705,6 +705,11 @@ async fn state_survives_a_restart() {
     bob.sees(&alice, Trust::Mine).await;
 }
 
+/// Size of the files the resume tests interrupt. Each test stops a peer once
+/// a few MiB have arrived; the rest must not make it across before the stop
+/// lands, which on a fast machine takes more than a few dozen MiB.
+const INTERRUPTED_LEN: usize = 256 * 1024 * 1024;
+
 /// Stop a peer and wait until its profile lock is free again.
 async fn stop(peer: Peer) -> TempDir {
     peer.node.shutdown().await;
@@ -737,7 +742,7 @@ async fn interrupted_transfer_continues_after_the_receiver_restarts() {
     alice.sees(&bob, Trust::Stranger).await;
     let bob_id = bob.id();
 
-    let content = pseudo_random(64 * 1024 * 1024, 11);
+    let content = pseudo_random(INTERRUPTED_LEN, 11);
     let source = alice.scratch("movie.bin");
     fs::write(&source, &content).unwrap();
 
@@ -812,7 +817,7 @@ async fn sending_again_after_the_sender_restarts_continues_too() {
     pair(&mut alice, &mut bob).await;
     let alice_id = alice.id();
 
-    let content = pseudo_random(64 * 1024 * 1024, 12);
+    let content = pseudo_random(INTERRUPTED_LEN, 12);
     let source = alice.scratch("backup.bin");
     fs::write(&source, &content).unwrap();
     let first = alice
