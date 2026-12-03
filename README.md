@@ -259,7 +259,7 @@ cargo test -p freedrop-clipboard --test x11                                     
 
 ### Windows 防火墙
 
-第一次运行时 Windows 会弹出防火墙提示（程序要监听 UDP：mDNS 的 5353 端口和 QUIC 端口）。
+第一次运行时 Windows 会弹出防火墙提示（程序要监听 UDP：mDNS 的 5353 端口、单播补发的 25353 端口和 QUIC 端口）。
 同一台机器上的两个实例互测不受防火墙影响；要和**其他机器**互通，需要在弹窗里允许访问
 （或由管理员为 `freedrop.exe` 添加入站 UDP 允许规则）。FreeDrop 自己不会修改防火墙。
 

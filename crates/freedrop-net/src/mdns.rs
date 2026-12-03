@@ -44,6 +44,14 @@
 //! The packet holds exactly what we multicast anyway and only goes to devices
 //! that announced or asked for the FreeDrop service themselves. The unicast
 //! presence uses IPv4 only; the IPv6 records go out by multicast.
+//!
+//! Each unicast packet goes to two ports: the mDNS port, where the peer's
+//! mDNS responder picks it up like any answer, and [`PRESENCE_PORT`], where
+//! FreeDrop itself listens. The second one is needed on macOS, where the
+//! system's mDNSResponder owns unicast to port 5353 and the packet would
+//! never reach us. What arrives on [`PRESENCE_PORT`] is read here and
+//! reported like a resolved instance ("direct" sightings); it expires when
+//! it is not repeated within [`HOST_TTL`].
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6, UdpSocket};
@@ -69,6 +77,11 @@ const KEY_PREFIX: &str = "mdns:";
 /// sees the records expire.
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(20);
 const MDNS_PORT: u16 = 5353;
+/// UDP port on which FreeDrop listens for unicast presence packets itself
+/// (see the module documentation). Fixed, because a device that asks by
+/// multicast only reveals its address, not any port of its own. Below the
+/// usual ephemeral ranges so that it is rarely taken.
+pub const PRESENCE_PORT: u16 = 25353;
 const MDNS_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 /// A device asking again within this time is not answered twice.
 const QUERY_REPLY_GAP: Duration = Duration::from_secs(1);
@@ -99,6 +112,9 @@ struct State {
     seen: HashSet<String>,
     /// IPv4 addresses of those instances, for the unicast presence.
     peers: HashMap<String, Vec<Ipv4Addr>>,
+    /// Instances heard only on [`PRESENCE_PORT`]: when last heard, and from
+    /// where. Also receive our presence.
+    direct: HashMap<String, (Instant, Ipv4Addr)>,
     record: Option<OwnRecord>,
     /// The registration behind `record`, to announce it again.
     info: Option<ServiceInfo>,
@@ -332,7 +348,9 @@ fn send_unicast(peer: Ipv4Addr, build: impl FnOnce(Ipv4Addr) -> Vec<u8>) {
         let IpAddr::V4(local) = socket.local_addr()?.ip() else {
             return Ok(());
         };
-        socket.send(&build(local)).map(drop)
+        let packet = build(local);
+        socket.send(&packet)?;
+        socket.send_to(&packet, (peer, PRESENCE_PORT)).map(drop)
     };
     if let Err(err) = send() {
         debug!("cannot send unicast mDNS to {peer}: {err}");
@@ -340,7 +358,13 @@ fn send_unicast(peer: Ipv4Addr, build: impl FnOnce(Ipv4Addr) -> Vec<u8>) {
 }
 
 fn all_peers(state: &State) -> HashSet<Ipv4Addr> {
-    state.peers.values().flatten().copied().collect()
+    state
+        .peers
+        .values()
+        .flatten()
+        .copied()
+        .chain(state.direct.values().map(|(_, ip)| *ip))
+        .collect()
 }
 
 /// Repeat our current records to `only`, or to every resolved instance.
@@ -454,6 +478,208 @@ async fn answer_queries(socket: tokio::net::UdpSocket, state: Arc<Mutex<State>>)
     }
 }
 
+/// A presence or goodbye packet as [`presence_packet`] and
+/// [`goodbye_packet`] write them.
+#[derive(Debug, PartialEq, Eq)]
+struct Presence {
+    fullname: String,
+    /// `None` for a goodbye.
+    record: Option<(u16, HashMap<String, String>)>,
+}
+
+/// Read a domain name at `at`, following compression pointers.
+fn read_name(packet: &[u8], mut at: usize) -> Option<(String, usize)> {
+    let mut labels = Vec::new();
+    let mut end = None;
+    for _ in 0..32 {
+        let len = *packet.get(at)? as usize;
+        if len == 0 {
+            let mut name = labels.join(".");
+            name.push('.');
+            return Some((name, end.unwrap_or(at + 1)));
+        }
+        if len & 0xc0 == 0xc0 {
+            let pointer = ((len & 0x3f) << 8) | *packet.get(at + 1)? as usize;
+            end.get_or_insert(at + 2);
+            at = pointer;
+            continue;
+        }
+        let label = packet.get(at + 1..at + 1 + len)?;
+        labels.push(String::from_utf8_lossy(label).into_owned());
+        at += 1 + len;
+    }
+    None
+}
+
+fn parse_presence(packet: &[u8]) -> Option<Presence> {
+    let header = packet.get(..12)?;
+    if header[2] & 0x80 == 0 {
+        return None; // a query
+    }
+    let count = |i: usize| u16::from_be_bytes([header[i], header[i + 1]]) as usize;
+    let (questions, records) = (count(4), count(6) + count(8) + count(10));
+    let mut at = 12;
+    for _ in 0..questions {
+        at = read_name(packet, at)?.1 + 4;
+    }
+    let mut fullname = None;
+    let mut goodbye = false;
+    let mut port = None;
+    let mut txt = HashMap::new();
+    for _ in 0..records {
+        let (name, next) = read_name(packet, at)?;
+        let fixed = packet.get(next..next + 10)?;
+        let kind = u16::from_be_bytes([fixed[0], fixed[1]]);
+        let ttl = u32::from_be_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]);
+        let len = u16::from_be_bytes([fixed[8], fixed[9]]) as usize;
+        let data_at = next + 10;
+        let data = packet.get(data_at..data_at + len)?;
+        match kind {
+            TYPE_PTR if name.eq_ignore_ascii_case(SERVICE_TYPE) => {
+                fullname = Some(read_name(packet, data_at)?.0);
+                goodbye = ttl == 0;
+            }
+            TYPE_SRV if data.len() >= 7 => port = Some(u16::from_be_bytes([data[4], data[5]])),
+            TYPE_TXT => {
+                let mut rest = data;
+                while let Some((&len, tail)) = rest.split_first() {
+                    let entry = tail.get(..len as usize)?;
+                    let entry = String::from_utf8_lossy(entry);
+                    if let Some((key, value)) = entry.split_once('=') {
+                        txt.insert(key.to_ascii_lowercase(), value.to_string());
+                    }
+                    rest = &tail[len as usize..];
+                }
+            }
+            _ => {}
+        }
+        at = data_at + len;
+    }
+    let fullname = fullname?;
+    let suffix = format!(".{SERVICE_TYPE}");
+    if !fullname.to_ascii_lowercase().ends_with(&suffix) {
+        return None;
+    }
+    let record = if goodbye { None } else { Some((port?, txt)) };
+    Some(Presence { fullname, record })
+}
+
+/// Whether `ip` is on one of our IPv4 networks (or is ourselves): presence
+/// packets, like mDNS, only count from the local link.
+fn on_local_network(ip: Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .any(|interface| match interface.addr {
+                if_addrs::IfAddr::V4(v4) => {
+                    let mask = u32::from(v4.netmask);
+                    u32::from(v4.ip) & mask == u32::from(ip) & mask
+                }
+                _ => false,
+            })
+}
+
+/// Take in a packet that arrived on [`PRESENCE_PORT`] from `from`; returns
+/// what to report, if anything. Instances the mDNS responder already
+/// resolved are left to it.
+fn take_presence(state: &Mutex<State>, packet: &[u8], from: Ipv4Addr) -> Option<DiscoveryEvent> {
+    let presence = parse_presence(packet)?;
+    let mut state = state.lock().ok()?;
+    if state.closed || state.own.contains(&presence.fullname.to_lowercase()) {
+        return None;
+    }
+    let fullname = presence.fullname;
+    let key = format!("{KEY_PREFIX}{fullname}");
+    let Some((port, txt)) = presence.record else {
+        let known = state.direct.remove(&fullname).is_some();
+        return (known && !state.seen.contains(&fullname)).then_some(DiscoveryEvent::Lost(key));
+    };
+    let (identity, pairing, proto) = parse_identity(|name| txt.get(name).cloned());
+    if proto == 0 || port == 0 {
+        return None;
+    }
+    let previous = state
+        .direct
+        .insert(fullname.clone(), (Instant::now(), from));
+    if state.seen.contains(&fullname) || previous.is_some_and(|(_, ip)| ip == from) {
+        // Nothing new to report. (A changed announcement comes under a new
+        // instance name.)
+        return None;
+    }
+    Some(DiscoveryEvent::Found(Sighting {
+        key,
+        identity,
+        pairing,
+        proto,
+        addrs: vec![PeerAddr::Quic(SocketAddr::new(IpAddr::V4(from), port))],
+    }))
+}
+
+/// Direct sightings not repeated within [`HOST_TTL`]; they are forgotten.
+fn expire_direct(state: &Mutex<State>) -> Vec<DiscoveryEvent> {
+    let Ok(mut state) = state.lock() else {
+        return Vec::new();
+    };
+    let ttl = Duration::from_secs(HOST_TTL.into());
+    let stale: Vec<String> = state
+        .direct
+        .iter()
+        .filter(|(_, (at, _))| at.elapsed() > ttl)
+        .map(|(fullname, _)| fullname.clone())
+        .collect();
+    stale
+        .into_iter()
+        .filter_map(|fullname| {
+            state.direct.remove(&fullname);
+            (!state.seen.contains(&fullname))
+                .then(|| DiscoveryEvent::Lost(format!("{KEY_PREFIX}{fullname}")))
+        })
+        .collect()
+}
+
+/// Read presence packets sent to [`PRESENCE_PORT`].
+async fn listen_presence(
+    socket: tokio::net::UdpSocket,
+    state: Arc<Mutex<State>>,
+    events: mpsc::Sender<DiscoveryEvent>,
+) {
+    let mut ticker = tokio::time::interval(PRESENCE_INTERVAL);
+    let mut buf = [0u8; 2048];
+    loop {
+        let mut out = Vec::new();
+        tokio::select! {
+            _ = ticker.tick() => {
+                if state.lock().map_or(true, |state| state.closed) {
+                    break;
+                }
+                out = expire_direct(&state);
+            }
+            received = socket.recv_from(&mut buf) => {
+                let Ok((len, SocketAddr::V4(from))) = received else {
+                    continue;
+                };
+                let from = *from.ip();
+                if !on_local_network(from) {
+                    continue;
+                }
+                if let Some(event) = take_presence(&state, &buf[..len], from) {
+                    if matches!(event, DiscoveryEvent::Found(_)) {
+                        // It may not hear us any other way either.
+                        send_presence(&state, Some(&[from]));
+                    }
+                    out.push(event);
+                }
+            }
+        }
+        for event in out {
+            if events.send(event).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl Discovery for MdnsDiscovery {
     fn name(&self) -> &'static str {
@@ -461,6 +687,7 @@ impl Discovery for MdnsDiscovery {
     }
 
     async fn start(&self, events: mpsc::Sender<DiscoveryEvent>) -> Result<()> {
+        let presence_events = events.clone();
         let receiver = self.daemon.browse(SERVICE_TYPE).map_err(discovery_error)?;
         let state = self.state.clone();
         let daemon = self.daemon.clone();
@@ -504,9 +731,15 @@ impl Discovery for MdnsDiscovery {
                         }
                     }
                     ServiceEvent::ServiceRemoved(_, fullname) => {
-                        if let Ok(mut state) = state.lock() {
+                        let still_direct = state.lock().is_ok_and(|mut state| {
                             state.seen.remove(&fullname);
                             state.peers.remove(&fullname);
+                            state.direct.contains_key(&fullname)
+                        });
+                        if still_direct {
+                            // Still heard on the presence port; that path
+                            // reports it gone when it falls silent.
+                            continue;
                         }
                         DiscoveryEvent::Lost(format!("{KEY_PREFIX}{fullname}"))
                     }
@@ -545,6 +778,13 @@ impl Discovery for MdnsDiscovery {
             Err(err) => {
                 warn!("cannot listen for mDNS queries, one-way networks stay one-way: {err}")
             }
+        }
+        match tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PRESENCE_PORT)).await {
+            Ok(socket) => {
+                tokio::spawn(listen_presence(socket, self.state.clone(), presence_events));
+            }
+            // Typically a second instance on the same machine.
+            Err(err) => debug!("cannot listen on the presence port {PRESENCE_PORT}: {err}"),
         }
         Ok(())
     }
@@ -609,6 +849,11 @@ impl Discovery for MdnsDiscovery {
 
     async fn suspect(&self, key: &str) {
         if let Some(fullname) = key.strip_prefix(KEY_PREFIX) {
+            // A direct sighting is only as good as its last packet: forget
+            // it, the next presence brings it back if it is still there.
+            if let Ok(mut state) = self.state.lock() {
+                state.direct.remove(fullname);
+            }
             // Re-queries the instance and reports it removed if nobody answers.
             let _ = self
                 .daemon
@@ -716,6 +961,126 @@ mod tests {
         let keys: Vec<&str> = txt_properties(&ad).iter().map(|(key, _)| *key).collect();
         assert_eq!(keys, ["v", "p"]);
         assert_eq!(roundtrip(&ad), (AdIdentity::Anonymous, true, 1));
+    }
+
+    fn own_record() -> OwnRecord {
+        OwnRecord {
+            fullname: "abcdefgh._freedrop._udp.local.".into(),
+            host: "fd-abcdefgh.local.".into(),
+            port: 41234,
+            txt: vec![("v".into(), "1".into()), ("b".into(), "aaaa".into())],
+        }
+    }
+
+    #[test]
+    fn presence_packets_parse_back() {
+        let record = own_record();
+        let parsed = parse_presence(&presence_packet(&record, Ipv4Addr::new(10, 0, 0, 5))).unwrap();
+        assert_eq!(parsed.fullname, record.fullname);
+        let (port, txt) = parsed.record.unwrap();
+        assert_eq!(port, 41234);
+        assert_eq!(txt.get("v").map(String::as_str), Some("1"));
+        assert_eq!(txt.get("b").map(String::as_str), Some("aaaa"));
+
+        let goodbye = parse_presence(&goodbye_packet(&record.fullname)).unwrap();
+        assert_eq!(goodbye.fullname, record.fullname);
+        assert!(goodbye.record.is_none());
+    }
+
+    #[test]
+    fn other_packets_are_not_presence() {
+        let record = own_record();
+        let packet = presence_packet(&record, Ipv4Addr::LOCALHOST);
+        // Truncated anywhere: never a panic, never a presence.
+        for len in 0..packet.len() {
+            assert!(parse_presence(&packet[..len]).is_none(), "{len}");
+        }
+        // A query naming the same records.
+        let mut query = packet.clone();
+        query[2] = 0;
+        assert!(parse_presence(&query).is_none());
+        // Another service type.
+        let other = OwnRecord {
+            fullname: "x._other._udp.local.".into(),
+            ..own_record()
+        };
+        assert!(parse_presence(&presence_packet(&other, Ipv4Addr::LOCALHOST)).is_none());
+    }
+
+    #[test]
+    fn compressed_names_are_read() {
+        // "a.b." then a pointer to "b." at offset 2.
+        let packet = [1, b'a', 1, b'b', 0, 0xc0, 2];
+        assert_eq!(read_name(&packet, 0), Some(("a.b.".into(), 5)));
+        assert_eq!(read_name(&packet, 5), Some(("b.".into(), 7)));
+        // A pointer loop ends.
+        assert_eq!(read_name(&[0xc0, 0], 0), None);
+    }
+
+    #[test]
+    fn direct_sightings_come_and_go() {
+        let state = Mutex::new(State::default());
+        let record = own_record();
+        let from = Ipv4Addr::new(10, 0, 0, 93);
+        let packet = presence_packet(&record, from);
+        let key = format!("{KEY_PREFIX}{}", record.fullname);
+
+        let Some(DiscoveryEvent::Found(sighting)) = take_presence(&state, &packet, from) else {
+            panic!("not found");
+        };
+        assert_eq!(sighting.key, key);
+        assert_eq!(
+            sighting.addrs,
+            [PeerAddr::Quic("10.0.0.93:41234".parse().unwrap())]
+        );
+        assert!(all_peers(&state.lock().unwrap()).contains(&from));
+        // Repeats are quiet.
+        assert!(take_presence(&state, &packet, from).is_none());
+
+        // Expiry.
+        state
+            .lock()
+            .unwrap()
+            .direct
+            .get_mut(&record.fullname)
+            .unwrap()
+            .0 = Instant::now() - Duration::from_secs(HOST_TTL as u64 + 1);
+        let lost = expire_direct(&state);
+        assert!(matches!(&lost[..], [DiscoveryEvent::Lost(k)] if *k == key));
+        assert!(!all_peers(&state.lock().unwrap()).contains(&from));
+
+        // Goodbye.
+        assert!(take_presence(&state, &packet, from).is_some());
+        let lost = take_presence(&state, &goodbye_packet(&record.fullname), from);
+        assert!(matches!(lost, Some(DiscoveryEvent::Lost(k)) if k == key));
+        assert!(take_presence(&state, &goodbye_packet(&record.fullname), from).is_none());
+    }
+
+    #[test]
+    fn direct_sightings_leave_resolved_and_own_instances_alone() {
+        let state = Mutex::new(State::default());
+        let record = own_record();
+        let from = Ipv4Addr::new(10, 0, 0, 93);
+        let packet = presence_packet(&record, from);
+
+        state
+            .lock()
+            .unwrap()
+            .own
+            .insert(record.fullname.to_lowercase());
+        assert!(take_presence(&state, &packet, from).is_none());
+
+        let state = Mutex::new(State::default());
+        state.lock().unwrap().seen.insert(record.fullname.clone());
+        assert!(take_presence(&state, &packet, from).is_none());
+        state
+            .lock()
+            .unwrap()
+            .direct
+            .get_mut(&record.fullname)
+            .unwrap()
+            .0 = Instant::now() - Duration::from_secs(HOST_TTL as u64 + 1);
+        assert!(expire_direct(&state).is_empty());
     }
 
     #[test]
