@@ -143,6 +143,7 @@ mod tests {
             &TransferAnswer {
                 accept: true,
                 reason: None,
+                resume: vec![],
             },
         )
         .await

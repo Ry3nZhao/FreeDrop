@@ -92,6 +92,10 @@ export default {
     unknownDevice: '未知设备',
     items: '{count} 个项目',
     justNow: '刚刚',
+    resumed: '续传，省去 {size}',
+    partialKept: '已收到的部分已保留，对方重新发送时接着传',
+    resend: '重新发送',
+    resendHint: '重新发送（对方已收到的部分不再重传）',
   },
   devices: {
     title: '我的设备',

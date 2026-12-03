@@ -16,9 +16,14 @@ function title(tr: Transfer): string {
 function summary(tr: Transfer): string {
   const first = tr.items[0]
   const label = tr.items.length > 1 ? t('history.items', tr.items.length) : first?.kind === 'text' ? first.text || first.name : first?.name ?? ''
-  const base = `${label} · ${formatBytes(tr.bytesTotal)}`
-  return tr.error && (tr.state === 'failed' || tr.state === 'declined') ? `${base} · ${tr.error}` : base
+  const parts = [label, formatBytes(tr.bytesTotal)]
+  if (tr.state === 'done' && tr.resumedBytes) parts.push(t('history.resumed', { size: formatBytes(tr.resumedBytes) }))
+  if (tr.error && (tr.state === 'failed' || tr.state === 'declined')) parts.push(tr.error)
+  if (tr.direction === 'receive' && tr.resumable) parts.push(t('history.partialKept'))
+  return parts.join(' · ')
 }
+
+const canResend = (tr: Transfer) => tr.direction === 'send' && tr.state === 'failed' && !!tr.resumable
 
 function when(tr: Transfer): string {
   return tr.createdAt ? relativeTime(tr.createdAt, locale.value, app.now.value) : ''
@@ -53,6 +58,15 @@ const percent = (tr: Transfer) => (tr.bytesTotal > 0 ? Math.min(100, Math.floor(
           </span>
           <span class="when muted">{{ when(tr) }}</span>
         </div>
+        <button
+          v-if="canResend(tr)"
+          class="reveal"
+          :title="t('history.resendHint')"
+          :aria-label="t('history.resend')"
+          @click="app.resendTransfer(tr.id)"
+        >
+          <Icon name="send" :size="17" />
+        </button>
         <button
           v-if="tr.direction === 'receive' && tr.state === 'done' && tr.items.some((i) => i.kind !== 'text')"
           class="reveal"

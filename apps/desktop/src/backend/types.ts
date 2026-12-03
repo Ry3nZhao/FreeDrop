@@ -53,6 +53,13 @@ export interface Transfer {
   savedPaths?: string[]
   /** optional extension: human-readable failure reason */
   error?: string
+  /** optional extension: bytes an earlier, interrupted attempt had already delivered */
+  resumedBytes?: number
+  /**
+   * optional extension: stopped early but can continue. Receive: what arrived is kept;
+   * send: resendTransfer() offers the same files again.
+   */
+  resumable?: boolean
 }
 
 export type VisibilityMode = 'off' | 'mine' | 'everyone'

@@ -35,6 +35,14 @@ pub struct UiTransfer {
     saved_paths: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thumbnail: Option<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    resumed_bytes: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    resumable: bool,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "svg"];
@@ -93,6 +101,8 @@ pub fn transfer(t: &core::Transfer, text: Option<&str>, thumbnail: Option<&core:
         thumbnail: thumbnail.map(|th| {
             format!("data:{};base64,{}", th.mime, base64::engine::general_purpose::STANDARD.encode(&th.data))
         }),
+        resumed_bytes: t.resumed_bytes,
+        resumable: t.resumable,
     }
 }
 

@@ -108,6 +108,7 @@ pub fn run() {
             commands::send_text,
             commands::respond_incoming,
             commands::cancel_transfer,
+            commands::resend_transfer,
             commands::reveal_transfer,
             commands::get_visibility,
             commands::set_visibility,

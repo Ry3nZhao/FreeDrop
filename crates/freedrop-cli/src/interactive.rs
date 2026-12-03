@@ -25,6 +25,7 @@ commands:
   send <device> <path>...     send files or folders
   text <device> <text>        send text
   cancel <transfer>           cancel a transfer
+  resend <transfer>           send a failed transfer again, from where it stopped
   transfers                   list transfers of this session
   pair                        show a pairing code
   join <code>                 enter the code shown on another device
@@ -313,6 +314,11 @@ impl Shell {
             ("cancel", [prefix]) => {
                 let id = self.transfer_by_prefix(prefix)?;
                 self.node.cancel_transfer(id)?;
+            }
+            ("resend", [prefix]) => {
+                let id = self.transfer_by_prefix(prefix)?;
+                let again = self.node.resend_transfer(id).await?;
+                println!("[{}] offered again", short(&again.to_string()));
             }
             ("pair", _) => {
                 self.node.pairing_start()?;

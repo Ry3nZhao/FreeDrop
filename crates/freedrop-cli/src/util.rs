@@ -166,7 +166,15 @@ pub(crate) fn print_transfer_line(transfer: &Transfer) {
             );
         }
         TransferState::Done => {
-            println!("{head}: done ({})", human_size(transfer.bytes_total));
+            if transfer.resumed_bytes > 0 {
+                println!(
+                    "{head}: done ({}, continued after {} from an earlier attempt)",
+                    human_size(transfer.bytes_total),
+                    human_size(transfer.resumed_bytes)
+                );
+            } else {
+                println!("{head}: done ({})", human_size(transfer.bytes_total));
+            }
             for path in &transfer.saved_paths {
                 println!("    saved {}", path.display());
             }
@@ -176,10 +184,22 @@ pub(crate) fn print_transfer_line(transfer: &Transfer) {
         }
         TransferState::Declined => println!("{head}: declined"),
         TransferState::Cancelled => println!("{head}: cancelled"),
-        TransferState::Failed => println!(
-            "{head}: failed: {}",
-            transfer.error.as_deref().unwrap_or("unknown error")
-        ),
+        TransferState::Failed => {
+            println!(
+                "{head}: failed: {}",
+                transfer.error.as_deref().unwrap_or("unknown error")
+            );
+            if transfer.resumable {
+                match transfer.direction {
+                    Direction::Send => {
+                        println!("    send the same files again to continue where it stopped")
+                    }
+                    Direction::Receive => println!(
+                        "    what arrived is kept; it continues if the sender sends the same files again"
+                    ),
+                }
+            }
+        }
     }
 }
 

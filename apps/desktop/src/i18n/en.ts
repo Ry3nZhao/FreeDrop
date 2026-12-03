@@ -94,6 +94,10 @@ const en: typeof zh = {
     unknownDevice: 'Unknown device',
     items: '{count} item | {count} items',
     justNow: 'Just now',
+    resumed: 'resumed, {size} not sent again',
+    partialKept: 'what arrived is kept and continues when sent again',
+    resend: 'Send again',
+    resendHint: 'Send again (what already arrived is not sent twice)',
   },
   devices: {
     title: 'My devices',

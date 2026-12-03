@@ -117,6 +117,8 @@ struct TransferSlot {
     /// Present while an incoming transfer waits for the user.
     decision: Option<oneshot::Sender<bool>>,
     last_emit: Instant,
+    /// Paths of a sent transfer, to offer the same files again.
+    resend: Option<Vec<PathBuf>>,
 }
 
 #[derive(Default)]
@@ -145,6 +147,8 @@ pub(crate) struct State {
     farewells: HashMap<DeviceId, [u8; 32]>,
     last_devices: Vec<Device>,
     clipboard_config: ClipboardConfig,
+    /// Staging directories (names) in use by running transfers.
+    staging: HashSet<String>,
 }
 
 struct Gate(Weak<Inner>);
@@ -206,6 +210,7 @@ impl Node {
             farewells: HashMap::new(),
             last_devices: Vec::new(),
             clipboard_config: persisted.clipboard.unwrap_or_default(),
+            staging: HashSet::new(),
         };
         let inner = Arc::new(Inner {
             identity,
@@ -251,6 +256,12 @@ impl Node {
         }
         tokio::spawn(inner.clone().discovery_loop(rx));
         tokio::spawn(inner.clone().announcer());
+
+        // Forget interrupted transfers nobody continued in time.
+        let download_dir = inner.download_dir();
+        tokio::task::spawn_blocking(move || {
+            transfer::prune_partials(&download_dir, &HashSet::new());
+        });
 
         Ok(Node { inner })
     }
@@ -346,6 +357,14 @@ impl Node {
     pub async fn send_text(&self, device: DeviceId, text: String) -> Result<TransferId> {
         let plan = transfer::plan_text(text)?;
         self.inner.start_send(device, plan)
+    }
+
+    /// Offer the files of a sent transfer that failed or was cancelled once
+    /// more. If the receiver kept what arrived before, only the rest is
+    /// sent. Only works for transfers started with [`send_files`](Self::send_files).
+    pub async fn resend_transfer(&self, id: TransferId) -> Result<TransferId> {
+        let (device, paths) = self.inner.resend_paths(&id)?;
+        self.send_files(device, paths).await
     }
 
     /// Accept or decline an incoming transfer that is `waiting`.
@@ -1161,6 +1180,7 @@ impl Inner {
         transfer: Transfer,
         cancel: CancellationToken,
         decision: Option<oneshot::Sender<bool>>,
+        resend: Option<Vec<PathBuf>>,
     ) {
         {
             let mut st = self.lock();
@@ -1172,6 +1192,7 @@ impl Inner {
                     cancel,
                     decision,
                     last_emit: Instant::now(),
+                    resend,
                 },
             );
             // Forget the oldest finished transfers.
