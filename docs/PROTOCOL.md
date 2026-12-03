@@ -550,8 +550,8 @@ S2 的目标是**不在同一个网络里也能互相看见、互相传**，并�
 
 | 步骤 | 内容 | 状态 |
 |------|------|------|
-| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux（BlueZ）、macOS（CoreBluetooth）已实现，尚未真机实测 |
-| S2b-1 | 经蓝牙 GATT 向对方问到它的网络地址（“引见”），之后照常走 QUIC（11.3） | Windows、Android 已实现，两个方向在真机之间实测通过（11.3）；Linux（BlueZ）、macOS（CoreBluetooth）已实现，尚未真机实测 |
+| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux（BlueZ）已实现并与 Windows、Android 实测，Linux 收不到手机广播（信号弱，见 11.4）；macOS（CoreBluetooth）已实现，尚未真机实测 |
+| S2b-1 | 经蓝牙 GATT 向对方问到它的网络地址（“引见”），之后照常走 QUIC（11.3） | Windows、Android 已实现，两个方向在真机之间实测通过（11.3）；Linux（BlueZ）与 Windows 双向、手机 → Linux 实测通过，Linux → 手机未测（11.4）；macOS（CoreBluetooth）已实现，尚未真机实测 |
 | S2b-2 | 没有共同网络时建立 Wi-Fi Direct 组，凭据经同一条 GATT 通道交给对方（11.6） | 核心流程有自动测试；Windows 只能建组，Android 能建组和加入，Linux 和 macOS 没有后端；尚未在真机上走完全程（11.6） |
 | S2c | 剪贴板通知经蓝牙送达（内容仍走 QUIC） | 未实现 |
 
@@ -695,8 +695,9 @@ Linux 经 D-Bus 调 BlueZ（`bluez.rs`、`bluez_gatt.rs`，见下文“Linux”�
   和 Android 一样由广播地址本身接受 GATT 连接，所以不另发带服务 UUID 的广播。请求 100 ms 的广播间隔；
   BlueZ 不认这个设置时退回不指定（内核对额外广播的默认间隔超过 1 秒）。
 - 扫描是只限 LE 的 BlueZ 发现会话，关闭重复过滤（`DuplicateData`），这样每收到一次广播都有一次
-  `ManufacturerData` 变化通知，过期跟踪才分得清“不在”和“没变”。BlueZ 启动发现时会列出它缓存的旧设备，
-  其中的旧厂商数据不算数，只认之后的通知。
+  `ManufacturerData` 变化通知，过期跟踪才分得清“不在”和“没变”。BlueZ 新列出一个设备时，
+  若它此刻在范围内（有信号强度），先读一次它的厂商数据，因为让 BlueZ 列出它的那条广播不一定再作为变化通知送来；
+  BlueZ 启动发现时列出的缓存旧设备没有信号强度，其中的旧厂商数据不算数。
 - GATT 服务端是注册给 BlueZ 的 GATT 应用，长写、长读由 BlueZ 拆分后按偏移交给 `Exchanges`；
   只在有广播时注册。
 - GATT 客户端按地址连接 BlueZ 扫描时见过的设备。**BlueZ 不告诉应用一条广播是否可连接**，所以总是先试广播来源地址；
@@ -709,6 +710,26 @@ Linux 的已知限制：
   在 `/etc/bluetooth/main.conf` 里设 `Privacy = device` 后改用可解析私有地址，FreeDrop 不替用户改这个系统设置。
 - 与 Windows 相同：启动时蓝牙关闭、`bluetoothd` 不在，或运行中适配器被关掉，蓝牙发现停止，要重启 FreeDrop 才恢复。
 - 只用默认适配器。
+
+**Linux 实测（2026-12-03）。** 集成分支的 CLI（Linux 端在 WSL 里构建）。Linux 是一台 Fedora 44 笔记本
+（BlueZ 5.87，内核 7.2，Intel 网卡），Windows 是 Windows 11 台式机，手机是小米 15S Pro（Android 16）。
+三台设备在同一个家庭网络里，测试时电脑端都用 `--no-mdns`，所以网络地址只能经蓝牙引见得到：
+
+| 方向 | 发现 | GATT 引见 | 经引见传文件 |
+|------|------|-----------|--------------|
+| Windows → Linux | 通过 | 通过 | 通过（约 5～8 秒，哈希一致） |
+| Linux → Windows | 通过 | 通过：先试广播来源地址，4 秒连不上后改用服务广播的地址 | 通过（约 10 秒，哈希一致） |
+| 手机 → Linux | 通过（手机报出 Linux） | 通过：Linux 的 GATT 服务回答了手机 | 通过（从手机界面发送，哈希一致） |
+| Linux → 手机 | **不通** | 未测 | 未测 |
+
+Linux → 手机不通的原因是信号弱，不是代码问题。`btmon` 抓包显示，扫描参数都正常（扩展扫描、主动扫描、1M 和 Coded PHY、
+不过滤重复），但约 2600 条广播报告里一条手机的 FreeDrop 广播（厂商 0xFFFF）都没有，所以控制器这一层就没收到。
+这台手机的系统广播在笔记本上最强只有约 −88 dBm，其他设备在 −66～−80 dBm。作为对比，在 Windows 台式机上测到
+手机的 FreeDrop 广播是 −56～−63 dBm（中位 −59 dBm），这台笔记本的是 −79～−88 dBm（中位 −80 dBm）。
+Android 用的是中等发射功率（`ADVERTISE_TX_POWER_MEDIUM`），在笔记本那里大概已经低于网卡的接收灵敏度。
+反方向（手机收 Linux 的广播）是通的。改用更高的发射功率暂未尝试。
+
+另一台 Linux 机器上，因为距离远（中间隔两道门），Windows 和 Linux 互相都收不到广播，同样不是代码问题。
 
 **验证状态（2026-11-27）。** Windows 11 开发机 ↔ 小米 15S Pro（Android 16），两台设备相距不到一米：
 
