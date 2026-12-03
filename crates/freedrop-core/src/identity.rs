@@ -1,7 +1,5 @@
 //! Long-term device identity (Ed25519).
 
-use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 use ed25519_dalek::pkcs8::EncodePrivateKey;
@@ -9,6 +7,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use zeroize::Zeroizing;
 
 use crate::id::{DeviceId, PublicKey};
+use crate::keyfile;
 use crate::util::random_bytes;
 use crate::{Error, Result};
 
@@ -35,24 +34,17 @@ impl Identity {
 
     /// Load the identity stored at `path`, creating it on first use.
     ///
-    /// The file holds the raw 32 byte seed. On Unix it is created with mode
-    /// `0600`; on Windows it inherits the per-user ACL of the profile folder.
+    /// On Windows the seed is encrypted with DPAPI for the current user; on
+    /// other platforms it is stored unencrypted in a `0600` file. Both use the
+    /// fixed `FDIK` header described in the `keyfile` module. A file that
+    /// exists but cannot be read (including the bare seed early builds wrote)
+    /// is an error: a new identity is never generated in its place.
     pub fn load_or_create(path: &Path) -> Result<Self> {
-        match fs::read(path) {
-            Ok(raw) => {
-                let raw = Zeroizing::new(raw);
-                let seed: [u8; 32] = raw.as_slice().try_into().map_err(|_| {
-                    Error::Storage(format!("{} is not a valid identity key", path.display()))
-                })?;
-                Ok(Self::from_seed(Zeroizing::new(seed)))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                let seed = Zeroizing::new(random_bytes::<32>());
-                write_secret_file(path, seed.as_slice())?;
-                Ok(Self::from_seed(seed))
-            }
-            Err(err) => Err(err.into()),
-        }
+        let seed = match keyfile::load(path)? {
+            Some(seed) => seed,
+            None => keyfile::create(path)?,
+        };
+        Ok(Self::from_seed(seed))
     }
 
     pub fn public_key(&self) -> PublicKey {
@@ -87,23 +79,6 @@ pub fn verify(key: &PublicKey, message: &[u8], signature: &[u8; 64]) -> bool {
         .is_ok()
 }
 
-fn write_secret_file(path: &Path, contents: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,7 +100,15 @@ mod tests {
         let first = Identity::load_or_create(&path).unwrap();
         let second = Identity::load_or_create(&path).unwrap();
         assert_eq!(first.device_id(), second.device_id());
-        assert_eq!(fs::read(&path).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn unreadable_key_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        std::fs::write(&path, [1u8; 32]).unwrap();
+        assert!(Identity::load_or_create(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [1u8; 32]);
     }
 
     #[test]

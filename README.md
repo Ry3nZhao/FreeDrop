@@ -164,6 +164,9 @@ freedrop [--data-dir DIR] [--port PORT] [--name NAME] [--download-dir DIR] [-v] 
 - `<设备>` 可以写设备名（不区分大小写）、完整设备 ID，或 ID 的前 4 位以上前缀。
 - `--data-dir` 决定用哪一份身份和配对状态，默认在系统的应用数据目录；同一个数据目录同时只能被一个实例使用。
 - `--name`、`--download-dir` 会写入该数据目录的设置。
+- 设备身份密钥 `identity.key` 在 Windows 上用 DPAPI 按当前用户加密，复制到别的用户或别的电脑上无法使用；
+  Linux 和 Android 上不加密、依赖文件权限。早期版本写下的明文 `identity.key` 不再兼容：
+  读不出来时 FreeDrop 会报错而不会换一个新身份，删掉该文件后重新配对即可。
 - `run` 里可用的命令：`y`/`n`（答复最早的请求）、`devices`、`send`、`text`、`cancel`、`transfers`、
   `pair`、`join <码>`、`unpair`、`my`、`remove`、`visibility`、`clipboard [on|off]`、`id`、`quit`。带空格的路径用双引号括起来。
 - 来自“我的设备”的传输总是自动接受；`--accept` 只决定如何处理其他设备的请求。
@@ -267,6 +270,7 @@ cargo test -p freedrop-clipboard --test x11                                     
   （已在 Windows 和 Android 真机之间实测；没有共同网络时还连不上，见 `docs/PROTOCOL.md` 第 11 节）。
 - 图片剪贴板在 Android 与电脑之间尚未实测。
 - 只使用 IPv4。
+- 设备身份密钥只有 Windows 上是加密保存的（DPAPI）；Linux 和 Android 上是明文文件，靠文件权限和应用沙箱保护。
 - 设备异常退出后，其他设备可能在一段时间内仍把它显示为在线（mDNS 缓存），向它发送失败后会被剔除。
 - 更多安全方面的说明见协议文档的“安全考虑与已知限制”。
 
