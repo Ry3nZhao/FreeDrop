@@ -158,7 +158,11 @@ jobs:
         shell: bash
         run: |
           echo "Ad-hoc signed, not notarised (no Apple signing secrets). See docs/MACOS.md for opening it."
-          codesign -dv --verbose=2 apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app 2>&1 || true
+          for dmg in out/*.dmg; do
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$dmg" >/dev/null
+            codesign -dv --verbose=2 "$RUNNER_TEMP"/dmg/*.app 2>&1 || true
+            hdiutil detach "$RUNNER_TEMP/dmg" -quiet
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
