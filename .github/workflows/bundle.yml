@@ -2,7 +2,8 @@
 #
 #   macOS    .dmg for Apple Silicon (plus the `freedrop` command line tool) and a universal one
 #            (Apple Silicon + Intel).
-#            Ad-hoc signed, not notarised: see docs/MACOS.md for opening it the first time.
+#            Signed with Developer ID and notarised when the Apple secrets are set (docs/MACOS.md, section 8);
+#            otherwise (forks, secrets not set up) ad-hoc signed: docs/MACOS.md says how to open it then.
 #   Windows  .msi and NSIS setup .exe (unsigned)
 #   Linux    .deb and .AppImage
 #
@@ -91,7 +92,27 @@ jobs:
       - name: Install frontend dependencies
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
-      # The Tauri CLI builds the frontend (beforeBuildCommand), the app and the bundles.
+      # Developer ID signing, only when the secrets are there. A missing or broken setup leaves a warning
+      # and the ad-hoc signed build of tauri.macos.conf.json, rather than failing the run.
+      - name: Signing setup
+        id: signing
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          if ! bash .github/scripts/macos-signing.sh setup; then
+            echo "::warning title=macOS signing::Setting up signing failed (see the log above), so the packages stay ad-hoc signed and are not notarised."
+            bash .github/scripts/macos-signing.sh cleanup
+          fi
+      # The Tauri CLI builds the frontend (beforeBuildCommand), the app and the bundles. With signing set
+      # up it also signs the app (hardened runtime, entitlements.plist) and the dmg, and notarises and
+      # staples the app.
       - name: Build and bundle
         working-directory: apps/desktop
         shell: bash
@@ -102,14 +123,48 @@ jobs:
           mkdir -p out
           cd apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle
           cp -v ${{ matrix.files }} "$GITHUB_WORKSPACE/out/"
+      # Tauri notarises the app inside the dmg but not the dmg itself.
+      - name: Notarise the disk image
+        if: steps.signing.outputs.signed == 'true'
+        shell: bash
+        run: |
+          for dmg in out/*.dmg; do
+            bash .github/scripts/macos-signing.sh notarize "$dmg"
+            bash .github/scripts/macos-signing.sh staple "$dmg"
+          done
       - name: Command line tool
         if: matrix.cli
         shell: bash
         run: |
           cargo build --release --locked -p freedrop-cli --target ${{ matrix.target }}
           cp -v target/${{ matrix.target }}/release/freedrop out/
+      - name: Sign and notarise the command line tool
+        if: matrix.cli && steps.signing.outputs.signed == 'true'
+        shell: bash
+        run: |
+          bash .github/scripts/macos-signing.sh sign-cli out/freedrop
+          bash .github/scripts/macos-signing.sh notarize out/freedrop
+      - name: Verify signatures
+        if: steps.signing.outputs.signed == 'true'
+        shell: bash
+        run: |
+          cli=
+          if [[ -f out/freedrop ]]; then cli=out/freedrop; fi
+          for dmg in out/*.dmg; do
+            bash .github/scripts/macos-signing.sh verify "$dmg" $cli
+          done
+      - name: Unsigned build
+        if: runner.os == 'macOS' && steps.signing.outputs.signed != 'true'
+        shell: bash
+        run: |
+          echo "Ad-hoc signed, not notarised (no Apple signing secrets). See docs/MACOS.md for opening it."
+          codesign -dv --verbose=2 apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app 2>&1 || true
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           if-no-files-found: error
           path: out/*
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: bash .github/scripts/macos-signing.sh cleanup
