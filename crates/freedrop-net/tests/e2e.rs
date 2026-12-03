@@ -93,8 +93,16 @@ impl Peer {
     }
 
     /// Wait for an event for which `pick` returns something.
-    async fn event<T>(&mut self, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
-        let deadline = tokio::time::Instant::now() + WAIT;
+    async fn event<T>(&mut self, pick: impl FnMut(&Event) -> Option<T>) -> T {
+        self.event_within(WAIT, pick).await
+    }
+
+    async fn event_within<T>(
+        &mut self,
+        wait: Duration,
+        mut pick: impl FnMut(&Event) -> Option<T>,
+    ) -> T {
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             let event = tokio::time::timeout_at(deadline, self.events.recv())
                 .await
@@ -108,10 +116,14 @@ impl Peer {
 
     /// Wait until the transfer reaches a final state.
     async fn finished(&mut self, id: TransferId) -> Transfer {
+        self.finished_within(id, WAIT).await
+    }
+
+    async fn finished_within(&mut self, id: TransferId, wait: Duration) -> Transfer {
         if let Some(transfer) = self.node.get_transfer(&id).filter(|t| t.state.is_final()) {
             return transfer;
         }
-        self.event(|event| match event {
+        self.event_within(wait, |event| match event {
             Event::TransferUpdated(transfer) if transfer.id == id && transfer.state.is_final() => {
                 Some(transfer.clone())
             }
@@ -709,6 +721,8 @@ async fn state_survives_a_restart() {
 /// a few MiB have arrived; the rest must not make it across before the stop
 /// lands, which on a fast machine takes more than a few dozen MiB.
 const INTERRUPTED_LEN: usize = 256 * 1024 * 1024;
+/// Moving that much takes a while on a slow machine (debug build, CI disks).
+const INTERRUPTED_WAIT: Duration = Duration::from_secs(180);
 
 /// Stop a peer and wait until its profile lock is free again.
 async fn stop(peer: Peer) -> TempDir {
@@ -761,7 +775,7 @@ async fn interrupted_transfer_continues_after_the_receiver_restarts() {
     })
     .await;
     let dir = stop(bob).await;
-    let sent = alice.finished(first).await;
+    let sent = alice.finished_within(first, INTERRUPTED_WAIT).await;
     assert_eq!(sent.state, TransferState::Failed);
     assert!(sent.resumable);
 
@@ -791,7 +805,7 @@ async fn interrupted_transfer_continues_after_the_receiver_restarts() {
     );
     bob.node.respond_incoming(second, true).unwrap();
 
-    let received = bob.finished(second).await;
+    let received = bob.finished_within(second, INTERRUPTED_WAIT).await;
     assert_eq!(received.state, TransferState::Done, "{:?}", received.error);
     assert!(received.resumed_bytes >= 1024 * 1024, "{received:?}");
     assert_eq!(
@@ -799,7 +813,7 @@ async fn interrupted_transfer_continues_after_the_receiver_restarts() {
         vec![bob.downloads().join("movie.bin")]
     );
     assert_eq!(fs::read(&received.saved_paths[0]).unwrap(), content);
-    let sent = alice.finished(second).await;
+    let sent = alice.finished_within(second, INTERRUPTED_WAIT).await;
     assert_eq!(sent.state, TransferState::Done, "{:?}", sent.error);
     assert_eq!(sent.resumed_bytes, received.resumed_bytes);
     assert_eq!(sent.bytes_done, content.len() as u64);
@@ -832,17 +846,17 @@ async fn sending_again_after_the_sender_restarts_continues_too() {
     .await;
     // Quitting is not cancelling: Bob keeps what arrived.
     let dir = stop(alice).await;
-    let received = bob.finished(first).await;
+    let received = bob.finished_within(first, INTERRUPTED_WAIT).await;
     assert_eq!(received.state, TransferState::Failed, "{received:?}");
     assert!(received.resumable);
 
     let mut alice = Peer::start_in(&hub, "Alice", dir).await;
     bob.devices(|devices| has(devices, alice_id)).await;
     let second = alice.node.send_files(bob.id(), vec![source]).await.unwrap();
-    let sent = alice.finished(second).await;
+    let sent = alice.finished_within(second, INTERRUPTED_WAIT).await;
     assert_eq!(sent.state, TransferState::Done, "{:?}", sent.error);
     assert!(sent.resumed_bytes >= 1024 * 1024, "{sent:?}");
-    let received = bob.finished(second).await;
+    let received = bob.finished_within(second, INTERRUPTED_WAIT).await;
     assert_eq!(fs::read(&received.saved_paths[0]).unwrap(), content);
 }
 
