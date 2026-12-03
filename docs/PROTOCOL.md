@@ -550,7 +550,7 @@ S2 的目标是**不在同一个网络里也能互相看见、互相传**，并�
 
 | 步骤 | 内容 | 状态 |
 |------|------|------|
-| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux（BlueZ）已实现并与 Windows、Android 实测，Linux 收不到手机广播（信号弱，见 11.4）；macOS（CoreBluetooth）已实现，尚未真机实测 |
+| S2a | 蓝牙 LE 广播与扫描，作为第二个 `Discovery` 后端（`crates/freedrop-ble`） | Windows、Android 已实现并互相实测（11.4）；Linux（BlueZ）已实现并与 Windows、Android 实测，Linux 发现手机这一方向未测（笔记本收到的手机信号太弱，见 11.4）；macOS（CoreBluetooth）已实现，尚未真机实测 |
 | S2b-1 | 经蓝牙 GATT 向对方问到它的网络地址（“引见”），之后照常走 QUIC（11.3） | Windows、Android 已实现，两个方向在真机之间实测通过（11.3）；Linux（BlueZ）与 Windows 双向、手机 → Linux 实测通过，Linux → 手机未测（11.4）；macOS（CoreBluetooth）已实现，尚未真机实测 |
 | S2b-2 | 没有共同网络时建立 Wi-Fi Direct 组，凭据经同一条 GATT 通道交给对方（11.6） | 核心流程有自动测试；Windows 只能建组，Android 能建组和加入，Linux 和 macOS 没有后端；尚未在真机上走完全程（11.6） |
 | S2c | 剪贴板通知经蓝牙送达（内容仍走 QUIC） | 未实现 |
@@ -720,9 +720,9 @@ Linux 的已知限制：
 | Windows → Linux | 通过 | 通过 | 通过（约 5～8 秒，哈希一致） |
 | Linux → Windows | 通过 | 通过：先试广播来源地址，4 秒连不上后改用服务广播的地址 | 通过（约 10 秒，哈希一致） |
 | 手机 → Linux | 通过（手机报出 Linux） | 通过：Linux 的 GATT 服务回答了手机 | 通过（从手机界面发送，哈希一致） |
-| Linux → 手机 | **不通** | 未测 | 未测 |
+| Linux → 手机 | 未测（见下） | 未测 | 未测 |
 
-Linux → 手机不通的原因是信号弱，不是代码问题。`btmon` 抓包显示，扫描参数都正常（扩展扫描、主动扫描、1M 和 Coded PHY、
+Linux → 手机算作未测：这台笔记本离手机的信号太弱，没能形成一次有效的测试，不能据此判断代码是否有问题。`btmon` 抓包显示，扫描参数都正常（扩展扫描、主动扫描、1M 和 Coded PHY、
 不过滤重复），但约 2600 条广播报告里一条手机的 FreeDrop 广播（厂商 0xFFFF）都没有，所以控制器这一层就没收到。
 这台手机的系统广播在笔记本上最强只有约 −88 dBm，其他设备在 −66～−80 dBm。作为对比，在 Windows 台式机上测到
 手机的 FreeDrop 广播是 −56～−63 dBm（中位 −59 dBm），这台笔记本的是 −79～−88 dBm（中位 −80 dBm）。

@@ -278,7 +278,7 @@ cargo test -p freedrop-clipboard --test x11                                     
   否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
 - 蓝牙 LE 发现有 Windows、Linux（BlueZ）、macOS（CoreBluetooth）和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
   只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接（已在 Windows 和 Android 真机之间实测；
-  Linux 与 Windows 双向、手机 → Linux 已实测，Linux 收不到手机的广播（信号弱，见 `docs/PROTOCOL.md` 11.4）；
+  Linux 与 Windows 双向、手机 → Linux 已实测，Linux 发现手机这一方向未测（测试笔记本收到的手机信号太弱，见 `docs/PROTOCOL.md` 11.4）；
   macOS 后端尚未真机实测）。
 - 无共同网络的直连：两台设备不在同一个网络里时，被问的一方临时建一个 Wi-Fi Direct 网络、发起方加入
   （`docs/PROTOCOL.md` 11.6），需要先打开蓝牙发现。Windows 目前只能建组、不能加入，Linux 和 macOS 没有直连后端，
