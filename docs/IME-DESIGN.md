@@ -1,7 +1,7 @@
-# FreeDrop 输入法：设计（待确认）
+# FreeDrop 输入法：设计
 
-> 状态：**设计稿，尚未实现，等待确认。** 文中的体积、耗时都是估算，实现后以实测为准；
-> 标“待实测”的系统行为没有在真机上验证过。
+> 状态：**已确认（2026-12-04），实现中。** 体积和耗时标“实测”的是在开发机上量到的；
+> 标“待实测”的系统行为还没有在真机上验证过。
 
 目标：给 Android 做一个拼音输入法（`InputMethodService`），词库用雾凇拼音（rime-ice），打字手感参考 iOS 键盘
 （按键热区随预测动态调整、空格上屏、候选栏、纠错），适配折叠屏和大屏，视觉与 FreeDrop 新界面一致；
@@ -11,161 +11,151 @@
 
 ---
 
-## 0. 需要你决定的事（汇总）
+## 0. 已确认的决定
 
-| # | 问题 | 选项 | 建议 |
-|---|------|------|------|
-| D1 | 雾凇词库是 GPL-3.0，怎么分发 | A 单独的输入法 APK（整包按 GPL-3.0 分发）/ B 放进 FreeDrop，词库由用户首次使用时导入或下载 / C 换许可证兼容的词库 | **A** |
-| D2 | 拼音引擎 | 自己写（Kotlin）/ 移植 librime（BSD-3） | **自己写** |
-| D3 | 是否学习用户词频 | 默认开 / 默认关 | **默认开，只存本机，密码框和无痕输入不学习，一键清除** |
-| D4 | 首版词库档位 | 标准（8105 + base）/ 完整（再加 ext + tencent） | **APK 内置标准，完整档作为可选导入** |
-| D5 | 输入法读到的复制是否默认交给 FreeDrop 同步 | 默认开（仍受 FreeDrop 里“共享剪贴板”总开关控制）/ 默认关 | **默认开** |
+| # | 问题 | 决定 |
+|---|------|------|
+| D1 | 雾凇词库是 GPL-3.0-only，怎么分发 | **FreeDrop 整体改为 GPL-3.0-only**；输入法放进 FreeDrop 主应用，不单独出 APK；雾凇词库直接打包 |
+| D2 | 拼音引擎 | **Rust 引擎 + Kotlin 界面**：词库索引、拼音切分、联想、下一个字母的概率、多假设纠错在新 crate `freedrop-ime` 里，经 JNI 调用；键盘绘制、触控、热区判定用 Kotlin |
+| D3 | 学习用户词频 | 默认开，只存本机；密码框和无痕输入不学；可一键清除 |
+| D4 | 词库档位 | **内置完整档**（8105 + base + ext + tencent + others，即雾凇默认的 `rime_ice.dict.yaml` 去掉注释掉的 41448 大字表） |
+| D5 | 复制内容交给 FreeDrop 同步 | 默认交，以 FreeDrop 的“共享剪贴板”总开关为准；输入法设置里可单独关；同一应用内直接调用，不需要跨应用服务 |
 
-下面各节解释这些选项的依据。
+### 许可证改动（D1 的落实）
+
+- 仓库的 `LICENSE` 换成 GPL-3.0 全文，删去 `LICENSE-MIT`、`LICENSE-APACHE`；Cargo 工作区、桌面 crate、`package.json`、
+  Tauri 打包配置的 license 字段都是 `GPL-3.0-only`；README（中英）、CONTRIBUTING 同步修改；新增 `NOTICE` 写明词库出处。
+- 选 **-only** 而不是 -or-later：雾凇本身是 GPL-3.0-only，含词库的应用只能按 GPL-3.0 分发，写 -or-later 对实际分发的
+  安装包没有意义，反而让人误以为可以按未来版本分发。我们自己的代码以后若想放宽到 -or-later，随时可以再改。
+- 改之前核对过：git 历史里所有作者都是项目所有者本人（部分提交有 Claude 共同署名）；dependabot 的提交只在未合并的远端分支上。
+- 现有依赖的许可证（Rust 两个工作区共约 560 个包、前端运行时依赖、Android 库）都与 GPL-3.0 兼容：
+  MIT、Apache-2.0、BSD-2/3-Clause、ISC、Zlib、MPL-2.0（cssparser、selectors 等，MPL-2.0 允许与 GPL 组合）、
+  Unicode-3.0、CC0、Unlicense 及其组合。没有发现不兼容的。
 
 ---
 
-## 1. 许可证调查（已核实的部分与未核实的部分）
+## 1. 许可证调查
 
 | 项目 | 许可证 | 备注 |
 |------|--------|------|
 | 雾凇拼音 iDvel/rime-ice（方案和词库） | **GPL-3.0-only** | LICENSE 文件与 README 都写明；词库**没有单独授权**，随仓库按 GPL-3.0 发布 |
 | └ 雾凇自述的词库上游 | 各不相同 | 通用规范汉字表、Unihan（Unicode License v3）、现代汉语常用词表、华宇野风词库（Public Domain）、rime-essay-simp（LGPL-3.0）、THUOCL（MIT）、腾讯词向量（雾凇标注为 CC BY 3.0，**未能从腾讯官方页面核实**） |
-| librime（Rime 引擎） | BSD-3-Clause | |
-| rime-essay（八股文） | LGPL-3.0 | |
+| librime（Rime 引擎） | BSD-3-Clause | 没有采用 |
 | Trime（同文输入法） | GPL-3.0 | 只作对照，不用其代码 |
 | fcitx5-android | LGPL-2.1 | 只作对照，不用其代码 |
-| THUOCL（清华开放中文词库） | MIT；README 写明可用于研究与商业 | 要求注明出处 |
-| mozillazg/pinyin-data、phrase-pinyin-data | MIT | 单字、词组读音 |
-| AOSP PinyinIME 及其词典 | 仓库标有 Apache-2.0 | 词典原始文件的许可证**未核实** |
 
 来源：github.com/iDvel/rime-ice（LICENSE、README、others/docs/Credits.md）、github.com/rime/librime、
-github.com/rime/rime-essay、github.com/osfans/trime、github.com/fcitx5-android/fcitx5-android、
-github.com/thunlp/THUOCL、github.com/mozillazg/pinyin-data、github.com/mozillazg/phrase-pinyin-data、
-android.googlesource.com/platform/packages/inputmethods/PinyinIME。
+github.com/osfans/trime、github.com/fcitx5-android/fcitx5-android。
 
-**结论：雾凇词库不能直接打包进以 MIT OR Apache-2.0 发布的 FreeDrop APK**——那样分发出去的 APK 里含有 GPL-3.0
-的作品，整包就必须按 GPL-3.0 提供，与 FreeDrop 的许可证承诺冲突。
-
-### D1 的三个选项
-
-**A. 单独的输入法 APK（建议）**
-
-- 新目录 `apps/android-ime/`，独立的 Gradle 工程，包名 `app.freedrop.ime`，应用名“FreeDrop 输入法”。
-- 我们自己写的源码仍然是 MIT OR Apache-2.0（两者都与 GPL-3.0 兼容）；**分发出去的输入法 APK 因为内置雾凇词库，
-  整体按 GPL-3.0 分发**。目录里放一份 `LICENSE.md` 说清这一点，附 GPL-3.0 全文、雾凇的版权与来源声明、
-  词库转换脚本（GPL 要求提供“对应源码”，词库的对应源码就是雾凇的 yaml 加我们的转换程序）。
-- FreeDrop 主 APK 完全不变，许可证不受影响；两个 APK 之间只通过 Android 的进程间通信交换剪贴板事件（第 8 节），
-  属于两个独立程序之间的通信，不构成合并作品。
-- 代价：用户要装两个 APK；两者必须用同一个签名（用于保护进程间接口，见第 8 节）；CI 多打一个包。
-
-**B. 放进 FreeDrop，词库不随 APK 分发**
-
-- 输入法代码进 FreeDrop 主 APK；APK 里只带一个许可证兼容的小词库（或者不带），首次使用时由用户：
-  - 从电脑经 FreeDrop 自己传一个雾凇词库包过来（不需要手机联网），或
-  - 在设置里点“下载词库”，从雾凇的 GitHub 发布页下载（需要用户主动操作；这是输入法唯一一次联网，且由 FreeDrop
-    主进程完成，输入法服务本身不联网）。
-- 分发的 APK 不含 GPL 作品。运行时加载用户自己取得的数据文件，一般不认为让程序成为衍生作品，但这是法律解释问题，
-  风险比 A 大一点。
-- 代价：首次体验差（没词库时只能打单字或用小词库）；输入法服务和 FreeDrop 在同一个 APK 里，要用单独进程
-  （`android:process=":ime"`），并且 `FreeDropApp.onCreate` 要识别出是输入法进程、不去启动 Rust 节点，
-  否则每弹一次键盘都会拉起 25 MiB 的核心库。
-
-**C. 换许可证兼容的词库**
-
-- 用 THUOCL（MIT）+ phrase-pinyin-data / pinyin-data（MIT）+ 通用规范汉字表自己拼一份词库，可以直接进 FreeDrop（MIT/Apache）。
-- 代价：没有雾凇多年整理的词频和词条质量，联想和整句明显变差；还要自己做读音校对。**不满足“用雾凇”的要求**，
-  只作为 A/B 都不接受时的退路。
-
-A 和 B 可以共存：先做 A；以后若想把输入法并进 FreeDrop，引擎和界面代码不用改，只是换一种词库来源。
+GPL 要求随二进制提供“对应源码”：APK 里的是编译后的二进制词库，它的对应源码是固定提交的雾凇 yaml
+（`crates/freedrop-ime/dict/source.json` 记录提交号和每个文件的 SHA-256）加上编译工具 `freedrop-dictc`，都在本仓库可得。
 
 ---
 
-## 2. 架构（按选项 A）
+## 2. 架构
 
 ```
-┌─ app.freedrop.ime（GPL-3.0 分发）──────────────────────────────────┐
-│ ImeService (InputMethodService)                                     │
-│   ├─ KeyboardView      自绘键盘：布局、按键外观、触摸、按键预览        │
-│   ├─ TouchModel        触点 → 各键概率（热区算法，第 5 节）           │
-│   ├─ Composer          拼音串、分词、候选、上屏、纠错（第 4、6 节）    │
-│   ├─ CandidateBar      候选栏 / 展开面板（第 6 节）                    │
-│   ├─ LayoutPlanner     窗口尺寸、折叠、铰链 → 键盘形态（第 7 节）      │
-│   └─ ClipRelay         系统剪贴板变化 → FreeDrop（第 8 节）            │
-│ engine/（纯 Kotlin，不依赖 Android，JVM 上单元测试）                   │
-│   ├─ Syllables         拼音音节表、切分、简拼、模糊音                  │
-│   ├─ Lexicon           内存映射的二进制词库（第 3 节）                 │
-│   ├─ Decoder           词图 + 动态规划组句、候选排序                   │
-│   └─ UserDict          本机学习的词频（第 9 节）                        │
-│ tools/dictc            构建时把雾凇 yaml 编译成二进制词库（同一份 Kotlin 代码）│
-│ SettingsActivity       启用引导、偏好、清除学习数据                    │
-└─────────────────────────────────────────────────────────────────────┘
-          │ 绑定服务，签名级权限保护（只传剪贴板事件）
-┌─ app.freedrop.android（FreeDrop，MIT OR Apache-2.0，现有）────────────┐
-│ ImeClipInbox (bound Service) → ClipboardBridge.report(...) → Rust 同步引擎 │
-└─────────────────────────────────────────────────────────────────────┘
+┌─ app.freedrop.android（FreeDrop，GPL-3.0-only）──────────────────────────┐
+│ Kotlin（gen/android/.../ime/）                                           │
+│   FreeDropIme (InputMethodService)                                        │
+│     ├─ KeyboardView    自绘键盘：布局、按键外观、触摸、按键预览            │
+│     ├─ TouchModel      触点 → 各键概率（热区算法，第 5 节）               │
+│     ├─ Composer        按键序列、部分上屏、空格/退格/回车的行为            │
+│     ├─ CandidateBar    候选栏 / 展开面板（第 6 节）                        │
+│     ├─ LayoutPlanner   窗口尺寸、折叠、铰链 → 键盘形态（第 7 节）          │
+│     └─ 剪贴板          复制 → ClipboardBridge（第 8 节）                   │
+│   ImeSettingsActivity  启用引导、偏好、清除学习数据                        │
+│   ImeEngine            JNI 外部函数                                        │
+│        │ JNI（字符串 / JSON / float 数组）                                  │
+│ Rust（libfreedrop_desktop_lib.so，src-tauri/src/android_ime.rs）           │
+│   └─ crates/freedrop-ime                                                   │
+│        ├─ lexicon   内存映射的二进制词库                                    │
+│        ├─ decoder   切分、词图组句、候选、纠错、下一个字母概率、联想        │
+│        ├─ user      本机学习的词频与词对                                    │
+│        └─ compile / freedrop-dictc   构建时把雾凇 yaml 编译成二进制词库     │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- 输入法**不申请 `INTERNET` 权限**，从清单层面保证不联网。
-- 不用 WebView：键盘必须在几毫秒内响应，用 Android `View` + `Canvas` 自绘，一个 View 画整块键盘，避免几十个子 View 的开销。
-- 依赖只用 AndroidX（Apache-2.0）：`androidx.window`（折叠屏信息）、`androidx.core`。不引入其他输入法项目的代码。
+- 输入法服务和 FreeDrop 在**同一个进程**里。好处：剪贴板直接交给现有的 `ClipboardBridge`；JNI 用同一个 `.so`。
+  代价：系统为输入法拉起进程时，`FreeDropApp.onCreate` 也会启动 FreeDrop 节点（这与前台服务拉起进程时一样，是 FreeDrop 本来的常驻行为）。
+- FreeDrop 本身要联网（局域网），所以清单里有 `INTERNET`；**输入法代码不发起任何网络请求**，引擎 crate 不依赖任何网络库。
+- 不用 WebView：键盘用一个自绘 `View`，避免几十个子 View 的开销。
+- Kotlin 侧只新增依赖 `androidx.window`（Apache-2.0，读折叠屏信息）。
 - `minSdk` 29、`targetSdk` 36，与 FreeDrop 一致。
 
-### D2：引擎自己写，不用 librime
+### 为什么引擎用 Rust 而不是 librime
 
-| | 自己写（Kotlin） | librime（C++，BSD-3） |
-|---|---|---|
-| 许可证 | 我们自己的 | BSD-3，兼容 |
-| 构建 | 纯 Gradle，无 NDK | 要交叉编译 librime 及其依赖（boost、leveldb、marisa、yaml-cpp、opencc、glog）到 4 个 ABI，工作量和包体都大 |
-| 热区与纠错 | 引擎直接给出“下一个字母的概率”和多假设解码，热区算法需要这个 | librime 的接口是“按键 → 候选”，拿不到逐字母概率，要么改它的 C++，要么在外面再写一套拼音模型 |
-| 雾凇的完整功能 | 只实现打字需要的：全拼、简拼、模糊音、整句、用户词频 | 全部（Lua 扩展、各种滤镜、双拼、反查……） |
+热区和多假设纠错需要引擎内部“下一个字母的概率”和对多个拼写的打分；librime 的接口是“按键 → 候选”，拿不到这些，
+而且交叉编译它的 C++ 依赖（boost、leveldb、marisa、yaml-cpp、opencc）到四个 ABI 很重。FreeDrop 已经有 Rust 工具链和 JNI 桥，
+新 crate 在桌面上就能单元测试。雾凇方案里的 Lua 扩展（日期、计算器、以词定字等）不做。
 
-热区和多假设纠错是这次的核心需求，而它们需要引擎内部的概率，所以自己写更合适。雾凇方案里的 Lua 扩展
-（日期、计算器、以词定字等）首版不做；需要的可以后续用 Kotlin 重写其行为（不搬代码）。
+### JNI 接口
+
+| Kotlin `ImeEngine` | 作用 |
+|---|---|
+| `open(dictPath, userPath)` | 映射词库、读入学习数据 |
+| `decode(letters, alts)` → JSON | 候选（文本、消耗的按键数、读音、是否纠错）、分好音节的拼音、下一个字母的概率 |
+| `nextLetters(letters)` → `float[26]` | 空输入或刚上屏时的字母概率 |
+| `predict(prev)` → JSON | 上屏后的联想 |
+| `learn(text, reading)`、`learnPair(a, b)`、`setLearning(on)`、`clearLearned()`、`save()` | 学习与清除 |
 
 ---
 
-## 3. 词库：加载与体积
+## 3. 词库：加载、体积、内存
 
-### 来源
+### 来源（实测，雾凇提交 927e1cf，2026-11-11）
 
-雾凇 `cn_dicts/` 下的文件（大小为 GitHub 显示值）：
+| 文件 | 内容 | yaml 大小 | 行数 |
+|------|------|-----------|------|
+| 8105.dict.yaml | 通用规范汉字表 8105 字及字频 | 113 KB | 8.8 千 |
+| base.dict.yaml | 基础词库 | 15.8 MB | 55.9 万 |
+| ext.dict.yaml | 扩展词库 | 11.4 MB | 33.9 万 |
+| tencent.dict.yaml | 腾讯词向量整理出的词（**没有拼音列**） | 16.5 MB | 98.2 万 |
+| others.dict.yaml | 杂项、容错读音 | 17 KB | 942 |
 
-| 文件 | 内容 | yaml 大小 |
-|------|------|-----------|
-| 8105.dict.yaml | 通用规范汉字表 8105 字及字频 | 113 KB |
-| base.dict.yaml | 基础词库 | 15.8 MB |
-| ext.dict.yaml | 扩展词库 | 11.4 MB |
-| tencent.dict.yaml | 腾讯词向量整理出的词 | 16.5 MB |
-| 41448.dict.yaml、others.dict.yaml | 大字表、杂项 | 未统计，首版不用 |
+tencent 没有拼音，编译时按已有的词和字给它标音：把词切成最少的已知片段（优先长词），每段用该词的读音
+（例如“中国银行”= 中国 + 银行，“行”读 hang 而不是字频更高的 xing）。98 万条全部标上了音。
+重复的“词 + 读音”按导入顺序保留第一条，与 Rime 相同。
 
-每行是 `词<TAB>拼音（空格分隔）<TAB>权重`。构建时固定一个雾凇的提交（写进 `apps/android-ime/dict/SOURCE`），
-用 `tools/dictc` 编译，不在运行时解析 yaml。
+### 二进制格式（`pinyin.lex`，详见 `crates/freedrop-ime/src/lexicon.rs`）
 
-### 二进制格式（自定义，文件名 `pinyin.lex`）
+- **音节表**：414 个音节，按拼写排序编号，所以“以某个前缀开头的所有音节”是一段连续编号；简拼和未打完的音节都是编号区间。
+- **读音**：173.7 万个不同读音按音节序列排序，每 16 个一块做前缀压缩；块头单独成表，二分查找。
+  “以 P 开头的所有读音”是连续一段，每多一个音节就在这一段里再二分一次。
+- **词条**：187.4 万条，按读音分组、组内按权重降序；字用 2 字节字号（字表按码位排序），权重量化为 1 字节（ln 权重 × 12）。
+- **联想表**：每个首字最常见的 24 个多字词。
+- 文件整体 `mmap`，打开时只读 64 字节的头和音节表（实测打开 < 1 ms），查询时只触及用到的页。
 
-- **音节表**：约 420 个合法拼音音节，每个编号 0–511，存成 9 位；一个词的读音 = 音节编号序列。
-- **按读音分组**：所有词按“音节编号序列”排序，同读音的词放在一起，组内按权重降序。
-  - 读音键用前缀压缩存放；外加一张**音节前缀索引**（首音节 → 组区间，前两个音节 → 组区间），整句解码时按音节逐步缩小范围。
-  - **简拼索引**：首字母序列 → 组列表（“zg” → 中国、整个、者感……），单独一张排序表。
-- **词文本**：UTF-8 存在一个连续区，用偏移引用；权重量化为 1 字节的对数值（够排序用，省空间）。
-- 文件 `mmap` 打开（`FileChannel.map`），启动不需要整体解析，冷启动只读索引页。APK 里用 `noCompress` 放 assets，
-  首次启动复制到 `noBackupFilesDir`（不进系统备份）后再映射。
+### 体积（实测）
 
-### 体积估算（实现后实测替换）
+| | 大小 |
+|---|---|
+| `pinyin.lex`（完整档） | **31.5 MB** |
+| 放进 APK 后（deflate 压缩，相当于 gzip -9） | **约 15.4 MB** |
+| 对照：只用 8105 + base | 8.7 MB，压缩后 5.1 MB |
 
-| 档位 | 内容 | 估算条目 | 估算 `pinyin.lex` | APK 增量（zip 后） |
-|------|------|----------|-------------------|--------------------|
-| 标准（建议内置） | 8105 + base | 约 50 万 | 约 6–8 MB | 约 4–5 MB |
-| 完整（可选导入） | + ext + tencent | 约 150 万 | 约 18–24 MB | 约 12–15 MB |
+APK 里的词库是压缩存放的，首次使用时解压到 `noBackupFilesDir/ime/pinyin.lex`（不参与系统备份），之后直接映射。
+所以安装后占用约为：APK 增量 15.4 MB + 解压后的文件 31.5 MB。词库随应用升级时按文件头里的长度和版本号判断是否需要重新解压。
 
-D4 建议：APK 内置标准档；完整档由用户在设置里“导入词库包”（用 FreeDrop 从电脑传过来，或用系统文件选择器选中），
-输入法本身不下载。
+### 内存
 
-### 内存与速度目标
+- 词库走 `mmap`，算在系统页缓存里，可以被系统随时回收；常驻的只是最近查询触及的页。打字时一次查询触及几十到几百个 4 KB 页，
+  估计常驻 **几 MB 到十几 MB**（待在真机上用 `dumpsys meminfo` 实测后填入）。
+- Rust 堆：学习数据（上限 2 万词 + 2 万词对）约 2–4 MB；单次解码的临时结构 < 1 MB。
+- Kotlin：键盘视图和候选栏 < 5 MB。
 
-- 常驻内存（Java 堆）< 20 MB；词库走 mmap，由系统页缓存管理。
-- 每次按键到候选更新 < 16 ms（一帧）；整句解码只在拼音串变化时增量进行。
+### 速度（开发机实测，release 构建）
+
+| 输入 | 首选 | 解码 |
+|------|------|------|
+| `nihao` | 你好 | 0.3 ms |
+| `beijingdaxue` | 北京大学 | 1.4 ms |
+| `zhonghuarenmingongheguo` | 中华人民共和国 | 2.8 ms |
+| `bjdx`（全简拼） | 北京大学 | 5.7 ms |
+| `wsm` | 为什么 | 2.5 ms |
+| `nihoa`（字母对调） | 你好（纠错） | 1.6 ms |
+
+手机上预计慢 3–5 倍；纠错的尝试每次按键最多 15 ms，超时就不再尝试更多拼写。
 
 ---
 
@@ -174,7 +164,7 @@ D4 建议：APK 内置标准档；完整档由用户在设置里“导入词库�
 1. **音节切分**：对输入的字母串建所有合法切分（含不完整的末音节，如 `zhongg` → `zhong g…`），
    遵循常见歧义规则（`xian` 优先 `xian` 而非 `xi an`，两种都进词图，由词频决定）；用户可以输入 `'` 强制分隔。
 2. **简拼与混拼**：任一音节可以只打首字母（`zh/ch/sh` 视为首字母），如 `bjdx` → 北京大学、`beijdx`。
-3. **模糊音**（设置里逐项开关，默认关）：`z/zh`、`c/ch`、`s/sh`、`n/l`、`f/h`、`an/ang`、`en/eng`、`in/ing`、`ian/iang`。
+3. **模糊音**：首版不做（以后在切分阶段把 `z/zh`、`n/l` 等映射成同一个音节区间即可）。
 4. **词图与组句**：在切分形成的音节格上，每条边是一个词（来自词库或用户词库），边权 = −log(词频)；
    动态规划求最优路径作为首选“整句”；候选列表 = 整句 + 以第一个音节开头的各长度词（长词在前，同长按词频）+ 单字。
    雾凇只有单词频率，没有词与词之间的共现数据，所以组句是“一元模型”；用户词库会补充用户常用的搭配（第 9 节）。
@@ -182,7 +172,7 @@ D4 建议：APK 内置标准档；完整档由用户在设置里“导入词库�
 6. **联想（上屏后的预测）**：上屏后候选栏显示“下一个词”。数据来源：
    ① 以刚上屏内容的最后一两个字开头的常用词的后半部分（“中国” → “人、人民、队……”）；
    ② 本机学习到的“A 之后常接 B”（只在 D3 开启学习时）。雾凇本身不带这种数据，所以首版联想质量有限，这一点要先说明。
-7. **英文**：中英切换键切到英文布局时，用雾凇 `en_dicts/` 的英文词库做补全和纠错（同为 GPL-3.0，随 A 方案一起分发）。
+7. **英文**：中英切换键切到英文布局时直接输入字母，首版不做英文补全和纠错（以后可加雾凇的 `en_dicts/`）。
 
 ---
 
@@ -298,52 +288,46 @@ score(k) = log N(p; c_k + o_k, Σ_k)  +  λ · log P(k | 上下文)
 
 ### 为什么输入法能解决问题
 
-Android 10 起，后台应用读不到剪贴板（`docs/ANDROID.md` 7.2）。系统剪贴板服务对**当前的默认输入法**豁免这项限制：
-默认输入法随时可以读剪贴板、收到变化通知。所以当 FreeDrop 输入法是默认输入法时，它能看到用户在任何应用里的复制。
+Android 10 起，后台应用读不到剪贴板（`docs/ANDROID.md` 7.2）。系统剪贴板服务按**应用（uid）**放行当前的默认输入法：
+默认输入法所在的应用随时可以读剪贴板、收到变化通知。输入法就在 FreeDrop 里，所以当它是默认输入法时，
+**FreeDrop 进程本身**就能在后台看到用户在任何应用里的复制。
 （Android 12+ 读取时是否还会弹“已从剪贴板粘贴”的提示，**待实测**。）
 
 ### 数据流
 
 ```
 用户在任意应用复制
-  → ClipboardManager.OnPrimaryClipChangedListener（在输入法进程里）
-  → ClipRelay：先只看 ClipDescription
-       · 标签是 "FreeDrop"（FreeDrop 自己写入的）→ 忽略
-       · 带 IS_SENSITIVE 标记 → 不读正文，只发“有一次敏感复制”
-       · 否则读文本（图片：读 URI 的 PNG，与 ClipboardBridge 相同的上限）
-  → bindService(app.freedrop.android / ImeClipInbox)  —— 签名级权限保护
-  → ImeClipInbox → ClipboardBridge 现有的 report(text, png, sensitive) → Rust 同步引擎
+  → ClipboardManager 的变化监听（FreeDrop 进程里本来就注册着，见 ClipboardBridge.init）
+  → ClipboardBridge.readIfNew(force = false)
+       · 标签是 "FreeDrop"（自己写入的）→ 忽略
+       · 带 IS_SENSITIVE 标记 → 不读正文，只告知引擎“有一次不可同步的复制”
+       · 否则读文本或图片
+  → Native.clipboardCopied(...) → Rust 同步引擎
 ```
 
-- FreeDrop 侧新增一个很小的绑定服务 `ImeClipInbox`，用自定义权限 `app.freedrop.permission.CLIP_RELAY`，
-  `protectionLevel="signature"`：只有和 FreeDrop 用同一把签名的 APK（即 FreeDrop 输入法）能调用；其他应用无法伪造复制事件。
-- 只传一个方向（输入法 → FreeDrop），只传“本机刚复制的内容”；FreeDrop 不会通过这条通道把任何东西发给输入法。
-- 输入法**不缓存**剪贴板内容：转交完立刻丢弃，不写磁盘。
-- FreeDrop 未安装、未运行或“共享剪贴板”关闭时，输入法什么也不发（FreeDrop 那边的总开关优先，`CoreState.clipboard`）。
-  如果 FreeDrop 进程没在运行，绑定服务会拉起进程；这与“通知栏上的同步剪贴板”效果相同。
-- 与 Shizuku 路径同时存在时，FreeDrop 按 `ClipDescription` 的时间戳去重，同一次复制只同步一次。
+- 不需要新的进程间接口：监听器在 FreeDrop 不在前台时以前收不到回调，现在作为默认输入法的应用能收到。
+- 新增的判断只有一处：FreeDrop 不在前台时，只有“输入法设置 → 把复制的内容交给 FreeDrop 同步”打开才读取
+  （默认开）；FreeDrop 的“共享剪贴板”总开关关闭时一律不读（`CoreState.clipboard`，原有逻辑）。
+- 与 Shizuku 路径同时存在时按 `ClipDescription` 的时间戳去重（原有逻辑），同一次复制只同步一次。
+- 输入法不缓存剪贴板内容。
 
 ### 怎么关
 
-- 输入法设置里“把复制的内容交给 FreeDrop 同步”开关（D5 建议默认开）。
-- FreeDrop 设置里“共享剪贴板”关闭时，这条通道整体失效。
-- 不用 FreeDrop 输入法作为默认输入法时，自然失效。
-- FreeDrop 设置页的剪贴板状态里增加一行“输入法：已连接 / 未启用”，如实显示这条路径是否生效。
+- 输入法设置里“把复制的内容交给 FreeDrop 同步”。
+- FreeDrop 设置里“共享剪贴板”总开关。
+- 不再把 FreeDrop 输入法设为默认输入法。
 
-### 需要改动 FreeDrop 主 APK 的地方
-
-只有：清单里声明权限和 `ImeClipInbox` 服务；`ImeClipInbox.kt`（约 80 行）；设置页状态多一行；`docs/ANDROID.md` 7.2 节的表格加一行。
-不改 Rust 核心和协议。
+FreeDrop 设置页的剪贴板读取路径表里增加一行“输入法”，显示它是否为默认输入法。
 
 ---
 
 ## 9. 隐私
 
-- **不联网**：输入法 APK 不申请 `INTERNET` 权限。词库升级只能通过用户手动导入文件。
+- **不联网**：输入法和引擎代码不发起任何网络请求；词库随应用安装包更新。（FreeDrop 应用本身因局域网传输需要 `INTERNET` 权限。）
 - **不记录输入内容**：没有日志、没有统计、没有崩溃上报；`Log` 只在调试构建输出，且从不输出按键或文本。
 - **用户词频学习**（D3）：
   - 只存“词 → 使用次数”和“词 A 后接词 B → 次数”，存在 `noBackupFilesDir`，不参与系统备份和云同步；
-  - 不存句子、不存时间、不存在哪个应用里输入；
+  - 存在 `noBackupFilesDir/ime/user.txt`；不存句子、不存时间、不存在哪个应用里输入；
   - 以下情况**完全不学习**：密码类输入框（`TYPE_TEXT_VARIATION_PASSWORD` 等）、带 `IME_FLAG_NO_PERSONALIZED_LEARNING`
     的输入框（浏览器无痕模式等）、数字和电话输入框；
   - 设置里一键清除；也可以完全关闭学习。
@@ -369,18 +353,22 @@ Android 10 起，后台应用读不到剪贴板（`docs/ANDROID.md` 7.2）。系
 
 | 阶段 | 内容 | 验证 |
 |------|------|------|
-| M1 | `engine/`：音节表、切分、简拼、二进制词库编译器、解码器 | JVM 单元测试（切分歧义、简拼、整句样例、编码往返） |
-| M2 | 输入法服务、标准形态键盘、候选栏、空格/退格/回车行为 | 真机：装 APK，用户把它设为默认输入法后在 FreeDrop 自己的输入框里打字 |
-| M3 | 热区模型、多假设纠错、个人化偏移、热区可视化 | 单元测试（给定上下文的字母分布、边界点判定）；真机热区可视化截图 |
-| M4 | `LayoutPlanner` 全部形态、悬浮、分离 | 单元测试 + 模拟器折叠屏截图；真机横竖屏 |
-| M5 | `ClipRelay` + FreeDrop 侧 `ImeClipInbox` | 真机：在其他应用复制，电脑端能粘贴（FreeDrop 在后台） |
-| M6 | 设置页、启用引导、文档（`docs/IME.md`、`apps/android-ime/LICENSE.md`） | |
+| M1 | `crates/freedrop-ime`：音节表、二进制词库与编译器、解码、纠错、下一个字母概率、联想、学习 | 单元测试（`cargo test -p freedrop-ime`）；真实词库上的样例（`examples/try.rs`） |
+| M2 | JNI、输入法服务、标准形态键盘、候选栏、空格/退格/回车 | 真机：装 APK，用户把它设为默认输入法后打字 |
+| M3 | 热区模型、个人化偏移、热区可视化 | 真机热区可视化截图 |
+| M4 | `LayoutPlanner` 全部形态、悬浮、分离 | 模拟器折叠屏截图；真机横竖屏 |
+| M5 | 剪贴板衔接、设置页 | 真机：在其他应用复制，电脑端能粘贴（FreeDrop 在后台） |
+| M6 | 文档：`docs/ANDROID.md` 增加输入法一节 | |
 
-真机约束：只用 `adb install -r` 安装，不模拟点击；切换默认输入法属于系统设置，由你在手机上操作
-（设置 → 语言与输入法 → 启用“FreeDrop 输入法”并设为默认）。我会在需要时提示。
+构建：`apps/desktop/scripts/android-build.mjs` 会下载 `dict/source.json` 里固定的雾凇文件（缓存在 `target/rime-ice/`，校验 SHA-256），
+编译出 `pinyin.lex` 放进 `gen/android/app/src/main/assets/ime/`（该文件不入库）。
+
+真机约束：只用 `adb install -r` 安装，不模拟点击；切换默认输入法属于系统设置，由用户在手机上操作
+（设置 → 语言与输入法 → 启用“FreeDrop 输入法”并设为默认）。
 
 已知风险：
 
 - 一元模型的整句质量不如带语言模型的输入法；联想数据有限（4.6）。
+- 完整档让安装包增加约 15 MB，安装后再占约 31 MB 存储。
 - 部分厂商系统（如 HyperOS）对第三方输入法的剪贴板或后台有额外限制，**待实测**。
-- 腾讯词向量词库的上游许可证未能从官方核实；若要求严格，可以只内置 8105 + base，tencent 档不提供。
+- 腾讯词向量词库的上游许可证未能从官方核实（雾凇标注为 CC BY 3.0）。
