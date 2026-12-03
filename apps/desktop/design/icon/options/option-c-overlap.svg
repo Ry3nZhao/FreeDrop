@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="#FBFAF7" stroke="rgba(28,27,24,.12)" stroke-width="8"/>
+    <path d="M512 436H720a76 76 0 0 1 76 76V720a76 76 0 0 1 -76 76H512a76 76 0 0 1 -76 -76V512a76 76 0 0 1 76 -76Z" fill="#1C1B18"/>
+    <path d="M212 412a200 200 0 1 0 400 0a200 200 0 1 0 -400 0Z" fill="#0F766E"/>
+    <clipPath id="g"><path d="M512 436H720a76 76 0 0 1 76 76V720a76 76 0 0 1 -76 76H512a76 76 0 0 1 -76 -76V512a76 76 0 0 1 76 -76Z"/></clipPath>
+    <path d="M212 412a200 200 0 1 0 400 0a200 200 0 1 0 -400 0Z" fill="#FBFAF7" clip-path="url(#g)"/>
+</svg>

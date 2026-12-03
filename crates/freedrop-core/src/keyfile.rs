@@ -15,10 +15,14 @@
 //! (for example Android Keystore) get a new scheme number; the header itself
 //! does not change.
 //!
-//! Anything else, including the bare 32 byte seed that early builds wrote,
-//! is an error that tells the user to delete the file and pair again.
-//! FreeDrop never replaces an unreadable key with a fresh identity on its
-//! own, because that would silently break every pairing.
+//! Early builds wrote the bare 32 byte seed with no header. Such a file is
+//! still read, and rewritten in place in this platform's scheme so that the
+//! device keeps its identity and its pairings; if the rewrite fails the seed
+//! is used as read and the rewrite is tried again at the next start.
+//!
+//! Anything else is an error that tells the user to delete the file and pair
+//! again. FreeDrop never replaces an unreadable key with a fresh identity on
+//! its own, because that would silently break every pairing.
 
 use std::fs;
 use std::io::Write;
@@ -58,8 +62,30 @@ pub(crate) fn load(path: &Path) -> Result<Option<Seed>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
     };
+    if raw.len() == SEED_LEN {
+        return Ok(Some(migrate(&raw, path)));
+    }
     let payload = parse_header(&raw, path)?;
     decode(payload, path).map(Some)
+}
+
+/// A bare seed from an early build: keep it, and store it in this
+/// platform's scheme for next time.
+fn migrate(raw: &[u8], path: &Path) -> Seed {
+    let mut seed = Zeroizing::new([0u8; SEED_LEN]);
+    seed.copy_from_slice(raw);
+    match store(path, &seed) {
+        Ok(()) => tracing::info!(
+            "identity key {} converted from the early bare-seed format",
+            path.display()
+        ),
+        Err(err) => tracing::warn!(
+            "identity key {} is in the early bare-seed format and could not be \
+             rewritten ({err}); using it as it is",
+            path.display()
+        ),
+    }
+    seed
 }
 
 /// Generate a new seed and store it at `path` in this platform's scheme.
@@ -68,14 +94,20 @@ pub(crate) fn create(path: &Path) -> Result<Seed> {
         fs::create_dir_all(parent)?;
     }
     let seed = Zeroizing::new(random_bytes::<SEED_LEN>());
-    let payload = encode(&seed, path)?;
+    store(path, &seed)?;
+    Ok(seed)
+}
+
+/// Write `seed` to `path` in this platform's scheme, replacing the file
+/// atomically.
+fn store(path: &Path, seed: &Seed) -> Result<()> {
+    let payload = encode(seed, path)?;
     let mut contents = Zeroizing::new(Vec::with_capacity(HEADER_LEN + payload.len()));
     contents.extend_from_slice(MAGIC);
     contents.push(VERSION);
     contents.push(NATIVE_SCHEME);
     contents.extend_from_slice(&payload);
-    write_atomic(path, &contents)?;
-    Ok(seed)
+    write_atomic(path, &contents)
 }
 
 fn unreadable(path: &Path, why: impl std::fmt::Display) -> Error {
@@ -91,8 +123,7 @@ fn parse_header<'a>(raw: &'a [u8], path: &Path) -> Result<&'a [u8]> {
         return Err(unreadable(
             path,
             format_args!(
-                "it is not in the FreeDrop identity key format ({} bytes; keys written \
-                 by early builds as a bare seed are not supported)",
+                "it is not in the FreeDrop identity key format ({} bytes)",
                 raw.len()
             ),
         ));
@@ -260,13 +291,41 @@ mod tests {
     }
 
     #[test]
-    fn bare_seed_from_early_builds_is_rejected() {
+    fn bare_seed_from_early_builds_is_migrated() {
         let (_dir, path) = key_path();
-        let msg = assert_rejected(&path, &random_bytes::<SEED_LEN>(), "bare seed");
-        assert!(
-            msg.contains("not in the FreeDrop identity key format"),
-            "{msg}"
-        );
+        let old = random_bytes::<SEED_LEN>();
+        fs::write(&path, old).unwrap();
+
+        // Same seed, so the same identity and the pairings still hold.
+        assert_eq!(*load(&path).unwrap().unwrap(), old);
+        let raw = fs::read(&path).unwrap();
+        assert_eq!(&raw[..HEADER_LEN], &with_header(NATIVE_SCHEME, &[])[..]);
+        if cfg!(windows) {
+            assert!(!raw.windows(SEED_LEN).any(|w| w == old));
+        }
+        assert!(!tmp_path(&path).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // Read again: now in the new format, still the same seed.
+        assert_eq!(*load(&path).unwrap().unwrap(), old);
+        assert_eq!(fs::read(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn bare_seed_is_used_when_it_cannot_be_rewritten() {
+        let (dir, path) = key_path();
+        let old = random_bytes::<SEED_LEN>();
+        fs::write(&path, old).unwrap();
+        // The temporary file cannot be created: a directory is in its way.
+        fs::create_dir(tmp_path(&path)).unwrap();
+        assert_eq!(*load(&path).unwrap().unwrap(), old);
+        assert_eq!(fs::read(&path).unwrap(), old);
+        drop(dir);
     }
 
     #[test]
@@ -283,9 +342,10 @@ mod tests {
         let (_dir, path) = key_path();
         let mut unknown_version = with_header(NATIVE_SCHEME, &[1, 2, 3]);
         unknown_version[MAGIC.len()] = 9;
-        let cases: [(&str, Vec<u8>); 6] = [
+        let cases: [(&str, Vec<u8>); 7] = [
             ("empty", Vec::new()),
             ("short", vec![7; 31]),
+            ("one byte more than a bare seed", vec![7; 33]),
             ("long without header", vec![7; 64]),
             ("header only", with_header(NATIVE_SCHEME, &[])),
             ("unknown version", unknown_version),

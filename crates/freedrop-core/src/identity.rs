@@ -106,9 +106,26 @@ mod tests {
     fn unreadable_key_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("identity.key");
-        std::fs::write(&path, [1u8; 32]).unwrap();
+        std::fs::write(&path, [1u8; 33]).unwrap();
         assert!(Identity::load_or_create(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), [1u8; 32]);
+        assert_eq!(std::fs::read(&path).unwrap(), [1u8; 33]);
+    }
+
+    #[test]
+    fn early_bare_seed_keeps_the_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        std::fs::write(&path, [3u8; 32]).unwrap();
+        let expected = Identity::from_seed(zeroize::Zeroizing::new([3u8; 32])).device_id();
+        assert_eq!(
+            Identity::load_or_create(&path).unwrap().device_id(),
+            expected
+        );
+        assert_eq!(
+            Identity::load_or_create(&path).unwrap().device_id(),
+            expected
+        );
+        assert_ne!(std::fs::read(&path).unwrap(), [3u8; 32]);
     }
 
     #[test]

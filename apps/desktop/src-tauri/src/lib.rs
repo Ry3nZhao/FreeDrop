@@ -86,6 +86,29 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     Ok(AppState::new(node, data_dir))
 }
 
+/// Keep the reason start-up failed beyond the error dialog: on stderr, and on desktop appended
+/// to `startup-error.log` in the app's log directory (the desktop app writes no other log).
+/// On Android `android.rs` has already sent it to logcat.
+fn log_start_error(app: &tauri::App, message: &str) {
+    eprintln!("freedrop: could not start: {message}");
+    #[cfg(not(desktop))]
+    let _ = app;
+    #[cfg(desktop)]
+    if let Ok(dir) = app.path().app_log_dir() {
+        use std::io::Write;
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) =
+            std::fs::OpenOptions::new().create(true).append(true).open(dir.join("startup-error.log"))
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default();
+            let _ = writeln!(file, "{now} could not start: {message}");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -135,6 +158,7 @@ pub fn run() {
             let state = match start_core(app) {
                 Ok(state) => state,
                 Err(message) => {
+                    log_start_error(app, &message);
                     app.dialog()
                         .message(format!("FreeDrop could not start:\n\n{message}"))
                         .title("FreeDrop")

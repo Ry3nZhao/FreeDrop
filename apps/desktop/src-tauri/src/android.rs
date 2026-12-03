@@ -535,6 +535,8 @@ pub extern "system" fn Java_app_freedrop_android_Native_start<'l>(
     let message = match result {
         Ok(()) => String::new(),
         Err(message) => {
+            // Also to logcat: the dialog alone is gone once dismissed.
+            log(&format!("ERROR freedrop: the core could not start: {message}"));
             *START_ERROR.lock().unwrap() = Some(message.clone());
             message
         }
