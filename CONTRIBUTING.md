@@ -56,8 +56,9 @@ CI 会在 Windows 和 Linux 上跑同样的检查。会改写真实系统剪贴�
 
 ## 许可证
 
-FreeDrop 以 MIT 或 Apache-2.0 双许可证发布（见 `LICENSE-MIT`、`LICENSE-APACHE`）。
-除非你另有声明，你提交的贡献都按同样的双许可证授权，不附加其他条款。
+FreeDrop 以 GNU 通用公共许可证第 3 版发布，仅此版本（GPL-3.0-only，见 `LICENSE`）。
+除非你另有声明，你提交的贡献都按同样的许可证授权，不附加其他条款。
+引入新的依赖或数据之前，请确认它的许可证与 GPL-3.0 兼容，并在 `NOTICE` 里注明出处。
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in FreeDrop
-shall be dual licensed as MIT OR Apache-2.0, without any additional terms or conditions.
+shall be licensed under GPL-3.0-only, without any additional terms or conditions.

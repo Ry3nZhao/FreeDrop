@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Ry3nZhao/FreeDrop/actions/workflows/ci.yml"><img src="https://github.com/Ry3nZhao/FreeDrop/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only"></a>
 </p>
 
 <p align="center"><a href="README.md">中文</a> · <b>English</b></p>
@@ -91,4 +91,7 @@ see the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-Dual licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Licensed under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only).
+
+The keyboard built into the Android app uses the dictionaries of [rime-ice](https://github.com/iDvel/rime-ice)
+(GPL-3.0-only); see [NOTICE](NOTICE) for sources and third-party licenses.

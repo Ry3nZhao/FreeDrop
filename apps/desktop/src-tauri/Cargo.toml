@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "FreeDrop app shell (Tauri 2): Windows, macOS, Linux and Android"
 edition = "2021"
 publish = false
+license = "GPL-3.0-only"
 
 # The repository root has a Cargo workspace that excludes `apps`. This empty table makes
 # this crate its own workspace root so it builds standalone.

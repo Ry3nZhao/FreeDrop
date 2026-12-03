@@ -1,0 +1,45 @@
+FreeDrop
+Copyright (C) 2026 Ryen Zhao and FreeDrop contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of
+the GNU General Public License as published by the Free Software Foundation, version 3 only.
+See LICENSE for the full text.
+
+FreeDrop 以 GNU 通用公共许可证第 3 版（仅此版本，GPL-3.0-only）发布，全文见 LICENSE。
+
+-------------------------------------------------------------------------------------------
+Third-party data bundled with the Android app / Android 应用内置的第三方数据
+-------------------------------------------------------------------------------------------
+
+雾凇拼音 rime-ice — pinyin dictionaries used by the FreeDrop keyboard
+  Source:   https://github.com/iDvel/rime-ice  (files cn_dicts/*.dict.yaml, en_dicts/*.dict.yaml)
+  Pinned:   see crates/freedrop-ime/dict/SOURCE for the exact commit
+  License:  GPL-3.0-only
+  Copyright (C) iDvel and the rime-ice contributors
+
+  The keyboard does not ship the YAML files themselves but a binary index compiled from them
+  by crates/freedrop-ime (the `freedrop-dictc` tool). The YAML files at the pinned commit plus
+  that tool are the corresponding source of the compiled dictionary.
+  输入法内置的不是 YAML 原文，而是由 crates/freedrop-ime 里的 freedrop-dictc 编译出的二进制索引；
+  固定提交的 YAML 原文加上这个工具，就是编译后词库的对应源码。
+
+  rime-ice lists these upstream sources for its dictionaries (others/docs/Credits.md); their
+  terms as stated by rime-ice:
+  雾凇拼音自述的词库上游（others/docs/Credits.md），许可证按雾凇的标注：
+    - 通用规范汉字表 (Ministry of Education of the PRC)
+    - Unihan Database (Unicode, Inc.) — Unicode License v3
+    - 现代汉语常用词表 (国家语委)
+    - 华宇野风词库 — public domain
+    - rime-essay-simp (简化字八股文) — LGPL-3.0
+    - THUOCL 清华大学开放中文词库 (THUNLP) — MIT
+    - Tencent AI Lab Embedding Corpus for Chinese Words and Phrases — CC BY 3.0
+      (as stated by rime-ice; not verified against Tencent's own terms)
+
+-------------------------------------------------------------------------------------------
+Software dependencies / 软件依赖
+-------------------------------------------------------------------------------------------
+
+Rust crates, npm packages and Android libraries are pulled in by Cargo.lock,
+apps/desktop/package.json and the Gradle build. Their licenses (MIT, Apache-2.0, BSD-2/3-Clause,
+ISC, Zlib, MPL-2.0, Unicode-3.0, CC0, Unlicense and combinations of these) are all compatible
+with GPL-3.0. Each package carries its own license text.

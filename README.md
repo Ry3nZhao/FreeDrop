@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Ry3nZhao/FreeDrop/actions/workflows/ci.yml"><img src="https://github.com/Ry3nZhao/FreeDrop/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+  <a href="#许可证"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only"></a>
 </p>
 
 <p align="center"><b>中文</b> · <a href="README.en.md">English</a></p>
@@ -301,4 +301,7 @@ cargo test -p freedrop-clipboard --test x11                                     
 
 ## 许可证
 
-以 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可证发布，任选其一。
+以 [GNU 通用公共许可证第 3 版](LICENSE)（GPL-3.0-only）发布。
+
+Android 应用内置的输入法使用[雾凇拼音](https://github.com/iDvel/rime-ice)的词库（GPL-3.0-only），
+出处与第三方许可证见 [NOTICE](NOTICE)。
