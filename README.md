@@ -92,7 +92,7 @@ crates/
                    Discovery / Transport 接口、对外门面 Node 和事件流（不依赖任何界面或网络库）
   freedrop-net/    S1 的两个后端：mDNS 发现、QUIC 传输
   freedrop-clipboard/  各平台的系统剪贴板（Windows、X11、Wayland data-control、Android 的逻辑部分）和测试用的文件版假剪贴板
-  freedrop-ble/    蓝牙 LE 发现后端（Windows、Android；默认关闭，设置里可开）
+  freedrop-ble/    蓝牙 LE 发现后端（Windows、Linux、Android；默认关闭，设置里可开）
   freedrop-cli/    命令行工具 freedrop，用来不带界面地调通协议
 docs/PROTOCOL.md   协议说明
 docs/ANDROID.md    Android 端说明
@@ -274,8 +274,8 @@ cargo test -p freedrop-clipboard --test x11                                     
   续传前接收方要把已收到的内容读一遍算校验值，几 GB 时需要几秒到几十秒。
 - Android 端（`apps/desktop` 的 Android 目标）：已在一台真机上验证。系统的省电策略需要设为“无限制”，
   否则熄屏后应用会被冻结而离线；应用不在前台时发现会变慢。详见 `docs/ANDROID.md`。
-- 蓝牙 LE 发现有 Windows 和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
-  只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接（已在 Windows 和 Android 真机之间实测）。
+- 蓝牙 LE 发现有 Windows、Linux（BlueZ）和 Android 后端，默认关闭（“设置 → 蓝牙发现”可开），
+  只靠蓝牙看到的设备会经蓝牙问到对方的网络地址再连接（已在 Windows 和 Android 真机之间实测；Linux 后端尚未真机实测）。
   两台设备不在同一个网络里时，被问的一方临时建一个 Wi-Fi Direct 网络、发起方加入（`docs/PROTOCOL.md` 11.6）；
   Windows 目前只能建组、不能加入，所以只有“手机发给电脑”和手机之间能走通。
 - 图片剪贴板在 Android 与电脑之间尚未实测。

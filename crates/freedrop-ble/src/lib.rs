@@ -13,9 +13,10 @@
 //!   `Found` / `Lost` events.
 //! * [`gatt`] - the exchange that asks a device for its network address,
 //!   shared by all platforms.
-//! * [`BleDiscovery`] - the platform backend: WinRT on Windows; on Android
-//!   the [`bridge`] driven by the application's own radio (see
-//!   [`install_radio`]). Other platforms report that they are unsupported.
+//! * [`BleDiscovery`] - the platform backend: WinRT on Windows, BlueZ on
+//!   Linux; on Android the [`bridge`] driven by the application's own radio
+//!   (see [`install_radio`]). Other platforms report that they are
+//!   unsupported.
 //! * [`bridge`] - the backend for a radio that lives outside this crate.
 //!   Compiled everywhere so that its logic is tested on any machine.
 //! * [`control`] - switching a backend on and off and changing its expiry
@@ -42,9 +43,16 @@ mod android;
 #[cfg(target_os = "android")]
 pub use android::{BleDiscovery, install_radio};
 
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(target_os = "linux")]
+mod bluez;
+#[cfg(target_os = "linux")]
+mod bluez_gatt;
+#[cfg(target_os = "linux")]
+pub use bluez::BleDiscovery;
+
+#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
 pub use unsupported::BleDiscovery;
 
 /// Name of the address family used in `PeerAddr::Other` for devices seen

@@ -38,7 +38,7 @@
 - **Strangers need approval** — nothing from a device that is not yours touches the disk before you accept it.
 - **Direct and encrypted** — QUIC + TLS 1.3 with self-generated device keys; every transfer is checked as a whole.
 - **Resumable** — if a transfer is interrupted (network gone, the other side quit), sending the same files again continues where it stopped; a file changed in between is sent again in full.
-- **Optional Bluetooth LE discovery** (Windows, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
+- **Optional Bluetooth LE discovery** (Windows, Linux, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
 
 ## How it works
 
