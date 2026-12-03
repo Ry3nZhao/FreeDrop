@@ -3,8 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Transfer } from '../backend'
 import { useApp } from '../stores/app'
-import { formatBytes, hueFor } from '../utils/format'
+import { formatBytes } from '../utils/format'
 import BottomSheet from './BottomSheet.vue'
+import DeviceShape from './DeviceShape.vue'
 import Icon from './Icon.vue'
 
 const app = useApp()
@@ -28,11 +29,6 @@ const isText = computed(() => items.value.length > 0 && items.value.every((i) =>
 const total = computed(() => items.value.reduce((n, i) => n + i.size, 0))
 const visibleItems = computed(() => items.value.slice(0, 3))
 const hasThumb = computed(() => !!shown.value?.thumbnail)
-const mainIcon = computed(() => {
-  const first = items.value[0]
-  if (!first) return 'file'
-  return first.kind
-})
 
 function respond(accept: boolean) {
   const id = app.currentIncoming.value?.id
@@ -44,38 +40,33 @@ function respond(accept: boolean) {
   <BottomSheet :open="open" :dismissible="false">
     <div v-if="shown" class="incoming" :key="shown.id">
       <div class="who">
-        <span class="disc" :style="{ '--h': hueFor(sender) }">
-          <Icon :name="peer?.kind ?? 'windows'" :size="26" />
-        </span>
+        <DeviceShape :kind="peer?.kind ?? 'unknown'" :trust="peer?.trust ?? 'stranger'" tone="warn" wave :size="52" />
         <div class="who-text">
-          <h2>{{ isText ? t('incoming.textTitle', { name: sender }) : t('incoming.title', { name: sender }) }}</h2>
+          <h2 class="ellipsis">{{ t('incoming.title', { name: sender }) }}</h2>
           <p class="muted">
-            {{ t('incoming.summary', items.length) }} · {{ formatBytes(total) }}
+            {{ isText ? t('incoming.text') : t('incoming.summary', items.length) }}<template v-if="!isText"> · {{ formatBytes(total) }}</template>
           </p>
         </div>
       </div>
 
-      <div class="preview" :class="{ thumb: hasThumb }">
-        <img v-if="hasThumb" :src="shown.thumbnail" alt="" />
-        <span v-else class="placeholder"><Icon :name="mainIcon" :size="34" /></span>
-      </div>
+      <div v-if="hasThumb" class="preview"><img :src="shown.thumbnail" alt="" /></div>
 
-      <ul class="list">
+      <ul class="list rows">
         <li v-for="(it, i) in visibleItems" :key="i">
           <Icon :name="it.kind" :size="16" />
-          <span class="ellipsis nm">{{ it.name }}</span>
-          <span class="muted sz">{{ it.kind === 'text' ? '' : formatBytes(it.size) }}</span>
+          <span class="nm" :class="isText ? 'text' : 'ellipsis'">{{ it.kind === 'text' ? it.text ?? it.name : it.name }}</span>
+          <span class="faint sz">{{ it.kind === 'text' ? '' : formatBytes(it.size) }}</span>
         </li>
-        <li v-if="items.length > visibleItems.length" class="muted more">
+        <li v-if="items.length > visibleItems.length" class="faint more">
           {{ t('incoming.more', { count: items.length - visibleItems.length }) }}
         </li>
       </ul>
 
       <div class="buttons">
         <button class="btn" @click="respond(false)">{{ t('incoming.decline') }}</button>
-        <button class="btn primary" @click="respond(true)">{{ t('incoming.accept') }}</button>
+        <button class="btn primary" @click="respond(true)"><Icon name="arrow-down" :size="16" />{{ t('incoming.accept') }}</button>
       </div>
-      <p v-if="app.incomingBacklog.value" class="queue muted">
+      <p v-if="app.incomingBacklog.value" class="queue faint">
         {{ t('incoming.queue', app.incomingBacklog.value) }}
       </p>
     </div>
@@ -87,87 +78,84 @@ function respond(accept: boolean) {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  animation: rise 0.25s ease;
 }
 .who {
   display: flex;
-  gap: 12px;
   align-items: center;
+  gap: 14px;
+  min-width: 0;
 }
 .who-text {
   min-width: 0;
 }
-.who-text h2 {
+.who h2 {
   font-size: 16px;
-  line-height: 1.3;
+  font-weight: 600;
 }
-.who-text p {
-  font-size: 13px;
-}
-.disc {
-  flex: none;
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: linear-gradient(145deg, hsl(var(--h) 72% 62%), hsl(calc(var(--h) + 38) 68% 46%));
+.who p {
+  font-size: 12.5px;
 }
 .preview {
-  height: 120px;
-  border-radius: 14px;
-  background: var(--surface-2);
+  border-radius: var(--r-l);
+  overflow: hidden;
+  border: var(--stroke) solid var(--line);
+  background: var(--panel);
+  max-height: 180px;
   display: grid;
   place-items: center;
-  overflow: hidden;
-  color: var(--text-2);
 }
-.preview.thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+.preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
 }
 .list {
   list-style: none;
   margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  padding: 0 12px;
+  border-radius: var(--r-l);
+  border: var(--stroke) solid var(--line);
+  background: var(--card);
 }
 .list li {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 10px;
+  min-height: 38px;
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--ink-2);
 }
 .nm {
   flex: 1;
   min-width: 0;
+  color: var(--ink);
+}
+.nm.text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 7.5em;
+  overflow: hidden;
 }
 .sz {
   font-size: 12px;
-  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 .more {
   font-size: 12px;
-  padding-left: 24px;
 }
+/* Accepting is the likely answer: it gets two thirds. */
 .buttons {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: 1fr 2fr;
+  gap: 8px;
 }
 .buttons .btn {
-  min-height: 44px;
+  min-height: 42px;
 }
 .queue {
   text-align: center;
   font-size: 12px;
-  margin-top: -4px;
-}
-@keyframes rise {
-  from { opacity: 0; transform: translateY(6px); }
 }
 </style>

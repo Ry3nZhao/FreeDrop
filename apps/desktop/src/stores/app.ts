@@ -16,7 +16,6 @@ import type {
 import { applyLanguage, i18n, resolveLocale } from '../i18n'
 import { enableBackHandling } from '../platform/back'
 import { installFileDrop } from '../platform/dnd'
-import { enableFluent } from '../platform/fluent'
 
 /** Turns whatever a Backend call rejected with ({ code, message } from the Rust side, or an Error) into text for the user. */
 export function describeError(e: unknown): string {
@@ -53,8 +52,6 @@ function createApp(backend: Backend) {
   const now = ref(Date.now())
   const platform = ref<Platform>('web')
   const isAndroid = computed(() => platform.value === 'android')
-  /** Windows: the UI follows the Windows 11 design (styles/fluent.css). */
-  const isFluent = computed(() => platform.value === 'windows')
   /** Android: shared into the app from another app, waiting for the user to pick a device. */
   const share = ref<PendingShare | null>(null)
   /** Android: permissions, background service, Shizuku. */
@@ -265,7 +262,6 @@ function createApp(backend: Backend) {
     platform.value = await backend.getPlatform().catch(() => 'web' as Platform)
     document.documentElement.dataset.platform = platform.value
     if (isAndroid.value) await initAndroid()
-    if (isFluent.value) await enableFluent(backend)
 
     const [s, st, vis, tr] = await Promise.all([
       backend.getSelf(),
@@ -298,7 +294,7 @@ function createApp(backend: Backend) {
     backend,
     // state
     self, devices, myDevices, transfers, visibility, settings, pairing, ready, now,
-    platform, isAndroid, isFluent, share, androidStatus,
+    platform, isAndroid, share, androidStatus,
     incomingQueue, receiveToasts, infoToasts, drag,
     // derived
     nearbyMine, nearbyOthers, currentIncoming, incomingBacklog,

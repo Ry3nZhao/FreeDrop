@@ -1,17 +1,13 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import type { Transfer } from '../backend'
+import DeviceShape from '../components/DeviceShape.vue'
 import Icon from '../components/Icon.vue'
 import { useApp } from '../stores/app'
 import { formatBytes, relativeTime } from '../utils/format'
 
 const app = useApp()
 const { t, locale } = useI18n()
-
-function title(tr: Transfer): string {
-  const name = app.peerName(tr)
-  return tr.direction === 'send' ? t('history.sentTo', { name }) : t('history.receivedFrom', { name })
-}
 
 function summary(tr: Transfer): string {
   const first = tr.items[0]
@@ -29,6 +25,21 @@ function when(tr: Transfer): string {
   return tr.createdAt ? relativeTime(tr.createdAt, locale.value, app.now.value) : ''
 }
 
+const fraction = (tr: Transfer) => (tr.bytesTotal > 0 ? Math.min(1, tr.bytesDone / tr.bytesTotal) : 0)
+
+/** The peer's shape fills the same way the avatar on the Nearby page does. */
+function look(tr: Transfer) {
+  switch (tr.state) {
+    case 'transferring': return { level: fraction(tr), tone: 'acc' as const }
+    case 'waiting': return { level: 0, tone: 'warn' as const, wave: true }
+    case 'done': return { level: 1, tone: 'acc' as const }
+    default: return { level: Math.max(fraction(tr), 0.3), tone: 'bad' as const, hatched: true }
+  }
+}
+const peer = (tr: Transfer) => app.deviceById(tr.peerId)
+/** A stopped transfer whose arrived part is kept: show how far it got. */
+const partial = (tr: Transfer) => tr.state === 'failed' && !!tr.resumable
+
 const active = (tr: Transfer) => tr.state === 'waiting' || tr.state === 'transferring'
 const percent = (tr: Transfer) => (tr.bytesTotal > 0 ? Math.min(100, Math.floor((tr.bytesDone / tr.bytesTotal) * 100)) : 0)
 </script>
@@ -38,43 +49,63 @@ const percent = (tr: Transfer) => (tr.bytesTotal > 0 ? Math.min(100, Math.floor(
     <h1 class="page-title">{{ t('history.title') }}</h1>
 
     <div v-if="app.transfers.value.length === 0" class="empty">
-      <Icon name="history" :size="40" />
+      <span class="lines" aria-hidden="true"><i /><i /><i /></span>
       <h2>{{ t('history.empty') }}</h2>
       <p class="muted">{{ t('history.emptyBody') }}</p>
     </div>
 
-    <TransitionGroup v-else name="row" tag="ul" class="list">
-      <li v-for="tr in app.transfers.value" :key="tr.id" class="row card">
-        <span class="dir" :class="tr.direction"><Icon :name="tr.direction === 'send' ? 'arrow-up' : 'arrow-down'" :size="18" /></span>
+    <TransitionGroup v-else name="row" tag="ul" class="list card rows">
+      <li v-for="tr in app.transfers.value" :key="tr.id" class="row">
+        <DeviceShape
+          :kind="peer(tr)?.kind ?? 'unknown'"
+          :trust="peer(tr)?.trust ?? 'known'"
+          :size="36"
+          v-bind="look(tr)"
+        />
         <div class="main">
-          <strong class="ellipsis">{{ title(tr) }}</strong>
-          <span class="sub ellipsis muted">{{ summary(tr) }}</span>
-          <div v-if="active(tr)" class="bar"><span :class="{ wait: tr.state === 'waiting' }" :style="{ width: tr.state === 'waiting' ? '' : `${percent(tr)}%` }" /></div>
+          <div class="head">
+            <Icon :name="tr.direction === 'send' ? 'arrow-up' : 'arrow-down'" :size="13" class="dir" />
+            <strong class="ellipsis">{{ app.peerName(tr) }}</strong>
+            <span v-if="tr.direct" class="direct-tag" :title="t('status.directHint')"><Icon name="direct" :size="10" />{{ t('status.direct') }}</span>
+          </div>
+          <span class="sub ellipsis muted" :title="summary(tr)">{{ summary(tr) }}</span>
+          <div v-if="active(tr) || partial(tr)" class="bar" :class="{ hatch: partial(tr), wait: tr.state === 'waiting' }">
+            <span :style="{ width: tr.state === 'waiting' ? '' : `${percent(tr)}%` }" />
+          </div>
         </div>
         <div class="side">
           <span class="state" :class="tr.state">
-            <template v-if="tr.state === 'transferring'">{{ percent(tr) }}%</template>
-            <template v-else>{{ t(`status.${tr.state === 'waiting' ? 'waiting' : tr.state}`) }}</template>
+            <template v-if="tr.state === 'transferring' || partial(tr)">{{ percent(tr) }}%</template>
+            <template v-else>{{ t(`status.${tr.state}`) }}</template>
           </span>
-          <span class="when muted">{{ when(tr) }}</span>
+          <span class="when faint">{{ when(tr) }}</span>
         </div>
         <button
           v-if="canResend(tr)"
-          class="reveal"
+          class="act primary"
           :title="t('history.resendHint')"
           :aria-label="t('history.resend')"
           @click="app.resendTransfer(tr.id)"
         >
-          <Icon name="send" :size="17" />
+          <Icon name="resume" :size="15" />
         </button>
         <button
-          v-if="tr.direction === 'receive' && tr.state === 'done' && tr.items.some((i) => i.kind !== 'text')"
-          class="reveal"
+          v-else-if="active(tr)"
+          class="act"
+          :title="t('status.cancel')"
+          :aria-label="t('status.cancel')"
+          @click="app.cancelTransfer(tr.id)"
+        >
+          <Icon name="x" :size="15" />
+        </button>
+        <button
+          v-else-if="tr.direction === 'receive' && tr.state === 'done' && tr.items.some((i) => i.kind !== 'text')"
+          class="act"
           :title="t('toast.reveal')"
           :aria-label="t('toast.reveal')"
           @click="app.revealTransfer(tr.id)"
         >
-          <Icon name="folder" :size="17" />
+          <Icon name="folder" :size="15" />
         </button>
       </li>
     </TransitionGroup>
@@ -82,131 +113,154 @@ const percent = (tr: Transfer) => (tr.bytesTotal > 0 ? Math.min(100, Math.floor(
 </template>
 
 <style scoped>
-.page {
-  height: 100%;
-  overflow-y: auto;
-  padding: 14px;
-}
-.page-title {
-  font-size: 20px;
-  margin: 0 4px 12px;
-}
 .list {
   list-style: none;
   margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  padding: 0 12px;
 }
 .row {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 12px;
-}
-.dir {
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-}
-.dir.send {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.dir.receive {
-  background: var(--success-soft);
-  color: var(--success);
+  padding: 12px 0;
+  min-width: 0;
 }
 .main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 1px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.head strong {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.head .direct-tag {
+  color: var(--acc);
+}
+.dir {
+  color: var(--ink-3);
 }
 .sub {
-  font-size: 12.5px;
+  font-size: 12px;
+}
+.bar {
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background-color: var(--line);
+  overflow: hidden;
+}
+.bar span {
+  display: block;
+  height: 100%;
+  background: var(--acc);
+  transition: width 0.3s var(--ease);
+}
+.bar.hatch {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 var(--stroke) var(--line-strong);
+}
+.bar.hatch span {
+  background: var(--bad);
+}
+.bar.wait span {
+  width: 30%;
+  background: var(--warn);
+  animation: slide 1.4s ease-in-out infinite;
 }
 .side {
   flex: none;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  font-size: 12px;
+  gap: 1px;
+  font-size: 11.5px;
 }
 .state {
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
+.state.transferring,
 .state.done {
-  color: var(--success);
+  color: var(--acc);
 }
-.state.declined,
+.state.waiting {
+  color: var(--warn);
+}
 .state.failed,
-.state.cancelled {
-  color: var(--danger);
+.state.declined {
+  color: var(--bad);
 }
-.state.waiting,
-.state.transferring {
-  color: var(--accent);
-}
-.reveal {
+.act {
   flex: none;
-  padding: 7px;
-  border-radius: 9px;
-  color: var(--text-2);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  border: var(--stroke) solid var(--line-strong);
+  transition: background 0.15s, color 0.15s;
 }
-.reveal:hover {
-  background: var(--surface-2);
-  color: var(--text);
+.act:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
-.bar {
-  margin-top: 5px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--surface-2);
-  overflow: hidden;
-}
-.bar span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  transition: width 0.15s linear;
-}
-.bar span.wait {
-  width: 30%;
-  animation: slide 1.2s ease-in-out infinite alternate;
+.act.primary {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: var(--acc-fg);
 }
 .empty {
+  text-align: center;
+  padding: 72px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  text-align: center;
-  padding: 70px 24px;
-  color: var(--text-2);
+  gap: 8px;
 }
 .empty h2 {
-  color: var(--text);
-  font-size: 16px;
-  margin-top: 6px;
+  font-size: 15px;
+  font-weight: 600;
 }
+.empty p {
+  font-size: 12.5px;
+}
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.lines i {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+.lines i:nth-child(1) { width: 56px; }
+.lines i:nth-child(2) { width: 40px; }
+.lines i:nth-child(3) { width: 24px; background: var(--acc); }
 .row-enter-active,
 .row-leave-active {
-  transition: transform 0.3s ease, opacity 0.25s ease;
-}
-.row-move {
-  transition: transform 0.3s ease;
+  transition: opacity 0.25s, transform 0.25s var(--ease);
 }
 .row-enter-from,
 .row-leave-to {
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(-6px);
 }
 @keyframes slide {
-  from { transform: translateX(0); }
-  to { transform: translateX(230%); }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
 }
 </style>

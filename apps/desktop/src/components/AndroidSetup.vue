@@ -106,7 +106,7 @@ const shizuku = computed(() => {
   padding: 12px 14px;
 }
 .row + .row {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
 }
 .grow {
   flex: 1;
@@ -122,20 +122,20 @@ const shizuku = computed(() => {
   font-size: 12.5px;
 }
 .state.ok {
-  color: var(--success);
+  color: var(--acc);
 }
 .state.warn {
   color: var(--warn);
 }
 .state.muted {
-  color: var(--text-2);
+  color: var(--ink-2);
 }
 .btn {
   flex-shrink: 0;
 }
 .more {
   align-self: flex-start;
-  color: var(--accent);
+  color: var(--acc);
   font-size: 12.5px;
   font-weight: 600;
   padding: 4px 0;
@@ -145,12 +145,12 @@ const shizuku = computed(() => {
   align-items: stretch;
   gap: 8px;
   font-size: 12.5px;
-  background: var(--surface-2);
+  background: var(--panel);
   user-select: text;
   -webkit-user-select: text;
 }
 .error {
-  color: var(--danger);
+  color: var(--bad);
   font-size: 12.5px;
 }
 </style>

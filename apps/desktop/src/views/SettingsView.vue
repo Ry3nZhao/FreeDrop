@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import type { BleMode, ClipboardStatus, LanguageSetting } from '../backend'
 import AndroidSetup from '../components/AndroidSetup.vue'
 import Toggle from '../components/Toggle.vue'
+import VisibilitySwitch from '../components/VisibilitySwitch.vue'
 import Icon from '../components/Icon.vue'
 import { useApp } from '../stores/app'
 import { relativeTime } from '../utils/format'
@@ -32,6 +33,9 @@ async function changeDir() {
 }
 
 const version = '0.1.0'
+
+const bleModes: BleMode[] = ['off', 'window', 'always']
+const bleKey = { off: 'bleOff', window: 'bleWindow', always: 'bleAlways' } as const
 
 async function setBleMode(mode: BleMode) {
   await app.updateSettings({ ble: mode })
@@ -92,7 +96,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
   <div v-if="app.settings.value" class="page">
     <h1 class="page-title">{{ t('settings.title') }}</h1>
 
-    <section class="card group">
+    <section class="card group rows">
       <div class="item col">
         <label for="dn" class="label">{{ t('settings.deviceName') }}</label>
         <input
@@ -108,29 +112,95 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
       <div class="item">
         <div class="grow">
           <span class="label">{{ t('settings.downloadDir') }}</span>
-          <span class="muted hint ellipsis path" :title="app.settings.value.downloadDir">{{ app.settings.value.downloadDir }}</span>
-          <span v-if="app.isAndroid.value" class="muted hint">{{ t('android.downloadHint') }}</span>
+          <span class="hint faint ellipsis path" :title="app.settings.value.downloadDir">{{ app.settings.value.downloadDir }}</span>
+          <span v-if="app.isAndroid.value" class="hint faint">{{ t('android.downloadHint') }}</span>
         </div>
-        <button v-if="!app.isAndroid.value" class="btn" @click="changeDir"><Icon name="folder" :size="16" />{{ t('settings.change') }}</button>
+        <button v-if="!app.isAndroid.value" class="btn" @click="changeDir"><Icon name="folder" :size="15" />{{ t('settings.change') }}</button>
       </div>
     </section>
 
-    <section class="card group">
+    <h2 class="section-title">{{ t('settings.receiving') }}</h2>
+    <section class="card group rows">
+      <div class="item col">
+        <span class="label">{{ t('vis.title') }}</span>
+        <VisibilitySwitch labels class="wide" />
+        <span class="hint faint">{{ t(`vis.${app.visibility.value.mode}Desc`) }}</span>
+      </div>
+
       <div class="item">
-        <span class="label grow">{{ t('settings.clipboard') }}</span>
+        <div class="grow">
+          <span class="label">{{ t('settings.clipboard') }}</span>
+          <span v-if="clipLine" class="hint state" :class="clipLine.tone"><i class="dot" />{{ clipLine.text }}</span>
+          <span v-if="clipNoDevices" class="hint faint">{{ t('settings.clipNoDevices') }}</span>
+          <span v-if="clipAndroid" class="hint faint">{{ clipAndroid }}</span>
+        </div>
         <Toggle
           :model-value="app.settings.value.clipboardSync"
           :label="t('settings.clipboard')"
           @update:model-value="app.updateSettings({ clipboardSync: $event })"
         />
       </div>
-      <div v-if="clipLine" class="item clip-status" :class="clipLine.tone">
-        <div class="grow">
-          <span class="hint">{{ clipLine.text }}</span>
-          <span v-if="clipNoDevices" class="hint muted">{{ t('settings.clipNoDevices') }}</span>
-          <span v-if="clipAndroid" class="hint muted">{{ clipAndroid }}</span>
+    </section>
+
+    <template v-if="app.settings.value.bleSupported">
+      <h2 class="section-title">{{ t('settings.discovery') }}</h2>
+      <section class="card group rows">
+        <div class="item col">
+          <span id="ble-label" class="label">{{ t('settings.ble') }}</span>
+          <div class="seg" role="radiogroup" aria-labelledby="ble-label">
+            <span class="thumb" :style="{ transform: `translateX(${bleModes.indexOf(app.settings.value.ble) * 100}%)` }" :class="{ off: app.settings.value.ble === 'off' }" />
+            <button
+              v-for="m in bleModes"
+              :key="m"
+              role="radio"
+              :aria-checked="app.settings.value.ble === m"
+              :class="{ on: app.settings.value.ble === m }"
+              @click="setBleMode(m)"
+            >
+              {{ t(`settings.${bleKey[m]}`) }}
+            </button>
+          </div>
+          <span class="hint faint">{{ t('settings.bleHint') }}</span>
         </div>
-      </div>
+        <div v-if="bleProblem" class="item">
+          <span class="hint state warn grow"><i class="dot" />{{ bleProblem === 'permission' ? t('settings.blePermission') : t('settings.bleRadioOff') }}</span>
+          <button v-if="bleProblem === 'permission'" class="btn" @click="app.androidAction('bluetooth')">{{ t('android.allow') }}</button>
+        </div>
+        <div v-if="app.settings.value.ble !== 'off'" class="item">
+          <label for="ble-expiry" class="label grow">{{ t('settings.bleExpiry') }}</label>
+          <select
+            id="ble-expiry"
+            class="field"
+            :value="app.settings.value.bleExpiry"
+            @change="app.updateSettings({ bleExpiry: Number(($event.target as HTMLSelectElement).value) })"
+          >
+            <option :value="15">{{ t('settings.bleExpirySeconds', { n: 15 }) }}</option>
+            <option :value="30">{{ t('settings.bleExpirySeconds', { n: 30 }) }}</option>
+            <option :value="60">{{ t('settings.bleExpirySeconds', { n: 60 }) }}</option>
+            <option :value="0">{{ t('settings.bleExpiryNever') }}</option>
+          </select>
+        </div>
+      </section>
+    </template>
+
+    <template v-if="app.isAndroid.value">
+      <h2 class="section-title">{{ t('android.section') }}</h2>
+      <section class="card group rows">
+        <div class="item">
+          <div class="grow">
+            <span class="label">{{ t('android.background') }}</span>
+            <span class="hint faint">{{ t('android.backgroundHint') }}</span>
+          </div>
+          <span class="hint state" :class="app.androidStatus.value?.backgroundRunning ? 'ok' : ''">
+            <i class="dot" />{{ app.androidStatus.value?.backgroundRunning ? t('android.backgroundOn') : t('android.backgroundOff') }}
+          </span>
+        </div>
+        <AndroidSetup full />
+      </section>
+    </template>
+
+    <h2 class="section-title">{{ t('settings.general') }}</h2>
+    <section class="card group rows">
       <!-- Launch at login and the tray are desktop features. -->
       <div v-if="!app.isAndroid.value" class="item">
         <span class="label grow">{{ t('settings.autostart') }}</span>
@@ -140,66 +210,11 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
           @update:model-value="app.updateSettings({ autostart: $event })"
         />
       </div>
-    </section>
-
-    <section v-if="app.settings.value.bleSupported" class="card group">
-      <div class="item">
-        <label for="ble" class="label grow">{{ t('settings.ble') }}</label>
-        <select
-          id="ble"
-          class="field select"
-          :value="app.settings.value.ble"
-          @change="setBleMode(($event.target as HTMLSelectElement).value as BleMode)"
-        >
-          <option value="off">{{ t('settings.bleOff') }}</option>
-          <option value="window">{{ t('settings.bleWindow') }}</option>
-          <option value="always">{{ t('settings.bleAlways') }}</option>
-        </select>
-      </div>
-      <div v-if="bleProblem" class="item clip-status warn">
-        <div class="grow">
-          <span class="hint">{{ bleProblem === 'permission' ? t('settings.blePermission') : t('settings.bleRadioOff') }}</span>
-        </div>
-        <button v-if="bleProblem === 'permission'" class="btn" @click="app.androidAction('bluetooth')">{{ t('android.allow') }}</button>
-      </div>
-      <div v-if="app.settings.value.ble !== 'off'" class="item">
-        <label for="ble-expiry" class="label grow">{{ t('settings.bleExpiry') }}</label>
-        <select
-          id="ble-expiry"
-          class="field select"
-          :value="app.settings.value.bleExpiry"
-          @change="app.updateSettings({ bleExpiry: Number(($event.target as HTMLSelectElement).value) })"
-        >
-          <option :value="15">{{ t('settings.bleExpirySeconds', { n: 15 }) }}</option>
-          <option :value="30">{{ t('settings.bleExpirySeconds', { n: 30 }) }}</option>
-          <option :value="60">{{ t('settings.bleExpirySeconds', { n: 60 }) }}</option>
-          <option :value="0">{{ t('settings.bleExpiryNever') }}</option>
-        </select>
-      </div>
-    </section>
-
-    <template v-if="app.isAndroid.value">
-      <h2 class="section-title">{{ t('android.section') }}</h2>
-      <section class="card group">
-        <div class="item">
-          <div class="grow">
-            <span class="label">{{ t('android.background') }}</span>
-            <span class="muted hint">{{ t('android.backgroundHint') }}</span>
-            <span class="hint" :class="app.androidStatus.value?.backgroundRunning ? 'on' : 'muted'">
-              {{ app.androidStatus.value?.backgroundRunning ? t('android.backgroundOn') : t('android.backgroundOff') }}
-            </span>
-          </div>
-        </div>
-        <AndroidSetup full />
-      </section>
-    </template>
-
-    <section class="card group">
       <div class="item">
         <label for="lang" class="label grow">{{ t('settings.language') }}</label>
         <select
           id="lang"
-          class="field select"
+          class="field"
           :value="app.settings.value.language"
           @change="app.updateSettings({ language: ($event.target as HTMLSelectElement).value as LanguageSetting })"
         >
@@ -210,11 +225,11 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
       </div>
       <div class="item">
         <span class="label grow">{{ t('settings.appearance') }}</span>
-        <span class="muted">{{ t('settings.themeFollow') }}</span>
+        <span class="faint small">{{ t('settings.themeFollow') }}</span>
       </div>
     </section>
 
-    <p class="about muted">
+    <p class="about faint">
       FreeDrop · {{ t('settings.version', { version }) }}<br />
       <template v-if="app.backend.kind === 'mock'">{{ t('settings.backendMock') }}</template>
     </p>
@@ -222,82 +237,112 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 </template>
 
 <style scoped>
-.page {
-  height: 100%;
-  overflow-y: auto;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-/* The page scrolls; its sections must keep their height instead of being squeezed. */
-.page > * {
-  flex-shrink: 0;
-}
-.page-title {
-  font-size: 20px;
-  margin: 0 4px;
+.section-title {
+  margin: 20px 0 8px;
 }
 .group {
-  overflow: hidden;
+  padding: 0 14px;
 }
 .item {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
-}
-.item + .item {
-  border-top: 1px solid var(--border);
+  padding: 12px 0;
+  min-height: 52px;
+  min-width: 0;
 }
 .item.col {
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 8px;
 }
 .grow {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 2px;
 }
 .label {
-  font-weight: 600;
+  font-weight: 500;
 }
 .hint {
+  font-size: 12px;
+}
+.small {
   font-size: 12.5px;
 }
 .path {
-  max-width: 100%;
+  direction: rtl;
+  text-align: left;
 }
-.field {
-  font: inherit;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 8px 10px;
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
 }
-.select {
-  min-width: 140px;
+.state .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex: none;
 }
-.clip-status {
-  padding-top: 8px;
-  padding-bottom: 8px;
-  background: var(--surface-2);
+.state.ok {
+  color: var(--acc);
 }
-.clip-status.ok .hint:first-child {
-  color: var(--success);
+.state.ok .dot {
+  background: var(--acc);
 }
-.hint.on {
-  color: var(--success);
-}
-.clip-status.warn .hint:first-child {
+.state.warn {
   color: var(--warn);
+}
+.state.warn .dot {
+  background: var(--warn);
+}
+.wide {
+  width: 100%;
+}
+.seg {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--card);
+  overflow: hidden;
+}
+.seg .thumb {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(100% / 3);
+  background: var(--acc);
+  transition: transform 0.25s var(--ease), background 0.2s;
+}
+.seg .thumb.off {
+  background: var(--ink-2);
+}
+.seg button {
+  position: relative;
+  height: 32px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: color 0.2s;
+}
+.seg button.on {
+  color: var(--acc-fg);
+}
+.seg:has(.thumb.off) button.on {
+  color: var(--bg);
+}
+html[data-platform='android'] .seg button {
+  height: 38px;
 }
 .about {
   text-align: center;
-  font-size: 12px;
-  padding: 6px 0 2px;
+  font-size: 11.5px;
+  margin-top: 24px;
 }
 </style>

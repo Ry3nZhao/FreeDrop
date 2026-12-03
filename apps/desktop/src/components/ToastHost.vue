@@ -58,7 +58,7 @@ async function copyText(text: string) {
         </template>
 
         <template v-else>
-          <span class="ico"><Icon name="arrow-down" :size="18" /></span>
+          <span class="ico level" :style="{ '--level': pct(r.bytesDone, r.bytesTotal) / 100 }"><Icon name="arrow-down" :size="16" /></span>
           <div class="body">
             <strong class="ellipsis">{{ t('toast.receiving', { name: app.peerName(r) }) }}</strong>
             <div class="bar"><span :style="{ width: `${pct(r.bytesDone, r.bytesTotal)}%` }" /></div>
@@ -90,35 +90,53 @@ async function copyText(text: string) {
 }
 .toast {
   pointer-events: auto;
-  width: min(100%, 420px);
+  width: min(100%, 400px);
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 10px 10px 12px;
-  box-shadow: var(--shadow);
+  padding: 9px 8px 9px 10px;
+  box-shadow: var(--shadow-overlay);
+  font-size: 13px;
 }
 .toast.info {
   justify-content: center;
   padding: 9px 14px;
-  font-size: 13px;
+  background: var(--ink);
+  color: var(--bg);
+  border-color: transparent;
 }
 .ico {
+  position: relative;
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--accent-soft);
-  color: var(--accent);
+  overflow: hidden;
+  background: var(--acc-soft);
+  color: var(--acc);
 }
 .ico.ok {
-  background: var(--success-soft);
-  color: var(--success);
+  background: var(--acc);
+  color: var(--acc-fg);
 }
 .ico.bad {
-  background: var(--danger-soft);
-  color: var(--danger);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+/* Receiving: the circle fills from the bottom, like the device shapes. */
+.ico.level::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 0;
+  height: calc(var(--level) * 100%);
+  background: var(--acc);
+  opacity: 0.35;
+  transition: height 0.3s var(--ease);
+}
+.ico :deep(.icon) {
+  position: relative;
 }
 .body {
   flex: 1;
@@ -127,59 +145,63 @@ async function copyText(text: string) {
   flex-direction: column;
   gap: 2px;
 }
+.body strong {
+  font-weight: 600;
+}
 .sub {
   font-size: 12px;
-  color: var(--text-2);
+  color: var(--ink-2);
 }
 .link {
   flex: none;
-  color: var(--accent);
+  color: var(--acc);
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12.5px;
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--r-m);
 }
 .link:hover {
-  background: var(--accent-soft);
+  background: var(--acc-soft);
 }
 .x {
   flex: none;
-  color: var(--text-2);
-  padding: 6px;
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-m);
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
 }
 .x:hover {
-  background: var(--surface-2);
-}
-.pct {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  flex: none;
-  padding-right: 4px;
+  background: var(--hover);
+  color: var(--ink);
 }
 .bar {
-  height: 4px;
+  height: 3px;
   border-radius: 2px;
-  background: var(--surface-2);
+  background: var(--line);
   overflow: hidden;
   margin-top: 4px;
 }
 .bar span {
   display: block;
   height: 100%;
-  background: var(--accent);
-  transition: width 0.15s linear;
+  background: var(--acc);
+  transition: width 0.3s var(--ease);
+}
+.pct {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding-right: 6px;
 }
 .toast-enter-active,
 .toast-leave-active {
-  transition: transform 0.28s cubic-bezier(0.25, 1, 0.4, 1), opacity 0.2s ease;
-}
-.toast-move {
-  transition: transform 0.25s ease;
+  transition: opacity 0.2s, transform 0.25s var(--ease);
 }
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(-14px) scale(0.97);
+  transform: translateY(-8px);
 }
 </style>
