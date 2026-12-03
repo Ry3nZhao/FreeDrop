@@ -81,6 +81,16 @@ impl Engine {
         }
     }
 
+    /// An engine over dictionary layers that are already open.
+    pub fn from_layers(layers: Vec<Lexicon>, user: UserDict) -> Self {
+        assert!(!layers.is_empty(), "an engine needs a dictionary");
+        Engine {
+            layers,
+            user,
+            learning: true,
+        }
+    }
+
     /// Switches to other layers of the same dictionary (another size), keeping what was learned.
     pub fn set_layers(&mut self, layers: Vec<Lexicon>) -> io::Result<()> {
         let same = layers

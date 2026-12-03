@@ -1,0 +1,248 @@
+//! The keyboard driven like the shell drives it: window, input field, touches at key centres,
+//! timers, query answers. Checks the edits it asks for.
+
+use std::path::PathBuf;
+
+use freedrop_keyboard::frame::{self, Action, Frame};
+use freedrop_keyboard::keyboard::{TOUCH_DOWN, TOUCH_UP};
+use freedrop_keyboard::{Keyboard, Window};
+
+const CHARS: &str = "---\nname: c\n...\n你\tni\t100\n好\thao\t90\n号\thao\t50\n中\tzhong\t80\n国\tguo\t70\n我\two\t95\n们\tmen\t60\n";
+const WORDS: &str = "---\nname: w\n...\n你好\tni hao\t80\n中国\tzhong guo\t70\n我们\two men\t60\n";
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("fdkb-t-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn phone() -> Window {
+    Window {
+        width: 1080.0,
+        height: 2400.0,
+        density: 3.0,
+        font_scale: 1.0,
+        inset_left: 0.0,
+        inset_right: 0.0,
+        inset_bottom: 0.0,
+        hinge: None,
+        night: false,
+    }
+}
+
+struct T {
+    kb: Keyboard,
+    time: i64,
+    dir: PathBuf,
+}
+
+impl T {
+    fn new(name: &str) -> T {
+        let d = dir(name);
+        let mut c = freedrop_ime::compile::Compiler::new();
+        c.add_yaml(CHARS).unwrap();
+        c.add_yaml(WORDS).unwrap();
+        let (layers, _) = c.build_layers(&[1, 2]).unwrap();
+        std::fs::write(d.join("base.lex"), &layers[0]).unwrap();
+        std::fs::write(d.join("ext.lex"), &layers[1]).unwrap();
+        let mut kb = Keyboard::new(&d, &d, "zh");
+        let f = kb.window(phone());
+        assert!(f.actions.contains(&Action::LoadDictionary));
+        assert_eq!(kb.wanted_layers(), &["base.lex", "ext.lex"]);
+        let paths: Vec<PathBuf> = kb.wanted_layers().iter().map(|n| d.join(n)).collect();
+        let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+        kb.install(freedrop_ime::open_layers(&refs).unwrap())
+            .unwrap();
+        kb.refresh();
+        T {
+            kb,
+            time: 1000,
+            dir: d,
+        }
+    }
+
+    fn start(&mut self, input_type: u32, options: u32) -> Frame {
+        self.kb.start_input(input_type, options, false)
+    }
+
+    fn centre(&self, label: &str) -> (f32, f32) {
+        let n = self.kb.nodes();
+        let node = n
+            .iter()
+            .find(|n| n.label == label)
+            .unwrap_or_else(|| panic!("no key {label}"));
+        (
+            (node.rect[0] + node.rect[2]) / 2.0,
+            (node.rect[1] + node.rect[3]) / 2.0,
+        )
+    }
+
+    /// Taps a key; returns the actions of the touch-up frame (and of the touch-down frame).
+    fn tap(&mut self, label: &str) -> Vec<Action> {
+        let (x, y) = self.centre(label);
+        self.time += 120;
+        let mut acts = self
+            .kb
+            .touch_event(TOUCH_DOWN, 0, x, y, x, y, self.time)
+            .actions;
+        self.time += 60;
+        acts.extend(
+            self.kb
+                .touch_event(TOUCH_UP, 0, x, y, x, y, self.time)
+                .actions,
+        );
+        acts.retain(|a| !matches!(a, Action::Haptic(_)));
+        acts
+    }
+
+    fn type_letters(&mut self, s: &str) -> Vec<Action> {
+        let mut all = Vec::new();
+        for c in s.chars() {
+            all.extend(self.tap(&c.to_string()));
+        }
+        all
+    }
+}
+
+fn commits(acts: &[Action]) -> Vec<String> {
+    acts.iter()
+        .filter_map(|a| match a {
+            Action::Commit(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const TEXT: u32 = 1;
+
+#[test]
+fn pinyin_space_takes_the_first_candidate() {
+    let mut t = T::new("space");
+    t.start(TEXT, 0);
+    let acts = t.type_letters("nihao");
+    assert_eq!(acts.last(), Some(&Action::Composing("ni hao".into())));
+    let acts = t.tap("空格");
+    assert_eq!(commits(&acts), vec!["你好"]);
+    // Predictions are not available in this tiny dictionary; the bar goes idle with its tools.
+}
+
+#[test]
+fn delete_right_after_space_brings_the_letters_back() {
+    let mut t = T::new("undo");
+    t.start(TEXT, 0);
+    t.type_letters("nihao");
+    t.tap("空格");
+    let acts = t.tap("删除");
+    assert_eq!(acts, vec![Action::QueryTextBefore { id: 1, n: 2 }]);
+    let f = t.kb.answer(1, Some("你好"), false);
+    assert_eq!(f.actions[0], Action::DeleteBefore(2));
+    assert_eq!(f.actions[1], Action::Composing("ni hao".into()));
+    // If the text before the cursor is something else, it is an ordinary delete.
+    t.tap("空格");
+    t.tap("删除");
+    let f = t.kb.answer(1, Some("xx"), false);
+    assert!(f.actions.contains(&Action::Backspace));
+}
+
+#[test]
+fn enter_types_the_letters_and_candidates_can_be_picked() {
+    let mut t = T::new("enter");
+    t.start(TEXT, 0);
+    t.type_letters("zhongguo");
+    assert_eq!(commits(&t.tap("换行")), vec!["zhongguo"]);
+    t.type_letters("wo");
+    let f = t.kb.bar(0, 0);
+    assert_eq!(commits(&f.actions), vec!["我"]);
+}
+
+#[test]
+fn double_space_types_a_full_stop() {
+    let mut t = T::new("double");
+    t.start(TEXT, 0);
+    assert_eq!(commits(&t.tap("空格")), vec![" "]);
+    let acts = t.tap("空格");
+    assert_eq!(acts, vec![Action::QueryTextBefore { id: 2, n: 2 }]);
+    let f = t.kb.answer(2, Some("好 "), false);
+    assert_eq!(f.actions[0], Action::DeleteBefore(1));
+    assert_eq!(commits(&f.actions), vec!["。"]);
+}
+
+#[test]
+fn password_fields_type_plain_letters_and_have_no_globe_effect() {
+    let mut t = T::new("password");
+    // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
+    t.start(TEXT | 0x80, 0);
+    let acts = t.type_letters("ab");
+    assert_eq!(commits(&acts), vec!["a", "b"]);
+}
+
+#[test]
+fn long_press_types_the_digit_and_delete_repeats() {
+    let mut t = T::new("long");
+    t.start(TEXT, 0);
+    let (x, y) = t.centre("q");
+    let f = t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 5000);
+    assert_eq!(f.wake_at, 5000 + 380);
+    let f = t.kb.tick(5380);
+    assert_eq!(commits(&f.actions), vec!["1"]);
+    let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, 5400);
+    assert!(commits(&f.actions).is_empty());
+
+    let (x, y) = t.centre("删除");
+    let f = t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 6000);
+    assert!(f.actions.contains(&Action::Backspace));
+    assert_eq!(f.wake_at, 6380);
+    let f = t.kb.tick(6400);
+    assert!(f.actions.contains(&Action::Backspace));
+    assert_eq!(f.wake_at, 6470);
+    let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, 6450);
+    assert_eq!(f.wake_at, -1);
+}
+
+#[test]
+fn the_enter_key_performs_the_editor_action() {
+    let mut t = T::new("action");
+    // IME_ACTION_SEND
+    t.start(TEXT, 4);
+    let acts = t.tap("发送");
+    assert_eq!(acts, vec![Action::EditorAction(4)]);
+}
+
+#[test]
+fn floating_tool_moves_the_keyboard_into_a_full_window() {
+    let mut t = T::new("float");
+    t.start(TEXT, 0);
+    let f = t.kb.bar(2, frame::TOOL_FLOAT as i32);
+    let l = f.layout.unwrap();
+    assert!(l.full_window);
+    assert!(l.width <= 360.0 * 3.0 + 1.0);
+    assert!(f.bar.unwrap().tools.contains(&frame::TOOL_DOCK));
+    // Saved and back on the next keyboard.
+    t.kb.save().unwrap();
+    let mut again = Keyboard::new(&t.dir, &t.dir, "zh");
+    let f = again.window(phone());
+    assert!(f.layout.unwrap().full_window);
+}
+
+#[test]
+fn frames_encode_and_parse() {
+    let mut t = T::new("encode");
+    let f = t.start(TEXT, 0);
+    let back = Frame::parse(&f.encode()).unwrap();
+    assert_eq!(back.actions, f.actions);
+    assert!(!back.ops.is_empty());
+    assert_eq!(back.palette.len(), 9);
+}
+
+#[test]
+fn degraded_keyboard_still_types() {
+    let d = dir("degraded");
+    let mut kb = Keyboard::degraded(&d, &d, "en", Some(phone()));
+    let f = kb.start_input(TEXT, 0, false);
+    assert!(f.flags & frame::F_DEGRADED != 0);
+    let n = kb.nodes();
+    let k = n.iter().find(|n| n.label == "k" || n.label == "K").unwrap();
+    let f = kb.node_click(k.id as i32);
+    assert_eq!(commits(&f.actions).len(), 1);
+}

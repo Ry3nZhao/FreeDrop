@@ -1,0 +1,1524 @@
+//! The keyboard's behaviour: composition, keys, gestures, timers, the candidate bar's state.
+//!
+//! Typing model (Chinese): letters build up a composition shown in the text field; the engine reads
+//! it as pinyin and lists candidates. Space takes the first candidate, a tap takes any; a candidate
+//! that covers only the first syllables leaves the rest to choose next. Enter types the letters
+//! themselves. Right after space took a candidate, delete brings the letters back.
+//!
+//! Every event returns a [`Frame`]: the edits for the text field, and what to draw.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use freedrop_ime::{Decoded, Engine, Lexicon};
+
+use crate::config::{self, ConfigFile, State, Tier};
+use crate::draw::{self, Palette, Scene, Shift};
+use crate::frame::{self, Action, Bar, Frame, Layout, Node, keycode};
+use crate::layout::{self, Form, HANDLE_DP, Hinge, KeyKind, Page, Plan, PlanInput};
+use crate::strings::Lang;
+use crate::touch::{self, TouchModel};
+
+/// `EditorInfo` and `InputType` constants the keyboard reads.
+mod android {
+    pub const TYPE_MASK_CLASS: u32 = 0xf;
+    pub const TYPE_CLASS_TEXT: u32 = 1;
+    pub const TYPE_CLASS_NUMBER: u32 = 2;
+    pub const TYPE_CLASS_PHONE: u32 = 3;
+    pub const TYPE_CLASS_DATETIME: u32 = 4;
+    pub const TYPE_MASK_VARIATION: u32 = 0xff0;
+    pub const TYPE_TEXT_VARIATION_PASSWORD: u32 = 0x80;
+    pub const TYPE_TEXT_VARIATION_VISIBLE_PASSWORD: u32 = 0x90;
+    pub const TYPE_TEXT_VARIATION_WEB_PASSWORD: u32 = 0xe0;
+    pub const TYPE_NUMBER_VARIATION_PASSWORD: u32 = 0x10;
+    pub const TYPE_TEXT_FLAG_MULTI_LINE: u32 = 0x20000;
+    pub const IME_MASK_ACTION: u32 = 0xff;
+    pub const IME_ACTION_NONE: u16 = 1;
+    pub const IME_FLAG_NO_PERSONALIZED_LEARNING: u32 = 0x0100_0000;
+    pub const IME_FLAG_NO_ENTER_ACTION: u32 = 0x4000_0000;
+}
+
+/// Timings, ms.
+const LONG_PRESS: i64 = 380;
+const REPEAT_START: i64 = 400;
+const REPEAT_SLOW: i64 = 70;
+const REPEAT_FAST: i64 = 35;
+const REPEAT_FAST_AFTER: u32 = 15;
+const DOUBLE_SPACE: i64 = 450;
+const DOUBLE_SHIFT: i64 = 350;
+/// Most predictions offered after a word.
+const PREDICTIONS: usize = 24;
+
+const Q_UNDO: u8 = 1;
+const Q_DOUBLE_SPACE: u8 = 2;
+const Q_CAPS: u8 = 3;
+
+pub const TOUCH_DOWN: i32 = 0;
+pub const TOUCH_MOVE: i32 = 1;
+pub const TOUCH_UP: i32 = 2;
+pub const TOUCH_CANCEL: i32 = 3;
+
+/// The keyboard's window, as the shell reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    pub width: f32,
+    pub height: f32,
+    pub density: f32,
+    pub font_scale: f32,
+    pub inset_left: f32,
+    pub inset_right: f32,
+    pub inset_bottom: f32,
+    pub hinge: Option<Hinge>,
+    pub night: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Press {
+    c: u8,
+    alts: Vec<(u8, f32)>,
+}
+
+#[derive(Debug, Clone)]
+struct Pointer {
+    id: i32,
+    x: f32,
+    y: f32,
+    key: Option<usize>,
+    alts: Vec<(u8, f32)>,
+    long_fired: bool,
+    last_x: f32,
+    last_y: f32,
+    moved: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Pending {
+    Undo { typed: String, presses: Vec<Press> },
+    DoubleSpace { now: i64 },
+    Caps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarMode {
+    Idle,
+    Candidates,
+    Predictions,
+}
+
+#[derive(Default)]
+struct Out {
+    actions: Vec<Action>,
+    query: Option<(u8, Pending, Action)>,
+    layout: bool,
+    bar: bool,
+    redraw: bool,
+}
+
+impl Out {
+    fn act(&mut self, a: Action) {
+        self.actions.push(a);
+    }
+    fn all(&mut self) {
+        self.layout = true;
+        self.bar = true;
+        self.redraw = true;
+    }
+}
+
+pub struct Keyboard {
+    lang: Lang,
+    data_dir: PathBuf,
+    config: ConfigFile,
+    state: State,
+    degraded: bool,
+
+    engine: Option<Engine>,
+    loading: bool,
+    /// The tier whose layers are open (or being opened).
+    tier: Option<Tier>,
+
+    window: Option<Window>,
+    plan: Option<Plan>,
+    float_pos: Option<(f32, f32)>,
+    touch: TouchModel,
+    offsets: HashMap<String, HashMap<String, [f32; 2]>>,
+
+    page: Page,
+    chinese: bool,
+    /// Password, number and phone fields: no Chinese, no learning.
+    plain_only: bool,
+    learn_here: bool,
+    enter_action: u16,
+
+    presses: Vec<Press>,
+    committed: String,
+    /// (text, reading) of each candidate picked in this composition, for learning.
+    pieces: Vec<(String, Vec<u16>)>,
+    decoded: Option<Decoded>,
+    predictions: Vec<String>,
+    last_text: String,
+    undo: Option<(String, Vec<Press>)>,
+    pending_touch: Option<(usize, f32, f32)>,
+    last_space_at: i64,
+    last_shift_at: i64,
+    shift: Shift,
+    letters: Option<[f32; 26]>,
+
+    bar_mode: BarMode,
+    expanded: bool,
+
+    pointers: Vec<Pointer>,
+    long_at: Option<i64>,
+    repeat_at: Option<i64>,
+    delete_repeats: u32,
+    cursor_mode: bool,
+    cursor_acc: (f32, f32),
+    drag: Option<(f32, f32)>,
+    pressed: Option<usize>,
+    preview: Option<(usize, String, bool)>,
+
+    pending: Option<(u8, Pending)>,
+    /// Time of the last touch or timer event, uptime ms.
+    clock: i64,
+}
+
+impl Keyboard {
+    /// `config_dir` holds `config.json` (filesDir/ime), `data_dir` everything the keyboard writes
+    /// (noBackupFilesDir/ime).
+    pub fn new(config_dir: &Path, data_dir: &Path, lang: &str) -> Keyboard {
+        let config = ConfigFile::open(config_dir);
+        let state = config::load_state(data_dir);
+        let offsets = std::fs::read_to_string(data_dir.join(config::TOUCH_FILE))
+            .map(|s| touch::decode_offsets(&s))
+            .unwrap_or_default();
+        let chinese = state.chinese;
+        Keyboard {
+            lang: Lang::from_tag(lang),
+            data_dir: data_dir.to_path_buf(),
+            config,
+            state,
+            degraded: false,
+            engine: None,
+            loading: false,
+            tier: None,
+            window: None,
+            plan: None,
+            float_pos: None,
+            touch: TouchModel::default(),
+            offsets,
+            page: Page::Letters,
+            chinese,
+            plain_only: false,
+            learn_here: true,
+            enter_action: android::IME_ACTION_NONE,
+            presses: Vec::new(),
+            committed: String::new(),
+            pieces: Vec::new(),
+            decoded: None,
+            predictions: Vec::new(),
+            last_text: String::new(),
+            undo: None,
+            pending_touch: None,
+            last_space_at: 0,
+            last_shift_at: 0,
+            shift: Shift::Off,
+            letters: None,
+            bar_mode: BarMode::Idle,
+            expanded: false,
+            pointers: Vec::new(),
+            long_at: None,
+            repeat_at: None,
+            delete_repeats: 0,
+            cursor_mode: false,
+            cursor_acc: (0.0, 0.0),
+            drag: None,
+            pressed: None,
+            preview: None,
+            pending: None,
+            clock: 0,
+        }
+    }
+
+    /// A keyboard that types letters directly, without the dictionary or saved data: what is left
+    /// after the core failed (docs/IME-BRIDGE.md, section 3).
+    pub fn degraded(
+        config_dir: &Path,
+        data_dir: &Path,
+        lang: &str,
+        window: Option<Window>,
+    ) -> Keyboard {
+        let mut k = Keyboard::new(config_dir, data_dir, lang);
+        k.degraded = true;
+        k.chinese = false;
+        k.plain_only = true;
+        k.learn_here = false;
+        k.touch.personal = false;
+        k.window = window;
+        k.replan();
+        k
+    }
+
+    pub fn window_info(&self) -> Option<Window> {
+        self.window.clone()
+    }
+
+    // ------------------------------------------------------------------ dictionary
+
+    /// The layer files the chosen tier needs.
+    pub fn wanted_layers(&self) -> &'static [&'static str] {
+        self.config.config.tier.layers()
+    }
+
+    pub fn user_path(&self) -> PathBuf {
+        self.data_dir.join(config::USER_FILE)
+    }
+
+    /// Whether the learned words are already loaded (then only the layers change).
+    pub fn has_engine(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    /// Installs opened dictionary layers (from the worker thread, under the keyboard's lock). The
+    /// learned words are read the first time and kept when the layers change later.
+    pub fn install(&mut self, layers: Vec<Lexicon>) -> std::io::Result<()> {
+        if layers.is_empty() {
+            return Err(std::io::Error::other("no dictionary layers"));
+        }
+        match &mut self.engine {
+            Some(e) => e.set_layers(layers)?,
+            None => {
+                let user = freedrop_ime::UserDict::load(&self.user_path(), layers[0].syllables());
+                self.engine = Some(Engine::from_layers(layers, user));
+            }
+        }
+        self.loading = false;
+        self.tier = Some(self.config.config.tier);
+        self.apply_learning();
+        Ok(())
+    }
+
+    pub fn dictionary_failed(&mut self) {
+        self.loading = false;
+    }
+
+    fn want_dictionary(&mut self, out: &mut Out) {
+        if self.degraded || self.loading {
+            return;
+        }
+        if self.engine.is_none() || self.tier != Some(self.config.config.tier) {
+            self.loading = true;
+            out.act(Action::LoadDictionary);
+        }
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    fn apply_learning(&mut self) {
+        let on = self.config.config.learning && self.learn_here && !self.degraded;
+        if let Some(e) = &mut self.engine {
+            e.set_learning(on);
+        }
+    }
+
+    fn apply_config(&mut self, out: &mut Out) {
+        let c = self.config.config.clone();
+        self.touch.lambda = c.touch_areas.lambda();
+        self.touch.personal = c.personal_touch && self.learn_here && !self.degraded;
+        self.apply_learning();
+        if c.clear_generation != self.state.cleared_generation {
+            if let Some(e) = &mut self.engine {
+                let _ = e.clear_learned();
+            }
+            self.touch.offsets.clear();
+            self.offsets.clear();
+            self.state.cleared_generation = c.clear_generation;
+            out.act(Action::Save);
+        }
+        self.want_dictionary(out);
+    }
+
+    fn reload_config(&mut self, out: &mut Out) {
+        self.config.reload();
+        self.apply_config(out);
+    }
+
+    // ------------------------------------------------------------------ layout
+
+    fn posture(&self) -> &'static str {
+        match &self.window {
+            Some(w) => PlanInput::new(w.width, w.height, w.density).posture(),
+            None => "phone",
+        }
+    }
+
+    fn floating(&self) -> bool {
+        self.state
+            .floating
+            .get(self.posture())
+            .copied()
+            .unwrap_or(false)
+    }
+
+    fn replan(&mut self) {
+        let Some(w) = &self.window else { return };
+        let input = PlanInput {
+            width: w.width,
+            height: w.height,
+            density: w.density,
+            hinge: w.hinge,
+            page: self.page,
+            chinese: self.chinese,
+            floating: self.floating(),
+            split: self.config.config.split,
+            inset_bottom: w.inset_bottom,
+            inset_left: w.inset_left,
+            inset_right: w.inset_right,
+        };
+        let plan = layout::plan(&input);
+        let old = self.plan.as_ref().map(|p| p.form);
+        if old != Some(plan.form) {
+            if let Some(f) = old {
+                self.offsets.insert(
+                    f.name().to_string(),
+                    std::mem::take(&mut self.touch.offsets),
+                );
+            }
+            self.touch.offsets = self
+                .offsets
+                .get(plan.form.name())
+                .cloned()
+                .unwrap_or_default();
+        }
+        if plan.form == Form::Floating {
+            let pos = self
+                .float_pos
+                .or_else(|| self.state.floating_pos.get(self.posture()).copied())
+                .unwrap_or((plan.offset_x, f32::MAX));
+            self.float_pos = Some(self.clamp_float(pos, &plan));
+        } else {
+            self.float_pos = None;
+        }
+        self.plan = Some(plan);
+    }
+
+    fn clamp_float(&self, (x, y): (f32, f32), plan: &Plan) -> (f32, f32) {
+        let Some(w) = &self.window else { return (x, y) };
+        let max_x = (w.width - plan.width).max(0.0);
+        let max_y = (w.height - plan.height - w.inset_bottom).max(0.0);
+        (x.clamp(0.0, max_x), y.clamp(0.0, max_y))
+    }
+
+    fn layout_section(&self, pal: &Palette) -> Option<Layout> {
+        let p = self.plan.as_ref()?;
+        let (x, y, full) = match self.float_pos {
+            Some((x, y)) if p.form == Form::Floating => (x, y, true),
+            _ => (p.offset_x, 0.0, false),
+        };
+        Some(Layout {
+            form: p.form.code(),
+            width: p.width,
+            height: p.height,
+            x,
+            y,
+            full_window: full,
+            touch: [x, y, x + p.width, y + p.height],
+            bar_top: 0.0,
+            bar_height: p.bar_height,
+            bar_spans: p.bar_spans.clone(),
+            keys_top: p.bar_height,
+            keys_bottom: p.height,
+            background: pal.bg,
+        })
+    }
+
+    // ------------------------------------------------------------------ output
+
+    fn palette(&self) -> Palette {
+        Palette::new(self.window.as_ref().is_some_and(|w| w.night))
+    }
+
+    fn enter_label(&self) -> Option<&'static str> {
+        self.lang.enter_label(self.enter_action)
+    }
+
+    fn zones(&self) -> Vec<(usize, f32, f32)> {
+        let (Some(p), Some(w)) = (&self.plan, &self.window) else {
+            return Vec::new();
+        };
+        if !self.config.config.show_touch_areas {
+            return Vec::new();
+        }
+        let letters = self.letters_for_touch();
+        let step = 2.0 * w.density;
+        let mut out = Vec::new();
+        for (i, k) in p.keys.iter().enumerate() {
+            if !k.is_letter() {
+                continue;
+            }
+            let (mut lo, mut hi) = (f32::NAN, f32::NAN);
+            let mut x = k.rect.l - 0.5 * k.rect.w();
+            while x < k.rect.r + 0.5 * k.rect.w() {
+                let r =
+                    self.touch
+                        .resolve(x, k.rect.cy(), &p.keys, letters.as_ref(), p.gap_x, p.gap_y);
+                if r.is_some_and(|r| r.key == i) {
+                    if lo.is_nan() {
+                        lo = x;
+                    }
+                    hi = x;
+                }
+                x += step;
+            }
+            if !lo.is_nan() {
+                out.push((i, lo, hi));
+            }
+        }
+        out
+    }
+
+    fn tools(&self) -> Vec<u8> {
+        let float = if self.plan.as_ref().is_some_and(|p| p.form == Form::Floating) {
+            frame::TOOL_DOCK
+        } else {
+            frame::TOOL_FLOAT
+        };
+        vec![float, frame::TOOL_SETTINGS, frame::TOOL_HIDE]
+    }
+
+    fn bar_section(&self) -> Bar {
+        let (mode, items) = match self.bar_mode {
+            BarMode::Idle => (frame::BAR_IDLE, Vec::new()),
+            BarMode::Predictions => (frame::BAR_PREDICTIONS, self.predictions.clone()),
+            BarMode::Candidates => (
+                frame::BAR_CANDIDATES,
+                self.decoded
+                    .as_ref()
+                    .map(|d| d.candidates.iter().map(|c| c.text.clone()).collect())
+                    .unwrap_or_default(),
+            ),
+        };
+        let corrected = self.bar_mode == BarMode::Candidates
+            && self
+                .decoded
+                .as_ref()
+                .and_then(|d| d.candidates.first())
+                .is_some_and(|c| c.corrected);
+        let expandable = self.bar_mode == BarMode::Candidates && items.len() > 1;
+        Bar {
+            mode,
+            corrected,
+            expandable,
+            expanded: self.expanded && expandable,
+            items,
+            tools: self.tools(),
+        }
+    }
+
+    fn finish(&mut self, mut out: Out) -> Frame {
+        let pal = self.palette();
+        let mut f = Frame {
+            flags: if self.degraded { frame::F_DEGRADED } else { 0 },
+            wake_at: match (self.long_at, self.repeat_at) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => -1,
+            },
+            ..Default::default()
+        };
+        if out.layout {
+            f.flags |= frame::F_NODES;
+            f.layout = self.layout_section(&pal);
+        }
+        if out.bar {
+            f.bar = Some(self.bar_section());
+        }
+        if (out.redraw || out.layout)
+            && let (Some(plan), Some(w)) = (&self.plan, &self.window)
+        {
+            let scene = Scene {
+                plan,
+                pal,
+                dp: w.density,
+                sp: w.density * w.font_scale,
+                lang: self.lang,
+                chinese: self.chinese,
+                shift: self.shift,
+                enter_label: self.enter_label(),
+                pressed: self.pressed,
+                preview: self.preview.clone(),
+                cursor_mode: self.cursor_mode,
+                expanded: self.expanded,
+                zones: self.zones(),
+            };
+            f.palette = pal.to_vec();
+            f.ops = draw::draw(&scene);
+        }
+        if let Some((id, pending, action)) = out.query.take() {
+            out.actions.push(action);
+            self.pending = Some((id, pending));
+        }
+        f.actions = out.actions;
+        f
+    }
+
+    // ------------------------------------------------------------------ events
+
+    pub fn refresh(&mut self) -> Frame {
+        let mut out = Out::default();
+        self.reload_config(&mut out);
+        self.replan();
+        if self.composing() {
+            self.refresh_composition(&mut out);
+        } else {
+            self.show_idle(&mut out);
+        }
+        out.all();
+        self.finish(out)
+    }
+
+    pub fn window(&mut self, w: Window) -> Frame {
+        let mut out = Out::default();
+        self.window = Some(w);
+        self.replan();
+        self.want_dictionary(&mut out);
+        out.all();
+        self.finish(out)
+    }
+
+    pub fn start_input(&mut self, input_type: u32, ime_options: u32, _restarting: bool) -> Frame {
+        use android::*;
+        let mut out = Out::default();
+        let cls = input_type & TYPE_MASK_CLASS;
+        let variation = input_type & TYPE_MASK_VARIATION;
+        let password = (cls == TYPE_CLASS_TEXT
+            && matches!(
+                variation,
+                TYPE_TEXT_VARIATION_PASSWORD
+                    | TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    | TYPE_TEXT_VARIATION_WEB_PASSWORD
+            ))
+            || (cls == TYPE_CLASS_NUMBER && variation == TYPE_NUMBER_VARIATION_PASSWORD);
+        let numeric = matches!(
+            cls,
+            TYPE_CLASS_NUMBER | TYPE_CLASS_PHONE | TYPE_CLASS_DATETIME
+        );
+        let no_learn = ime_options & IME_FLAG_NO_PERSONALIZED_LEARNING != 0;
+        self.plain_only = password || numeric || self.degraded;
+        self.learn_here = !password && !no_learn && !numeric && !self.degraded;
+        self.chinese = !self.plain_only && self.state.chinese;
+        self.page = if numeric {
+            Page::Symbols
+        } else {
+            Page::Letters
+        };
+        let multi_line = input_type & TYPE_TEXT_FLAG_MULTI_LINE != 0;
+        let action = (ime_options & IME_MASK_ACTION) as u16;
+        self.enter_action = if ime_options & IME_FLAG_NO_ENTER_ACTION != 0 || multi_line {
+            IME_ACTION_NONE
+        } else {
+            action
+        };
+        self.reload_config(&mut out);
+        self.reset_composition();
+        self.last_text.clear();
+        self.predictions.clear();
+        self.undo = None;
+        self.pending_touch = None;
+        self.cancel_touches();
+        self.expanded = false;
+        self.shift = Shift::Off;
+        self.replan();
+        self.show_idle(&mut out);
+        self.update_auto_cap(&mut out);
+        out.all();
+        self.finish(out)
+    }
+
+    pub fn finish_input(&mut self) -> Frame {
+        let mut out = Out::default();
+        // An unfinished composition is dropped rather than typed as letters.
+        if self.composing() {
+            out.act(Action::Composing(String::new()));
+        }
+        self.reset_composition();
+        self.cancel_touches();
+        self.store_offsets();
+        out.act(Action::Save);
+        out.redraw = true;
+        out.bar = true;
+        self.finish(out)
+    }
+
+    pub fn selection(
+        &mut self,
+        _old_start: i32,
+        _old_end: i32,
+        new_start: i32,
+        new_end: i32,
+        cand_start: i32,
+        cand_end: i32,
+    ) -> Frame {
+        let mut out = Out::default();
+        if self.composing() && (cand_start < 0 || new_start != cand_end || new_end != cand_end) {
+            // The cursor moved away from the composition (tapped elsewhere): give it up.
+            out.act(Action::Composing(String::new()));
+            self.reset_composition();
+            self.show_idle(&mut out);
+            out.bar = true;
+            out.redraw = true;
+        }
+        if !self.composing() {
+            self.update_auto_cap(&mut out);
+        }
+        self.finish(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn touch_event(
+        &mut self,
+        action: i32,
+        id: i32,
+        x: f32,
+        y: f32,
+        raw_x: f32,
+        raw_y: f32,
+        time: i64,
+    ) -> Frame {
+        let mut out = Out::default();
+        self.clock = time;
+        match action {
+            TOUCH_DOWN => self.touch_down(&mut out, id, x, y, raw_x, raw_y, time),
+            TOUCH_MOVE => self.touch_move(&mut out, id, x, y, raw_x, raw_y),
+            _ => self.touch_up(&mut out, id, action == TOUCH_CANCEL),
+        }
+        self.finish(out)
+    }
+
+    pub fn tick(&mut self, time: i64) -> Frame {
+        let mut out = Out::default();
+        self.clock = time;
+        if self.long_at.is_some_and(|t| t <= time) {
+            self.long_at = None;
+            self.on_long_press(&mut out);
+        }
+        if self.repeat_at.is_some_and(|t| t <= time) {
+            self.delete_repeats += 1;
+            let n = self.delete_repeats;
+            self.on_delete(&mut out, n);
+            let step = if n > REPEAT_FAST_AFTER {
+                REPEAT_FAST
+            } else {
+                REPEAT_SLOW
+            };
+            self.repeat_at = Some(time + step);
+        }
+        self.finish(out)
+    }
+
+    /// A tap on the candidate bar: 0 candidate `index`, 1 expand / collapse, 2 tool `index`.
+    pub fn bar(&mut self, kind: i32, index: i32) -> Frame {
+        let mut out = Out::default();
+        self.pending_touch = None;
+        match kind {
+            0 => {
+                self.undo = None;
+                self.on_candidate(&mut out, index.max(0) as usize);
+            }
+            1 => {
+                self.expanded = !self.expanded && self.bar_mode == BarMode::Candidates;
+                out.bar = true;
+                out.redraw = true;
+            }
+            _ => self.on_tool(&mut out, index as u8),
+        }
+        self.finish(out)
+    }
+
+    /// The shell's answer to a query action.
+    pub fn answer(&mut self, id: i32, text: Option<&str>, flag: bool) -> Frame {
+        let mut out = Out::default();
+        let Some((pid, pending)) = self.pending.take() else {
+            return self.finish(out);
+        };
+        if pid as i32 != id {
+            return self.finish(out);
+        }
+        match pending {
+            Pending::Undo { typed, presses } => {
+                if text == Some(typed.as_str()) {
+                    out.act(Action::DeleteBefore(utf16_len(&typed)));
+                    self.presses = presses;
+                    self.predictions.clear();
+                    self.refresh_composition(&mut out);
+                } else {
+                    self.plain_delete(&mut out, 0);
+                }
+            }
+            Pending::DoubleSpace { now } => {
+                let t: Vec<char> = text.unwrap_or("").chars().collect();
+                if t.len() == 2 && t[1] == ' ' && t[0] != ' ' {
+                    out.act(Action::DeleteBefore(1));
+                    out.act(Action::Commit(
+                        if self.chinese { "。" } else { ". " }.to_string(),
+                    ));
+                    self.last_space_at = 0;
+                    self.update_auto_cap(&mut out);
+                } else {
+                    out.act(Action::Commit(" ".into()));
+                    self.last_space_at = now;
+                }
+            }
+            Pending::Caps => {
+                if self.shift != Shift::Lock {
+                    self.shift = if flag { Shift::Once } else { Shift::Off };
+                    out.redraw = true;
+                }
+            }
+        }
+        self.finish(out)
+    }
+
+    pub fn nodes(&self) -> Vec<Node> {
+        let Some(p) = &self.plan else {
+            return Vec::new();
+        };
+        let l = self.lang;
+        p.keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| Node {
+                id: i as u32 + 1,
+                rect: [k.rect.l, k.rect.t, k.rect.r, k.rect.b],
+                label: match k.kind() {
+                    KeyKind::Letter if self.shift != Shift::Off => k.text().to_uppercase(),
+                    KeyKind::Letter | KeyKind::Char => k.text().to_string(),
+                    KeyKind::Space => l.space_spoken().into(),
+                    KeyKind::Shift => l.shift().into(),
+                    KeyKind::Delete => l.delete().into(),
+                    KeyKind::Enter => self.enter_label().unwrap_or(l.enter()).into(),
+                    KeyKind::Globe => l.globe(self.chinese).into(),
+                    KeyKind::Page(Page::Symbols) => l.symbols().into(),
+                    KeyKind::Page(Page::More) => l.more_symbols().into(),
+                    KeyKind::Page(Page::Letters) => l.letters().into(),
+                },
+            })
+            .collect()
+    }
+
+    /// An accessibility click on a key: the key itself, without touch resolution.
+    pub fn node_click(&mut self, id: i32) -> Frame {
+        let mut out = Out::default();
+        let i = (id - 1).max(0) as usize;
+        if let Some(k) = self.plan.as_ref().and_then(|p| p.keys.get(i)).cloned() {
+            if *k.kind() == KeyKind::Delete {
+                self.on_delete(&mut out, 0);
+            } else {
+                let alts = k.letter().map(|c| vec![(c, 0.0)]).unwrap_or_default();
+                self.on_key(&mut out, i, alts, k.rect.cx(), k.rect.cy());
+            }
+        }
+        out.redraw = true;
+        self.finish(out)
+    }
+
+    /// Writes learned words, state and touch offsets.
+    pub fn save(&mut self) -> std::io::Result<()> {
+        if self.degraded {
+            return Ok(());
+        }
+        if let Some(e) = &mut self.engine {
+            e.save()?;
+        }
+        config::save_state(&self.data_dir, &self.state)?;
+        self.store_offsets();
+        config::write_atomic(
+            &self.data_dir.join(config::TOUCH_FILE),
+            touch::encode_offsets(&self.offsets).as_bytes(),
+        )
+    }
+
+    fn store_offsets(&mut self) {
+        if let Some(p) = &self.plan
+            && self.touch.personal
+        {
+            self.offsets
+                .insert(p.form.name().to_string(), self.touch.offsets.clone());
+        }
+    }
+
+    // ------------------------------------------------------------------ touch
+
+    fn letters_for_touch(&self) -> Option<[f32; 26]> {
+        if self.chinese && self.page == Page::Letters && self.shift == Shift::Off {
+            self.letters
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn touch_down(
+        &mut self,
+        out: &mut Out,
+        id: i32,
+        x: f32,
+        y: f32,
+        raw_x: f32,
+        raw_y: f32,
+        time: i64,
+    ) {
+        let Some(plan) = &self.plan else { return };
+        let d = self.window.as_ref().map_or(1.0, |w| w.density);
+        if plan.form == Form::Floating && y > plan.height - HANDLE_DP * d {
+            self.drag = Some((raw_x, raw_y));
+            return;
+        }
+        // Rollover: a new finger completes the key still held by the previous one.
+        let held: Vec<Pointer> = self.pointers.clone();
+        for other in held {
+            let typing = other
+                .key
+                .and_then(|k| self.plan.as_ref().map(|p| p.keys[k].kind().clone()))
+                .is_some_and(|k| matches!(k, KeyKind::Letter | KeyKind::Char));
+            if !other.long_fired && typing {
+                self.fire(out, &other);
+                self.pointers.retain(|p| p.id != other.id);
+            }
+        }
+        let Some(plan) = &self.plan else { return };
+        let letters = self.letters_for_touch();
+        let r = self
+            .touch
+            .resolve(x, y, &plan.keys, letters.as_ref(), plan.gap_x, plan.gap_y);
+        let mut ptr = Pointer {
+            id,
+            x,
+            y,
+            key: r.as_ref().map(|r| r.key),
+            alts: r.as_ref().map(|r| r.alts.clone()).unwrap_or_default(),
+            long_fired: false,
+            last_x: x,
+            last_y: y,
+            moved: false,
+        };
+        self.pressed = ptr.key;
+        if let Some(k) = ptr.key {
+            let key = plan.keys[k].clone();
+            out.act(Action::Haptic(0));
+            match key.kind() {
+                KeyKind::Letter | KeyKind::Char => {
+                    let t = if key.is_letter() && self.shift != Shift::Off {
+                        key.text().to_uppercase()
+                    } else {
+                        key.text().to_string()
+                    };
+                    self.preview = Some((k, t, false));
+                }
+                KeyKind::Delete => {
+                    self.delete_repeats = 0;
+                    ptr.long_fired = true;
+                    self.on_delete(out, 0);
+                    self.repeat_at = Some(time + REPEAT_START);
+                }
+                _ => {}
+            }
+            self.long_at = Some(time + LONG_PRESS);
+        }
+        self.pointers.push(ptr);
+        out.redraw = true;
+    }
+
+    fn touch_move(&mut self, out: &mut Out, id: i32, x: f32, y: f32, raw_x: f32, raw_y: f32) {
+        if let Some((sx, sy)) = self.drag {
+            if let (Some(plan), Some((fx, fy))) = (&self.plan, self.float_pos) {
+                let pos = self.clamp_float((fx + raw_x - sx, fy + raw_y - sy), plan);
+                self.float_pos = Some(pos);
+                out.layout = true;
+            }
+            self.drag = Some((raw_x, raw_y));
+            return;
+        }
+        let d = self.window.as_ref().map_or(1.0, |w| w.density);
+        let space = |k: Option<usize>, plan: &Option<Plan>| {
+            k.and_then(|k| plan.as_ref().map(|p| *p.keys[k].kind() == KeyKind::Space))
+                .unwrap_or(false)
+        };
+        let Some(i) = self.pointers.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let is_space = space(self.pointers[i].key, &self.plan);
+        let composing = self.composing();
+        let ptr = &mut self.pointers[i];
+        if self.cursor_mode && is_space {
+            self.cursor_acc.0 += x - ptr.last_x;
+            self.cursor_acc.1 += y - ptr.last_y;
+            let (step_x, step_y) = (10.0 * d, 26.0 * d);
+            let dx = (self.cursor_acc.0 / step_x) as i32;
+            let dy = (self.cursor_acc.1 / step_y) as i32;
+            if !composing {
+                let h = if dx > 0 {
+                    keycode::DPAD_RIGHT
+                } else {
+                    keycode::DPAD_LEFT
+                };
+                for _ in 0..dx.unsigned_abs() {
+                    out.act(Action::Key(h));
+                }
+                let v = if dy > 0 {
+                    keycode::DPAD_DOWN
+                } else {
+                    keycode::DPAD_UP
+                };
+                for _ in 0..dy.unsigned_abs() {
+                    out.act(Action::Key(v));
+                }
+            }
+            self.cursor_acc.0 -= dx as f32 * step_x;
+            self.cursor_acc.1 -= dy as f32 * step_y;
+        } else if (x - ptr.x).abs() > 12.0 * d || (y - ptr.y).abs() > 12.0 * d {
+            ptr.moved = true;
+        }
+        ptr.last_x = x;
+        ptr.last_y = y;
+    }
+
+    fn touch_up(&mut self, out: &mut Out, id: i32, cancel: bool) {
+        if self.drag.take().is_some() {
+            if let Some(pos) = self.float_pos {
+                self.state
+                    .floating_pos
+                    .insert(self.posture().to_string(), pos);
+                out.act(Action::Save);
+            }
+            return;
+        }
+        self.long_at = None;
+        self.repeat_at = None;
+        let ptr = self
+            .pointers
+            .iter()
+            .position(|p| p.id == id)
+            .map(|i| self.pointers.remove(i));
+        if let Some(p) = &ptr
+            && !cancel
+            && !p.long_fired
+        {
+            self.fire(out, p);
+        }
+        let was_space = ptr
+            .and_then(|p| p.key)
+            .and_then(|k| {
+                self.plan
+                    .as_ref()
+                    .map(|pl| *pl.keys[k].kind() == KeyKind::Space)
+            })
+            .unwrap_or(false);
+        if was_space && self.cursor_mode {
+            self.cursor_mode = false;
+        }
+        if self.pointers.is_empty() || cancel {
+            self.cancel_touches();
+        }
+        out.redraw = true;
+    }
+
+    fn cancel_touches(&mut self) {
+        self.long_at = None;
+        self.repeat_at = None;
+        self.pointers.clear();
+        self.pressed = None;
+        self.preview = None;
+        self.cursor_mode = false;
+        self.drag = None;
+    }
+
+    fn fire(&mut self, out: &mut Out, p: &Pointer) {
+        let Some(k) = p.key else { return };
+        let Some(plan) = &self.plan else { return };
+        if *plan.keys[k].kind() == KeyKind::Space && p.moved {
+            return;
+        }
+        self.on_key(out, k, p.alts.clone(), p.x, p.y);
+    }
+
+    fn on_long_press(&mut self, out: &mut Out) {
+        let Some(i) = self.pointers.len().checked_sub(1) else {
+            return;
+        };
+        let Some(k) = self.pointers[i].key else {
+            return;
+        };
+        let Some(key) = self.plan.as_ref().map(|p| p.keys[k].clone()) else {
+            return;
+        };
+        match key.kind() {
+            KeyKind::Space => {
+                self.pointers[i].long_fired = true;
+                self.cursor_mode = true;
+                self.cursor_acc = (0.0, 0.0);
+                out.act(Action::Haptic(1));
+                out.redraw = true;
+            }
+            KeyKind::Globe => {
+                self.pointers[i].long_fired = true;
+                out.act(Action::ImePicker);
+            }
+            KeyKind::Letter => {
+                let Some(alt) = key.spec.alt.clone() else {
+                    return;
+                };
+                self.pointers[i].long_fired = true;
+                self.preview = Some((k, alt.clone(), true));
+                out.act(Action::Haptic(1));
+                self.pending_touch = None;
+                self.undo = None;
+                if self.composing() {
+                    self.take_first(out);
+                }
+                out.act(Action::Commit(alt));
+                out.redraw = true;
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ composition
+
+    fn composing(&self) -> bool {
+        !self.presses.is_empty() || !self.committed.is_empty()
+    }
+
+    fn reset_composition(&mut self) {
+        self.presses.clear();
+        self.committed.clear();
+        self.pieces.clear();
+        self.decoded = None;
+        self.expanded = false;
+    }
+
+    fn letter_string(&self) -> String {
+        self.presses.iter().map(|p| p.c as char).collect()
+    }
+
+    /// The state of an idle keyboard: predictions if any, otherwise the tools.
+    fn show_idle(&mut self, out: &mut Out) {
+        if self.composing() {
+            return;
+        }
+        self.letters = match &self.engine {
+            Some(e) if self.chinese && self.page == Page::Letters => Some(e.next_letters(b"")),
+            _ => None,
+        };
+        self.bar_mode = if self.predictions.is_empty() {
+            BarMode::Idle
+        } else {
+            BarMode::Predictions
+        };
+        self.expanded = false;
+        out.bar = true;
+        out.redraw = true;
+    }
+
+    fn refresh_composition(&mut self, out: &mut Out) {
+        if !self.composing() {
+            out.act(Action::Composing(String::new()));
+            self.show_idle(out);
+            return;
+        }
+        let letters = self.letter_string();
+        let decoded = match &self.engine {
+            Some(e) if !letters.is_empty() => {
+                let keys: Vec<freedrop_ime::Key> = self
+                    .presses
+                    .iter()
+                    .map(|p| freedrop_ime::Key {
+                        alts: p.alts.clone(),
+                    })
+                    .collect();
+                Some(e.decode(&keys))
+            }
+            _ => None,
+        };
+        let preedit = decoded
+            .as_ref()
+            .map(|d| d.preedit.clone())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| letters.clone());
+        out.act(Action::Composing(format!("{}{}", self.committed, preedit)));
+        self.letters = self
+            .engine
+            .as_ref()
+            .map(|e| e.next_letters(letters.as_bytes()));
+        self.decoded = decoded;
+        self.bar_mode = BarMode::Candidates;
+        if self.decoded.as_ref().is_none_or(|d| d.candidates.len() < 2) {
+            self.expanded = false;
+        }
+        out.bar = true;
+        out.redraw = true;
+    }
+
+    fn add_letter(&mut self, out: &mut Out, c: u8, alts: Vec<(u8, f32)>) {
+        self.predictions.clear();
+        let alts = if alts.is_empty() {
+            vec![(c, 0.0)]
+        } else {
+            alts
+        };
+        self.presses.push(Press { c, alts });
+        self.refresh_composition(out);
+    }
+
+    /// Takes candidate `i`; the rest of the letters stay for the next choice.
+    fn pick(&mut self, out: &mut Out, i: usize) {
+        let Some(cand) = self
+            .decoded
+            .as_ref()
+            .and_then(|d| d.candidates.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        self.committed.push_str(&cand.text);
+        self.pieces.push((cand.text.clone(), cand.reading.clone()));
+        let n = cand.consumed.min(self.presses.len());
+        self.presses.drain(..n);
+        // Letters left are only apostrophes: nothing more to choose.
+        if self.presses.iter().all(|p| p.c == b'\'') {
+            self.presses.clear();
+        }
+        self.expanded = false;
+        if self.presses.is_empty() {
+            self.finish_composition(out);
+        } else {
+            self.refresh_composition(out);
+        }
+    }
+
+    fn finish_composition(&mut self, out: &mut Out) {
+        let text = std::mem::take(&mut self.committed);
+        if !text.is_empty() {
+            out.act(Action::Commit(text.clone()));
+            let learn = self.learn_here && self.config.config.learning && !self.degraded;
+            if let (true, Some(e)) = (learn, &mut self.engine) {
+                let pieces: Vec<&(String, Vec<u16>)> =
+                    self.pieces.iter().filter(|p| !p.1.is_empty()).collect();
+                for (t, r) in &pieces {
+                    let reading = e.format_reading(r);
+                    e.learn(t, &reading);
+                }
+                if pieces.len() > 1 {
+                    let all: String = pieces.iter().map(|p| p.0.as_str()).collect();
+                    let reading: Vec<u16> = pieces.iter().flat_map(|p| p.1.clone()).collect();
+                    let reading = e.format_reading(&reading);
+                    e.learn(&all, &reading);
+                }
+                if !self.last_text.is_empty() {
+                    e.learn_pair(&self.last_text, &text);
+                }
+            }
+            self.last_text = text.clone();
+        }
+        self.reset_composition();
+        self.predictions = match &self.engine {
+            Some(e) if !text.is_empty() && self.chinese => e.predict(&text, PREDICTIONS),
+            _ => Vec::new(),
+        };
+        self.show_idle(out);
+    }
+
+    /// Ends a composition by taking the first candidate (before punctuation etc.).
+    fn take_first(&mut self, out: &mut Out) {
+        while !self.presses.is_empty() {
+            let before = self.presses.len();
+            if self
+                .decoded
+                .as_ref()
+                .is_none_or(|d| d.candidates.is_empty())
+            {
+                let letters = self.letter_string();
+                self.committed.push_str(&letters);
+                self.presses.clear();
+                break;
+            }
+            self.pick(out, 0);
+            if self.presses.len() == before {
+                break;
+            }
+            if !self.composing() {
+                return;
+            }
+        }
+        if self.composing() {
+            self.finish_composition(out);
+        }
+    }
+
+    /// Ends a composition typing the letters themselves (enter, language switch).
+    fn commit_letters(&mut self, out: &mut Out) {
+        let letters = self.letter_string().replace('\'', "");
+        self.committed.push_str(&letters);
+        self.presses.clear();
+        self.pieces.clear();
+        self.finish_composition(out);
+    }
+
+    fn update_auto_cap(&mut self, out: &mut Out) {
+        if self.chinese
+            || self.page != Page::Letters
+            || self.shift == Shift::Lock
+            || !self.config.config.auto_cap
+            || self.plain_only && !self.degraded
+        {
+            return;
+        }
+        out.query = Some((Q_CAPS, Pending::Caps, Action::QueryCaps { id: Q_CAPS }));
+    }
+
+    // ------------------------------------------------------------------ keys
+
+    fn on_key(&mut self, out: &mut Out, k: usize, alts: Vec<(u8, f32)>, x: f32, y: f32) {
+        let Some(key) = self.plan.as_ref().map(|p| p.keys[k].clone()) else {
+            return;
+        };
+        // A touch counts for personal offsets once the next key is not a delete.
+        if let Some((pk, px, py)) = self.pending_touch.take()
+            && *key.kind() != KeyKind::Delete
+            && let Some(pkey) = self.plan.as_ref().and_then(|p| p.keys.get(pk)).cloned()
+        {
+            self.touch.learn(&pkey, px, py);
+        }
+        self.pending_touch = key.is_letter().then_some((k, x, y));
+        if *key.kind() != KeyKind::Delete {
+            self.undo = None;
+        }
+        out.redraw = true;
+        match key.kind() {
+            KeyKind::Letter => {
+                let c = key.text().as_bytes()[0];
+                if self.chinese && self.page == Page::Letters && self.shift == Shift::Off {
+                    self.add_letter(out, c, alts);
+                } else {
+                    if self.composing() {
+                        self.take_first(out);
+                    }
+                    self.predictions.clear();
+                    let s = if self.shift != Shift::Off {
+                        key.text().to_uppercase()
+                    } else {
+                        key.text().to_string()
+                    };
+                    out.act(Action::Commit(s));
+                    if self.shift == Shift::Once {
+                        self.shift = Shift::Off;
+                    }
+                    self.show_idle(out);
+                }
+            }
+            KeyKind::Char => {
+                if self.composing() && key.text() == "'" && !self.presses.is_empty() {
+                    self.presses.push(Press {
+                        c: b'\'',
+                        alts: vec![(b'\'', 0.0)],
+                    });
+                    self.refresh_composition(out);
+                    return;
+                }
+                if self.composing() {
+                    self.take_first(out);
+                }
+                self.predictions.clear();
+                out.act(Action::Commit(key.text().to_string()));
+                self.show_idle(out);
+                self.update_auto_cap(out);
+            }
+            KeyKind::Space => self.on_space(out),
+            KeyKind::Enter => {
+                if self.composing() {
+                    self.commit_letters(out);
+                    return;
+                }
+                self.predictions.clear();
+                self.show_idle(out);
+                if self.enter_action != android::IME_ACTION_NONE && self.enter_label().is_some() {
+                    out.act(Action::EditorAction(self.enter_action));
+                } else {
+                    out.act(Action::Key(keycode::ENTER));
+                }
+            }
+            KeyKind::Shift => {
+                let now = self.now_hint();
+                self.shift = match self.shift {
+                    Shift::Once if now - self.last_shift_at < DOUBLE_SHIFT => Shift::Lock,
+                    Shift::Off => Shift::Once,
+                    _ => Shift::Off,
+                };
+                self.last_shift_at = now;
+            }
+            KeyKind::Page(p) => {
+                self.page = *p;
+                self.replan();
+                self.show_idle(out);
+                out.layout = true;
+            }
+            KeyKind::Globe => {
+                if self.plain_only {
+                    return;
+                }
+                if self.composing() {
+                    self.commit_letters(out);
+                }
+                self.chinese = !self.chinese;
+                self.state.chinese = self.chinese;
+                self.predictions.clear();
+                self.replan();
+                self.show_idle(out);
+                self.update_auto_cap(out);
+                out.layout = true;
+            }
+            KeyKind::Delete => self.on_delete(out, 0),
+        }
+    }
+
+    /// Time of the event being handled (for double taps).
+    fn now_hint(&self) -> i64 {
+        self.clock
+    }
+
+    fn on_space(&mut self, out: &mut Out) {
+        if self.composing() {
+            let before = self.presses.clone();
+            let has_first = self
+                .decoded
+                .as_ref()
+                .is_some_and(|d| !d.candidates.is_empty());
+            if !has_first {
+                let letters = self.letter_string();
+                self.committed.push_str(&letters);
+                self.presses.clear();
+                self.finish_composition(out);
+            } else {
+                let fresh = self.committed.is_empty();
+                self.take_first(out);
+                if fresh {
+                    self.undo = Some((self.last_text.clone(), before));
+                }
+            }
+            return;
+        }
+        let now = self.now_hint();
+        self.predictions.clear();
+        self.show_idle(out);
+        if self.config.config.double_space && now - self.last_space_at < DOUBLE_SPACE {
+            out.query = Some((
+                Q_DOUBLE_SPACE,
+                Pending::DoubleSpace { now },
+                Action::QueryTextBefore {
+                    id: Q_DOUBLE_SPACE,
+                    n: 2,
+                },
+            ));
+        } else {
+            out.act(Action::Commit(" ".into()));
+            self.last_space_at = now;
+        }
+    }
+
+    fn on_delete(&mut self, out: &mut Out, repeat: u32) {
+        self.pending_touch = None;
+        out.redraw = true;
+        if !self.presses.is_empty() {
+            self.presses.pop();
+            if self.presses.is_empty() && self.committed.is_empty() {
+                out.act(Action::Composing(String::new()));
+                self.reset_composition();
+                self.show_idle(out);
+            } else {
+                self.refresh_composition(out);
+            }
+            return;
+        }
+        if !self.committed.is_empty() {
+            self.committed.pop();
+            self.pieces.clear();
+            self.refresh_composition(out);
+            return;
+        }
+        if let Some((typed, presses)) = self.undo.take()
+            && repeat == 0
+            && !typed.is_empty()
+        {
+            out.query = Some((
+                Q_UNDO,
+                Pending::Undo {
+                    typed: typed.clone(),
+                    presses,
+                },
+                Action::QueryTextBefore {
+                    id: Q_UNDO,
+                    n: utf16_len(&typed),
+                },
+            ));
+            return;
+        }
+        self.plain_delete(out, repeat);
+    }
+
+    fn plain_delete(&mut self, out: &mut Out, repeat: u32) {
+        self.undo = None;
+        self.predictions.clear();
+        out.act(Action::Backspace);
+        self.show_idle(out);
+        if repeat == 0 {
+            self.update_auto_cap(out);
+        }
+    }
+
+    fn on_candidate(&mut self, out: &mut Out, index: usize) {
+        match self.bar_mode {
+            BarMode::Candidates => self.pick(out, index),
+            BarMode::Predictions => {
+                let Some(w) = self.predictions.get(index).cloned() else {
+                    return;
+                };
+                out.act(Action::Commit(w.clone()));
+                let learn = self.learn_here && self.config.config.learning;
+                if let (true, Some(e)) = (learn, &mut self.engine)
+                    && !self.last_text.is_empty()
+                {
+                    e.learn_pair(&self.last_text, &w);
+                }
+                self.predictions = self
+                    .engine
+                    .as_ref()
+                    .map(|e| e.predict(&w, PREDICTIONS))
+                    .unwrap_or_default();
+                self.last_text = w;
+                self.show_idle(out);
+            }
+            BarMode::Idle => {}
+        }
+    }
+
+    fn on_tool(&mut self, out: &mut Out, tool: u8) {
+        match tool {
+            frame::TOOL_FLOAT | frame::TOOL_DOCK => {
+                let posture = self.posture().to_string();
+                self.state
+                    .floating
+                    .insert(posture, tool == frame::TOOL_FLOAT);
+                self.float_pos = None;
+                self.replan();
+                out.all();
+                out.act(Action::Save);
+            }
+            frame::TOOL_SETTINGS => out.act(Action::OpenSettings),
+            frame::TOOL_HIDE => out.act(Action::Hide),
+            _ => {}
+        }
+    }
+}
+
+fn utf16_len(s: &str) -> u16 {
+    s.encode_utf16().count().min(u16::MAX as usize) as u16
+}

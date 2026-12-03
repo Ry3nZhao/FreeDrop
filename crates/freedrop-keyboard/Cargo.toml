@@ -1,0 +1,26 @@
+[package]
+name = "freedrop-keyboard"
+description = "FreeDrop keyboard core: layout planner, touch model, composition, draw lists for the Android shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The desktop PNG renderer (kbd-render); never part of the Android library.
+render = ["dep:tiny-skia", "dep:fontdue"]
+
+[dependencies]
+freedrop-ime = { path = "../freedrop-ime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny-skia = { version = "0.11", optional = true }
+fontdue = { version = "0.9", optional = true }
+
+[[bin]]
+name = "kbd-render"
+path = "src/bin/kbd_render.rs"
+required-features = ["render"]
