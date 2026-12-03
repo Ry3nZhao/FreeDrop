@@ -91,6 +91,24 @@ pub struct Scene<'a> {
     pub expanded: bool,
     /// Per letter key: the span of x (along its centre line) that resolves to it.
     pub zones: Vec<(usize, f32, f32)>,
+    /// The clipboard panel, drawn instead of the keys.
+    pub clip: Option<ClipScene>,
+}
+
+pub struct ClipRow {
+    pub rect: Rect,
+    pub title: String,
+    pub detail: String,
+    /// A footer button (centred label) rather than an item.
+    pub button: bool,
+    pub pressed: bool,
+}
+
+pub struct ClipScene {
+    pub area: Rect,
+    pub rows: Vec<ClipRow>,
+    /// Shown when there is nothing to list.
+    pub empty: Option<String>,
 }
 
 struct Pen {
@@ -135,6 +153,22 @@ impl Pen {
             max_width,
             color,
             bold,
+            left: false,
+            text: text.to_string(),
+        });
+    }
+
+    /// Text starting at `x`, vertically centred on `cy`.
+    #[allow(clippy::too_many_arguments)]
+    fn text_left(&mut self, x: f32, cy: f32, size: f32, max_width: f32, color: u32, text: &str) {
+        self.ops.push(Op::Text {
+            cx: x,
+            cy,
+            size,
+            max_width,
+            color,
+            bold: false,
+            left: true,
             text: text.to_string(),
         });
     }
@@ -196,7 +230,9 @@ pub fn draw(s: &Scene) -> Vec<Op> {
             s.pal.stroke,
         );
     }
-    if !s.expanded {
+    if let Some(c) = &s.clip {
+        draw_clip(&mut p, s, c);
+    } else if !s.expanded {
         for (i, k) in plan.keys.iter().enumerate() {
             draw_key(&mut p, s, i, k);
         }
@@ -411,6 +447,57 @@ fn draw_globe(p: &mut Pen, s: &Scene, b: &Rect, ink: u32) {
         false,
         other,
     );
+}
+
+fn draw_clip(p: &mut Pen, s: &Scene, c: &ClipScene) {
+    let d = s.dp;
+    let pal = &s.pal;
+    for r in &c.rows {
+        let fill = if r.pressed {
+            pal.pressed
+        } else if r.button {
+            pal.func
+        } else {
+            pal.key
+        };
+        p.fill(r.rect, 8.0 * d, fill);
+        p.stroke(r.rect, 8.0 * d, d, pal.stroke);
+        if r.button {
+            p.text(
+                r.rect.cx(),
+                r.rect.cy(),
+                14.0 * s.sp,
+                r.rect.w() - 8.0 * d,
+                pal.ink,
+                false,
+                &r.title,
+            );
+        } else {
+            let x = r.rect.l + 12.0 * d;
+            let w = r.rect.w() - 24.0 * d;
+            p.text_left(x, r.rect.cy() - 8.0 * d, 15.0 * s.sp, w, pal.ink, &r.title);
+            p.text_left(
+                x,
+                r.rect.cy() + 12.0 * d,
+                11.0 * s.sp,
+                w,
+                pal.faint,
+                &r.detail,
+            );
+        }
+    }
+    if let Some(e) = &c.empty {
+        let foot = c.rows.iter().map(|r| r.rect.t).fold(c.area.b, f32::min);
+        p.text(
+            c.area.cx(),
+            (c.area.t + foot) / 2.0,
+            14.0 * s.sp,
+            c.area.w(),
+            pal.faint,
+            false,
+            e,
+        );
+    }
 }
 
 fn draw_preview(p: &mut Pen, s: &Scene, k: &Key, text: &str, accent: bool) {

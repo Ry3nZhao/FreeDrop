@@ -76,7 +76,17 @@ impl Canvas {
         self.pm.stroke_path(p, &paint(c), &s, t, None);
     }
 
-    fn text(&mut self, cx: f32, cy: f32, size: f32, max_width: f32, c: u32, text: &str) {
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        max_width: f32,
+        c: u32,
+        left: bool,
+        text: &str,
+    ) {
         let width = |size: f32| -> f32 {
             text.chars()
                 .map(|ch| self.font.metrics(ch, size).advance_width)
@@ -92,7 +102,7 @@ impl Canvas {
             .map(|m| (m.ascent, m.descent))
             .unwrap_or((size * 0.8, -size * 0.2));
         let baseline = cy + (ascent + descent) / 2.0;
-        let mut x = cx - total / 2.0;
+        let mut x = if left { cx } else { cx - total / 2.0 };
         let (r, g, b, a) = ((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8);
         for ch in text.chars() {
             let (m, bitmap) = self.font.rasterize(ch, size);
@@ -148,8 +158,9 @@ impl Canvas {
                 max_width,
                 color,
                 text,
+                left,
                 ..
-            } => self.text(*cx, *cy, *size, *max_width, *color, text),
+            } => self.text(*cx, *cy, *size, *max_width, *color, *left, text),
             Op::Path {
                 color, width, cmds, ..
             } => {
@@ -268,7 +279,7 @@ fn render(
                 width: 1.2 * d,
                 color: faint,
             });
-            c.text(x, bar_h / 2.0, 11.0 * d, 14.0 * d, faint, label);
+            c.text(x, bar_h / 2.0, 11.0 * d, 14.0 * d, faint, false, label);
             x -= 44.0 * d;
         }
     } else {
@@ -282,7 +293,7 @@ fn render(
             if x + w > span_r - 44.0 * d {
                 break;
             }
-            c.text(x + w / 2.0, bar_h / 2.0, 18.0 * d, 0.0, ink, s);
+            c.text(x + w / 2.0, bar_h / 2.0, 18.0 * d, 0.0, ink, false, s);
             if i == 0 && bar.mode == frame::BAR_CANDIDATES {
                 let cx = x + w / 2.0;
                 c.op(&Op::FillRect {
@@ -333,6 +344,7 @@ fn window(w: f32, h: f32, d: f32) -> Window {
         inset_bottom: 0.0,
         hinge: None,
         night: false,
+        corner_radius: 0.0,
     }
 }
 
@@ -408,6 +420,17 @@ fn main() {
         kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 1000)
     };
     let idle: Setup = |kb, _| kb.start_input(1, 0, false);
+    let clipboard: Setup = |kb, _| {
+        kb.start_input(1, 0, false);
+        kb.clip_synced("周五下午三点在三楼会议室，记得带上周的报表", 1_000);
+        kb.clip_synced(
+            "https://example.com/a/very/long/link/that/does/not/fit",
+            200_000,
+        );
+        kb.tick(400_000);
+        kb.bar(2, 5);
+        kb.answer(4, Some("hunter2"), true)
+    };
     let send: Setup = |kb, _| kb.start_input(1, 4, false);
     let symbols: Setup = |kb, _| kb.start_input(2, 0, false);
     let english: Setup = |kb, _| {
@@ -424,7 +447,24 @@ fn main() {
     unfolded_hinge.hinge = Some(hinge_v);
     let mut tabletop = window(2200.0, 2480.0, 3.0);
     tabletop.hinge = Some(hinge_h);
+    let mut curved = window(1080.0, 2400.0, 3.0);
+    curved.corner_radius = 130.0;
     let scenes: Vec<(&str, Window, &str, &str, Setup)> = vec![
+        ("phone-curved-auto", curved.clone(), "", "", typing),
+        (
+            "phone-margin-none",
+            curved,
+            r#"{"edge_margin":"none"}"#,
+            "",
+            typing,
+        ),
+        (
+            "phone-clipboard",
+            window(1080.0, 2400.0, 3.0),
+            "",
+            "",
+            clipboard,
+        ),
         ("phone-idle", window(1080.0, 2400.0, 3.0), "", "", idle),
         ("phone-typing", window(1080.0, 2400.0, 3.0), "", "", typing),
         (

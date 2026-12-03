@@ -5,6 +5,7 @@
 //!
 //! Nothing here touches the network or logs what is typed.
 
+pub mod clip;
 pub mod config;
 pub mod draw;
 pub mod frame;

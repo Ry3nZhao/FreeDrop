@@ -1,5 +1,6 @@
 package app.freedrop.android.ime
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -12,6 +13,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.RoundedCorner
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -24,6 +26,7 @@ import androidx.window.java.layout.WindowInfoTrackerCallbackAdapter
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
+import app.freedrop.android.ClipboardBridge
 import app.freedrop.android.L
 import app.freedrop.android.MainActivity
 import java.io.File
@@ -53,6 +56,10 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
   private var hinge: IntArray? = null
   private var hingeFlags = 0
   private var insets = Triple(0, 0, 0) // left, right, bottom
+  /** The larger of the screen's two bottom corner radii, px (0 when square or unknown). */
+  private var corner = 0
+  private var clipboard: ClipboardManager? = null
+  private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { onClipChanged() }
 
   private var adapter: WindowInfoTrackerCallbackAdapter? = null
   private val foldListener = Consumer<WindowLayoutInfo> { onFold(it) }
@@ -69,6 +76,11 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
     } catch (_: Throwable) {
       // Not every device reports folding features to a keyboard.
       adapter = null
+    }
+    if (ready) {
+      clipboard = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also {
+        it.addPrimaryClipChangedListener(clipListener)
+      }
     }
   }
 
@@ -92,6 +104,7 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
       adapter?.removeWindowLayoutInfoListener(foldListener)
     } catch (_: Throwable) {}
     main.removeCallbacks(tick)
+    clipboard?.removePrimaryClipChangedListener(clipListener)
     if (ready) worker.execute { ImeCore.save() }
     worker.shutdown()
     super.onDestroy()
@@ -107,8 +120,10 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
     r.setOnApplyWindowInsetsListener { _, wi ->
       val i = wi.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
       val now = Triple(i.left, i.right, i.bottom)
-      if (now != insets) {
+      val c = cornerRadius(wi)
+      if (now != insets || c != corner) {
         insets = now
+        corner = c
         r.post { sendWindow() }
       }
       wi
@@ -153,9 +168,50 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
       ImeCore.window(
         dm.widthPixels, dm.heightPixels, dm.density, c.fontScale,
         insets.first, insets.second, insets.third,
-        h[0], h[1], h[2], h[3], hingeFlags, night,
+        h[0], h[1], h[2], h[3], hingeFlags, night, corner,
       ),
     )
+  }
+
+  private fun cornerRadius(wi: WindowInsets): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
+    val l = wi.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+    val r = wi.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
+    return maxOf(l, r)
+  }
+
+  // ------------------------------------------------------------------ clipboard
+
+  /**
+   * FreeDrop (main process) wrote a text from another device to the clipboard: the core keeps it,
+   * in memory only, for the clipboard panel. Sensitive clips are never handed over.
+   */
+  private fun onClipChanged() {
+    if (!ready) return
+    val cm = clipboard ?: return
+    val d = cm.primaryClipDescription ?: return
+    if (d.label != ClipboardBridge.LABEL) return
+    if (d.extras?.getBoolean(ClipboardBridge.EXTRA_IS_SENSITIVE, false) == true) return
+    if (!d.hasMimeType("text/*")) return
+    val text = try {
+      cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+    } catch (_: Throwable) {
+      null
+    } ?: return
+    apply(ImeCore.clipSynced(text, android.os.SystemClock.uptimeMillis()))
+  }
+
+  /** The clipboard as it is now, for the panel: (text, sensitive). */
+  private fun readClipboard(): Pair<String?, Boolean> {
+    val cm = clipboard ?: return null to false
+    return try {
+      val clip = cm.primaryClip ?: return null to false
+      val sensitive = clip.description?.extras?.getBoolean(ClipboardBridge.EXTRA_IS_SENSITIVE, false) == true
+      val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+      text to sensitive
+    } catch (_: Throwable) {
+      null to false
+    }
   }
 
   override fun onComputeInsets(outInsets: Insets) {
@@ -234,7 +290,7 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
         Action.Hide -> requestHideSelf(0)
         Action.LoadDictionary -> loadDictionary()
         Action.Save -> worker.execute { ImeCore.save() }
-        is Action.QueryTextBefore, is Action.QueryCaps -> query = a
+        is Action.QueryTextBefore, is Action.QueryCaps, is Action.QueryClipboard -> query = a
       }
     }
     f.layout?.let { applyLayout(it) }
@@ -252,6 +308,10 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
         val type = currentInputEditorInfo?.inputType ?: 0
         val caps = type != 0 && (ic?.getCursorCapsMode(type) ?: 0) != 0
         apply(ImeCore.answer(q.id, null, caps))
+      }
+      is Action.QueryClipboard -> {
+        val (text, sensitive) = readClipboard()
+        apply(ImeCore.answer(q.id, text, sensitive))
       }
       else -> {}
     }

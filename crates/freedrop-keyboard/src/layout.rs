@@ -180,6 +180,11 @@ pub struct PlanInput {
     /// Left / right insets (cutouts in landscape), px.
     pub inset_left: f32,
     pub inset_right: f32,
+    /// Room kept between the keys and the left / right display edges (curved or rounded screens),
+    /// px. Counted from the edge, so a larger inset already covers it.
+    pub margin_side: f32,
+    /// Extra room under the bottom row, above `inset_bottom`, px.
+    pub margin_bottom: f32,
 }
 
 impl PlanInput {
@@ -196,6 +201,8 @@ impl PlanInput {
             inset_bottom: 0.0,
             inset_left: 0.0,
             inset_right: 0.0,
+            margin_side: 0.0,
+            margin_bottom: 0.0,
         }
     }
 
@@ -343,7 +350,7 @@ pub fn plan(input: &PlanInput) -> Plan {
         && !h.vertical
         && (h.half_opened || h.separating)
     {
-        max_height = input.height - h.rect.b - input.inset_bottom;
+        max_height = input.height - h.rect.b - input.inset_bottom - input.margin_bottom;
     }
     let total =
         |kh: f32| bar_h + n_rows * kh + (n_rows - 1.0) * row_gap + 2.0 * pad + row_gap / 2.0;
@@ -353,9 +360,16 @@ pub fn plan(input: &PlanInput) -> Plan {
         );
     }
     let keys_height = n_rows * key_h + (n_rows - 1.0) * row_gap + 2.0 * pad + row_gap / 2.0;
-    let height = bar_h + keys_height.round() + input.inset_bottom;
-    let usable_l = input.inset_left;
-    let usable_r = input.width - input.inset_right;
+    // The floating keyboard keeps no margins: it is away from the edges already.
+    let floating = form == Form::Floating;
+    let margin_bottom = if floating {
+        0.0
+    } else {
+        input.margin_bottom.round()
+    };
+    let height = bar_h + keys_height.round() + input.inset_bottom + margin_bottom;
+    let usable_l = input.inset_left.max(input.margin_side);
+    let usable_r = input.width - input.inset_right.max(input.margin_side);
     let row_top = |i: usize| bar_h + pad + i as f32 * (key_h + row_gap) + row_gap / 2.0;
 
     match form {
@@ -390,7 +404,7 @@ pub fn plan(input: &PlanInput) -> Plan {
                 ));
             }
             let height = if form == Form::Floating {
-                height - input.inset_bottom + (HANDLE_DP * d).round()
+                height - input.inset_bottom - margin_bottom + (HANDLE_DP * d).round()
             } else {
                 height
             };
@@ -692,5 +706,27 @@ mod tests {
                 .iter()
                 .any(|k| k.spec.kind == KeyKind::Page(Page::Letters))
         );
+    }
+
+    #[test]
+    fn margins_keep_keys_off_the_edges() {
+        let base = PlanInput::new(1080.0, 2400.0, 3.0);
+        let mut wide = base.clone();
+        wide.margin_side = 48.0;
+        wide.margin_bottom = 36.0;
+        let a = plan(&base);
+        let b = plan(&wide);
+        let left = |p: &Plan| p.keys.iter().map(|k| k.rect.l).fold(f32::MAX, f32::min);
+        let right = |p: &Plan| p.keys.iter().map(|k| k.rect.r).fold(f32::MIN, f32::max);
+        assert!(left(&b) >= 48.0 && left(&b) > left(&a));
+        assert!(right(&b) <= 1080.0 - 48.0);
+        assert_eq!(b.height, a.height + 36.0);
+        // Same rows, so the bottom row now ends 36 px higher relative to the view's bottom.
+        let bottom = |p: &Plan| p.keys.iter().map(|k| k.rect.b).fold(f32::MIN, f32::max);
+        assert_eq!(bottom(&a), bottom(&b));
+        // A cutout wider than the margin wins over it.
+        let mut cut = wide.clone();
+        cut.inset_left = 100.0;
+        assert!(left(&plan(&cut)) >= 100.0);
     }
 }

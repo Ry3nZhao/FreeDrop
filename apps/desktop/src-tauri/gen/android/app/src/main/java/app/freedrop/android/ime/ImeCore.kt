@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * copies what has to outlive it.
  */
 object ImeCore {
-  const val VERSION = 1
+  const val VERSION = 2
 
   const val TOUCH_DOWN = 0
   const val TOUCH_MOVE = 1
@@ -38,6 +38,7 @@ object ImeCore {
   @JvmStatic external fun window(
     w: Int, h: Int, density: Float, fontScale: Float, insetLeft: Int, insetRight: Int, insetBottom: Int,
     hingeLeft: Int, hingeTop: Int, hingeRight: Int, hingeBottom: Int, hingeFlags: Int, night: Boolean,
+    cornerRadius: Int,
   ): ByteBuffer?
   @JvmStatic external fun startInput(inputType: Int, imeOptions: Int, restarting: Boolean): ByteBuffer?
   @JvmStatic external fun finishInput(): ByteBuffer?
@@ -48,6 +49,8 @@ object ImeCore {
   @JvmStatic external fun answer(query: Int, text: String?, flag: Boolean): ByteBuffer?
   @JvmStatic external fun nodes(): ByteBuffer?
   @JvmStatic external fun nodeClick(id: Int): ByteBuffer?
+  /** A text from another device that FreeDrop put on the clipboard (kept in memory only). */
+  @JvmStatic external fun clipSynced(text: String, time: Long): ByteBuffer?
   @JvmStatic external fun save()
 }
 
@@ -68,6 +71,7 @@ sealed class Action {
   object Save : Action()
   data class QueryTextBefore(val id: Int, val n: Int) : Action()
   data class QueryCaps(val id: Int) : Action()
+  data class QueryClipboard(val id: Int) : Action()
 }
 
 /** Layout section (4.3). Coordinates in pixels. */
@@ -97,6 +101,8 @@ data class Bar(
   val corrected: Boolean,
   val expandable: Boolean,
   val expanded: Boolean,
+  /** The clipboard panel is open. */
+  val clipboard: Boolean,
   val items: List<String>,
   val tools: List<Int>,
 ) {
@@ -108,6 +114,7 @@ data class Bar(
     const val TOOL_DOCK = 2
     const val TOOL_SETTINGS = 3
     const val TOOL_HIDE = 4
+    const val TOOL_CLIPBOARD = 5
   }
 }
 
@@ -158,6 +165,7 @@ class Frame(
           13 -> Action.Save
           20 -> Action.QueryTextBefore(b.u8(), b.u16())
           21 -> Action.QueryCaps(b.u8())
+          22 -> Action.QueryClipboard(b.u8())
           else -> error("unknown action $op")
         }
       }
@@ -179,7 +187,7 @@ class Frame(
         val f = b.u8()
         val items = List(b.u16()) { b.str() }
         val tools = List(b.u8()) { b.u8() }
-        Bar(mode, f and 1 != 0, f and 2 != 0, f and 4 != 0, items, tools)
+        Bar(mode, f and 1 != 0, f and 2 != 0, f and 4 != 0, f and 8 != 0, items, tools)
       } else null
       var palette: IntArray? = null
       var ops: ByteBuffer? = null

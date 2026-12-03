@@ -181,6 +181,7 @@ export class MockBackend implements Backend {
     double_space: true,
     auto_cap: true,
     split: 'auto',
+    edge_margin: 'auto',
   }
 
   private listeners = new Map<string, Set<Handler>>()

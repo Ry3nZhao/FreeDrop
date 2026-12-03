@@ -54,6 +54,7 @@ class ImeAccess(
           Bar.TOOL_FLOAT -> L.t("ime.float")
           Bar.TOOL_DOCK -> L.t("ime.dock")
           Bar.TOOL_SETTINGS -> L.t("ime.settings")
+          Bar.TOOL_CLIPBOARD -> L.t("ime.clipboard")
           else -> L.t("ime.hide")
         }
       }

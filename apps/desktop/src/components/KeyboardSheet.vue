@@ -63,6 +63,8 @@ const touchModes = ['off', 'standard', 'strong'] as const
 const touchKey = { off: 'touchOff', standard: 'touchStandard', strong: 'touchStrong' } as const
 const splitModes = ['auto', 'on', 'off'] as const
 const splitKey = { auto: 'splitAuto', on: 'splitOn', off: 'splitOff' } as const
+const margins = ['auto', 'none', 'standard', 'wide'] as const
+const marginKey = { auto: 'marginAuto', none: 'marginNone', standard: 'marginStandard', wide: 'marginWide' } as const
 </script>
 
 <template>
@@ -181,6 +183,22 @@ const splitKey = { auto: 'splitAuto', on: 'splitOn', off: 'splitOff' } as const
               </button>
             </div>
           </div>
+          <div class="item col">
+            <span class="label">{{ t('ime.margin') }}</span>
+            <div class="seg four" role="radiogroup" :aria-label="t('ime.margin')">
+              <button
+                v-for="m in margins"
+                :key="m"
+                role="radio"
+                :aria-checked="(config.edge_margin ?? 'auto') === m"
+                :class="{ on: (config.edge_margin ?? 'auto') === m }"
+                @click="set({ edge_margin: m })"
+              >
+                {{ t(`ime.${marginKey[m]}`) }}
+              </button>
+            </div>
+            <span class="hint faint">{{ t('ime.marginHint') }}</span>
+          </div>
           <div class="item">
             <span class="label grow">{{ t('ime.doubleSpace') }}</span>
             <Toggle :model-value="config.double_space" :label="t('ime.doubleSpace')" @update:model-value="set({ double_space: $event })" />
@@ -280,6 +298,9 @@ const splitKey = { auto: 'splitAuto', on: 'splitOn', off: 'splitOff' } as const
   border: var(--stroke) solid var(--line-strong);
   border-radius: var(--r-m);
   overflow: hidden;
+}
+.seg.four {
+  grid-template-columns: repeat(4, 1fr);
 }
 .seg button {
   height: 36px;

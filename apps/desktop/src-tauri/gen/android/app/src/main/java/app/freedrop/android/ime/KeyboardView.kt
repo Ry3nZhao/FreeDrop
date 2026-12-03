@@ -110,7 +110,9 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
           val size = b.float
           val maxW = b.float
           text.color = b.int
-          text.typeface = if (b.u8() and 1 != 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+          val style = b.u8()
+          text.typeface = if (style and 1 != 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+          text.textAlign = if (style and 2 != 0) Paint.Align.LEFT else Paint.Align.CENTER
           val s = b.str()
           text.textSize = size
           if (maxW > 0) {
@@ -118,6 +120,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
             if (w > maxW) text.textSize = size * maxW / w
           }
           canvas.drawText(s, cx, cy - (text.descent() + text.ascent()) / 2, text)
+          text.textAlign = Paint.Align.CENTER
         }
         4 -> {
           val color = b.int
@@ -271,7 +274,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
   }
 
   private fun drawTool(canvas: Canvas, t: Int, r: RectF) {
-    line.color = faint
+    line.color = if (t == Bar.TOOL_CLIPBOARD && bar?.clipboard == true) accent else faint
     line.strokeWidth = 1.6f * d
     line.strokeCap = Paint.Cap.ROUND
     val cx = r.centerX()
@@ -296,6 +299,15 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
           val sn = Math.sin(a).toFloat()
           canvas.drawLine(cx + c * s * 0.7f, cy + sn * s * 0.7f, cx + c * s, cy + sn * s, line)
         }
+      }
+      Bar.TOOL_CLIPBOARD -> {
+        // A clipboard: a board with a clip at the top and two lines of text.
+        rect.set(cx - s * 0.75f, cy - s * 0.8f, cx + s * 0.75f, cy + s)
+        canvas.drawRoundRect(rect, 2 * d, 2 * d, line)
+        rect.set(cx - s * 0.35f, cy - s, cx + s * 0.35f, cy - s * 0.55f)
+        canvas.drawRoundRect(rect, d, d, line)
+        canvas.drawLine(cx - s * 0.4f, cy, cx + s * 0.4f, cy, line)
+        canvas.drawLine(cx - s * 0.4f, cy + s * 0.45f, cx + s * 0.2f, cy + s * 0.45f, line)
       }
       Bar.TOOL_HIDE -> {
         path.reset()

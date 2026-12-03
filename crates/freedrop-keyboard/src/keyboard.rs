@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 
 use freedrop_ime::{Decoded, Engine, Lexicon};
 
+use crate::clip;
 use crate::config::{self, ConfigFile, State, Tier};
-use crate::draw::{self, Palette, Scene, Shift};
+use crate::draw::{self, ClipRow, ClipScene, Palette, Scene, Shift};
 use crate::frame::{self, Action, Bar, Frame, Layout, Node, keycode};
-use crate::layout::{self, Form, HANDLE_DP, Hinge, KeyKind, Page, Plan, PlanInput};
+use crate::layout::{self, Form, HANDLE_DP, Hinge, KeyKind, Page, Plan, PlanInput, Rect};
 use crate::strings::Lang;
 use crate::touch::{self, TouchModel};
 
@@ -70,6 +71,8 @@ pub struct Window {
     pub inset_bottom: f32,
     pub hinge: Option<Hinge>,
     pub night: bool,
+    /// Radius of the screen's bottom corners, px (0: square or unknown).
+    pub corner_radius: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -96,7 +99,12 @@ enum Pending {
     Undo { typed: String, presses: Vec<Press> },
     DoubleSpace { now: i64 },
     Caps,
+    Clipboard,
 }
+
+const QUERY_CLIPBOARD: u8 = 4;
+/// Accessibility ids of the clipboard panel's rows start here (keys are 1..).
+const CLIP_NODE_BASE: u32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarMode {
@@ -150,6 +158,8 @@ pub struct Keyboard {
     chinese: bool,
     /// Password, number and phone fields: no Chinese, no learning.
     plain_only: bool,
+    /// A password field: no clipboard panel.
+    password: bool,
     learn_here: bool,
     enter_action: u16,
 
@@ -183,6 +193,11 @@ pub struct Keyboard {
     pending: Option<(u8, Pending)>,
     /// Time of the last touch or timer event, uptime ms.
     clock: i64,
+
+    /// Memory only (see `clip`).
+    clips: clip::Clips,
+    clip_open: bool,
+    clip_pressed: Option<clip::Row>,
 }
 
 impl Keyboard {
@@ -213,6 +228,7 @@ impl Keyboard {
             page: Page::Letters,
             chinese,
             plain_only: false,
+            password: false,
             learn_here: true,
             enter_action: android::IME_ACTION_NONE,
             presses: Vec::new(),
@@ -240,6 +256,9 @@ impl Keyboard {
             preview: None,
             pending: None,
             clock: 0,
+            clips: clip::Clips::default(),
+            clip_open: false,
+            clip_pressed: None,
         }
     }
 
@@ -379,6 +398,18 @@ impl Keyboard {
             inset_bottom: w.inset_bottom,
             inset_left: w.inset_left,
             inset_right: w.inset_right,
+            margin_side: 0.0,
+            margin_bottom: 0.0,
+        };
+        let (side, bottom) = self
+            .config
+            .config
+            .edge_margin
+            .dp(w.corner_radius / w.density);
+        let input = PlanInput {
+            margin_side: side * w.density,
+            margin_bottom: bottom * w.density,
+            ..input
         };
         let plan = layout::plan(&input);
         let old = self.plan.as_ref().map(|p| p.form);
@@ -488,7 +519,112 @@ impl Keyboard {
         } else {
             frame::TOOL_FLOAT
         };
-        vec![float, frame::TOOL_SETTINGS, frame::TOOL_HIDE]
+        let mut tools = vec![float];
+        if !self.password && !self.degraded {
+            tools.push(frame::TOOL_CLIPBOARD);
+        }
+        tools.extend([frame::TOOL_SETTINGS, frame::TOOL_HIDE]);
+        tools
+    }
+
+    // ------------------------------------------------------------------ clipboard panel
+
+    /// The key area the panel covers.
+    fn clip_area(&self) -> Option<Rect> {
+        let p = self.plan.as_ref()?;
+        let d = self.window.as_ref().map_or(1.0, |w| w.density);
+        let (l, r, b) = p.keys.iter().fold((f32::MAX, f32::MIN, f32::MIN), |a, k| {
+            (a.0.min(k.rect.l), a.1.max(k.rect.r), a.2.max(k.rect.b))
+        });
+        (l < r).then(|| Rect::new(l, p.bar_height + 2.0 * d, r, b))
+    }
+
+    fn clip_rows(&self) -> Vec<(Rect, clip::Row)> {
+        let d = self.window.as_ref().map_or(1.0, |w| w.density);
+        self.clip_area()
+            .map(|a| clip::rows(a, self.clips.shown().len(), d))
+            .unwrap_or_default()
+    }
+
+    fn clip_scene(&self) -> Option<ClipScene> {
+        let area = self.clip_area()?;
+        let w = self.window.as_ref()?;
+        let shown = self.clips.shown();
+        let l = self.lang;
+        let em = 15.0 * w.density * w.font_scale;
+        let rows = self
+            .clip_rows()
+            .into_iter()
+            .map(|(rect, row)| {
+                let pressed = self.clip_pressed == Some(row);
+                match row {
+                    clip::Row::Item(i) => {
+                        let it = shown[i];
+                        let title = if it.sensitive {
+                            l.clip_sensitive().to_string()
+                        } else {
+                            clip::preview(&it.text, (rect.w() - 24.0 * w.density) / em)
+                        };
+                        let detail = if it.remote {
+                            format!("{} · {}", l.clip_remote(), l.ago(self.clock - it.at))
+                        } else {
+                            l.clip_current().to_string()
+                        };
+                        ClipRow {
+                            rect,
+                            title,
+                            detail,
+                            button: false,
+                            pressed,
+                        }
+                    }
+                    clip::Row::Clear | clip::Row::Back => ClipRow {
+                        rect,
+                        title: if row == clip::Row::Clear {
+                            l.clip_clear()
+                        } else {
+                            l.clip_back()
+                        }
+                        .to_string(),
+                        detail: String::new(),
+                        button: true,
+                        pressed,
+                    },
+                }
+            })
+            .collect();
+        Some(ClipScene {
+            area,
+            rows,
+            empty: shown.is_empty().then(|| l.clip_empty().to_string()),
+        })
+    }
+
+    fn clip_action(&mut self, out: &mut Out, row: clip::Row) {
+        match row {
+            clip::Row::Item(i) => {
+                if let Some(text) = self.clips.shown().get(i).map(|it| it.text.clone()) {
+                    out.act(Action::Commit(text));
+                    self.clip_open = false;
+                    self.predictions.clear();
+                    self.show_idle(out);
+                }
+            }
+            clip::Row::Clear => self.clips.clear(),
+            clip::Row::Back => self.clip_open = false,
+        }
+        out.all();
+    }
+
+    /// FreeDrop put a text from another device on the clipboard (seen by the shell).
+    pub fn clip_synced(&mut self, text: &str, time: i64) -> Frame {
+        let mut out = Out::default();
+        self.clock = time;
+        self.clips.synced(text, time);
+        if self.clip_open {
+            out.layout = true;
+        }
+        self.finish(out)
     }
 
     fn bar_section(&self) -> Bar {
@@ -515,6 +651,7 @@ impl Keyboard {
             corrected,
             expandable,
             expanded: self.expanded && expandable,
+            clipboard: self.clip_open,
             items,
             tools: self.tools(),
         }
@@ -555,6 +692,11 @@ impl Keyboard {
                 cursor_mode: self.cursor_mode,
                 expanded: self.expanded,
                 zones: self.zones(),
+                clip: if self.clip_open {
+                    self.clip_scene()
+                } else {
+                    None
+                },
             };
             f.palette = pal.to_vec();
             f.ops = draw::draw(&scene);
@@ -610,6 +752,9 @@ impl Keyboard {
         );
         let no_learn = ime_options & IME_FLAG_NO_PERSONALIZED_LEARNING != 0;
         self.plain_only = password || numeric || self.degraded;
+        self.password = password;
+        self.clip_open = false;
+        self.clip_pressed = None;
         self.learn_here = !password && !no_learn && !numeric && !self.degraded;
         self.chinese = !self.plain_only && self.state.chinese;
         self.page = if numeric {
@@ -649,6 +794,10 @@ impl Keyboard {
         self.reset_composition();
         self.cancel_touches();
         self.store_offsets();
+        if self.clip_open {
+            self.clip_open = false;
+            out.layout = true;
+        }
         out.act(Action::Save);
         out.redraw = true;
         out.bar = true;
@@ -774,6 +923,10 @@ impl Keyboard {
                     self.last_space_at = now;
                 }
             }
+            Pending::Clipboard => {
+                self.clips.set_current(text, flag, self.clock);
+                out.all();
+            }
             Pending::Caps => {
                 if self.shift != Shift::Lock {
                     self.shift = if flag { Shift::Once } else { Shift::Off };
@@ -785,6 +938,26 @@ impl Keyboard {
     }
 
     pub fn nodes(&self) -> Vec<Node> {
+        if self.clip_open {
+            return self
+                .clip_scene()
+                .map(|c| {
+                    c.rows
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, r)| Node {
+                            id: CLIP_NODE_BASE + i as u32,
+                            rect: [r.rect.l, r.rect.t, r.rect.r, r.rect.b],
+                            label: if r.button || r.detail.is_empty() {
+                                r.title
+                            } else {
+                                format!("{}，{}", r.title, r.detail)
+                            },
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
         let Some(p) = &self.plan else {
             return Vec::new();
         };
@@ -814,6 +987,13 @@ impl Keyboard {
     /// An accessibility click on a key: the key itself, without touch resolution.
     pub fn node_click(&mut self, id: i32) -> Frame {
         let mut out = Out::default();
+        if self.clip_open && id >= CLIP_NODE_BASE as i32 {
+            let rows = self.clip_rows();
+            if let Some(&(_, row)) = rows.get((id - CLIP_NODE_BASE as i32) as usize) {
+                self.clip_action(&mut out, row);
+            }
+            return self.finish(out);
+        }
         let i = (id - 1).max(0) as usize;
         if let Some(k) = self.plan.as_ref().and_then(|p| p.keys.get(i)).cloned() {
             if *k.kind() == KeyKind::Delete {
@@ -879,6 +1059,20 @@ impl Keyboard {
             self.drag = Some((raw_x, raw_y));
             return;
         }
+        if self.clip_open {
+            if self.pointers.is_empty() {
+                self.clip_pressed = self
+                    .clip_rows()
+                    .into_iter()
+                    .find(|(r, _)| r.contains(x, y))
+                    .map(|(_, row)| row);
+                if self.clip_pressed.is_some() {
+                    out.act(Action::Haptic(0));
+                    out.redraw = true;
+                }
+            }
+            return;
+        }
         // Rollover: a new finger completes the key still held by the previous one.
         let held: Vec<Pointer> = self.pointers.clone();
         for other in held {
@@ -893,9 +1087,29 @@ impl Keyboard {
         }
         let Some(plan) = &self.plan else { return };
         let letters = self.letters_for_touch();
-        let r = self
+        let mut r = self
             .touch
             .resolve(x, y, &plan.keys, letters.as_ref(), plan.gap_x, plan.gap_y);
+        if r.is_none() && y >= plan.bar_height {
+            // In the edge margins (or under the bottom row): the nearest key along the edge.
+            let (l, rr, b) = plan
+                .keys
+                .iter()
+                .fold((f32::MAX, f32::MIN, f32::MIN), |a, k| {
+                    (a.0.min(k.rect.l), a.1.max(k.rect.r), a.2.max(k.rect.b))
+                });
+            let (cx, cy) = (x.clamp(l + 1.0, rr - 1.0), y.min(b - 1.0));
+            if (cx, cy) != (x, y) {
+                r = self.touch.resolve(
+                    cx,
+                    cy,
+                    &plan.keys,
+                    letters.as_ref(),
+                    plan.gap_x,
+                    plan.gap_y,
+                );
+            }
+        }
         let mut ptr = Pointer {
             id,
             x,
@@ -995,6 +1209,15 @@ impl Keyboard {
                     .floating_pos
                     .insert(self.posture().to_string(), pos);
                 out.act(Action::Save);
+            }
+            return;
+        }
+        if self.clip_open {
+            if let Some(row) = self.clip_pressed.take() {
+                if !cancel {
+                    self.clip_action(out, row);
+                }
+                out.redraw = true;
             }
             return;
         }
@@ -1517,6 +1740,29 @@ impl Keyboard {
                 self.replan();
                 out.all();
                 out.act(Action::Save);
+            }
+            frame::TOOL_CLIPBOARD => {
+                if self.clip_open {
+                    self.clip_open = false;
+                } else if !self.password && !self.degraded {
+                    if self.composing() {
+                        self.commit_letters(out);
+                    }
+                    self.expanded = false;
+                    self.clip_open = true;
+                    self.clips.expire(self.clock);
+                    // Read only now, when the user asked to see it.
+                    out.query = Some((
+                        QUERY_CLIPBOARD,
+                        Pending::Clipboard,
+                        Action::QueryClipboard {
+                            id: QUERY_CLIPBOARD,
+                        },
+                    ));
+                }
+                self.clip_pressed = None;
+                self.cancel_touches();
+                out.all();
             }
             frame::TOOL_SETTINGS => out.act(Action::OpenSettings),
             frame::TOOL_HIDE => out.act(Action::Hide),

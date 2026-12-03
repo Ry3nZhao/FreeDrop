@@ -68,4 +68,34 @@ impl Lang {
     pub fn letters(self) -> &'static str {
         self.pick("字母", "Letters")
     }
+
+    // Clipboard panel.
+    pub fn clip_current(self) -> &'static str {
+        self.pick("当前剪贴板", "On the clipboard")
+    }
+    pub fn clip_remote(self) -> &'static str {
+        self.pick("来自其他设备", "From another device")
+    }
+    pub fn clip_sensitive(self) -> &'static str {
+        self.pick("•••••• 敏感内容，已隐藏", "•••••• Sensitive, hidden")
+    }
+    pub fn clip_empty(self) -> &'static str {
+        self.pick("剪贴板是空的", "The clipboard is empty")
+    }
+    pub fn clip_clear(self) -> &'static str {
+        self.pick("清空", "Clear")
+    }
+    pub fn clip_back(self) -> &'static str {
+        self.pick("返回键盘", "Back to keyboard")
+    }
+    /// "3 分钟前" / "3 min ago", or "刚刚" / "just now".
+    pub fn ago(self, ms: i64) -> String {
+        let min = ms / 60_000;
+        match (self, min) {
+            (Lang::Zh, 0) => "刚刚".into(),
+            (Lang::En, 0) => "just now".into(),
+            (Lang::Zh, m) => format!("{m} 分钟前"),
+            (Lang::En, m) => format!("{m} min ago"),
+        }
+    }
 }

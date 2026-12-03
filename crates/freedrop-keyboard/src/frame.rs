@@ -3,7 +3,7 @@
 //! reads it back ([`Frame::parse`]).
 
 /// Contract version (`ImeCore.version()`).
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 const MAGIC: u32 = 0x424B_4446; // "FDKB"
 
 pub const F_REDRAW: u16 = 1;
@@ -28,8 +28,17 @@ pub enum Action {
     Hide,
     LoadDictionary,
     Save,
-    QueryTextBefore { id: u8, n: u16 },
-    QueryCaps { id: u8 },
+    QueryTextBefore {
+        id: u8,
+        n: u16,
+    },
+    QueryCaps {
+        id: u8,
+    },
+    /// Read the clipboard: answer with its text (null if none) and whether it is marked sensitive.
+    QueryClipboard {
+        id: u8,
+    },
 }
 
 /// Android key codes the core sends.
@@ -67,6 +76,7 @@ pub const TOOL_FLOAT: u8 = 1;
 pub const TOOL_DOCK: u8 = 2;
 pub const TOOL_SETTINGS: u8 = 3;
 pub const TOOL_HIDE: u8 = 4;
+pub const TOOL_CLIPBOARD: u8 = 5;
 
 /// The candidate bar (section 4.4).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -75,8 +85,24 @@ pub struct Bar {
     pub corrected: bool,
     pub expandable: bool,
     pub expanded: bool,
+    /// The clipboard panel is open (its tool is drawn as active).
+    pub clipboard: bool,
     pub items: Vec<String>,
     pub tools: Vec<u8>,
+}
+
+impl Op {
+    fn with_style(mut self, style: u8, s: String) -> Op {
+        if let Op::Text {
+            bold, left, text, ..
+        } = &mut self
+        {
+            *bold = style & 1 != 0;
+            *left = style & 2 != 0;
+            *text = s;
+        }
+        self
+    }
 }
 
 /// One drawing operation (section 4.5).
@@ -100,6 +126,8 @@ pub enum Op {
         max_width: f32,
         color: u32,
         bold: bool,
+        /// `cx` is the left end, not the centre.
+        left: bool,
         text: String,
     },
     /// `width` 0 fills. Commands: 0 move, 1 line (both with a point), 2 close.
@@ -241,6 +269,10 @@ impl Frame {
                     w.u8(*id);
                     w.u16(*n)
                 }
+                Action::QueryClipboard { id } => {
+                    w.u8(22);
+                    w.u8(*id)
+                }
                 Action::QueryCaps { id } => {
                     w.u8(21);
                     w.u8(*id)
@@ -268,7 +300,10 @@ impl Frame {
         }
         if let Some(b) = &self.bar {
             w.u8(b.mode);
-            w.u8(b.corrected as u8 | (b.expandable as u8) << 1 | (b.expanded as u8) << 2);
+            w.u8(b.corrected as u8
+                | (b.expandable as u8) << 1
+                | (b.expanded as u8) << 2
+                | (b.clipboard as u8) << 3);
             w.u16(b.items.len() as u16);
             for s in &b.items {
                 w.str(s);
@@ -311,6 +346,7 @@ impl Frame {
                         max_width,
                         color,
                         bold,
+                        left,
                         text,
                     } => {
                         w.u8(3);
@@ -319,7 +355,7 @@ impl Frame {
                         w.f32(*size);
                         w.f32(*max_width);
                         w.u32(*color);
-                        w.u8(*bold as u8);
+                        w.u8(*bold as u8 | (*left as u8) << 1);
                         w.str(text);
                     }
                     Op::Path {
@@ -465,6 +501,7 @@ impl Frame {
                     n: r.u16()?,
                 },
                 21 => Action::QueryCaps { id: r.u8()? },
+                22 => Action::QueryClipboard { id: r.u8()? },
                 _ => return None,
             };
             f.actions.push(a);
@@ -498,6 +535,7 @@ impl Frame {
                 corrected: bits & 1 != 0,
                 expandable: bits & 2 != 0,
                 expanded: bits & 4 != 0,
+                clipboard: bits & 8 != 0,
                 ..Default::default()
             };
             for _ in 0..r.u16()? {
@@ -531,9 +569,11 @@ impl Frame {
                         size: r.f32()?,
                         max_width: r.f32()?,
                         color: r.u32()?,
-                        bold: r.u8()? != 0,
-                        text: r.str()?,
-                    },
+                        bold: false,
+                        left: false,
+                        text: String::new(),
+                    }
+                    .with_style(r.u8()?, r.str()?),
                     4 => {
                         let color = r.u32()?;
                         let width = r.f32()?;
@@ -607,6 +647,7 @@ mod tests {
                 corrected: true,
                 expandable: true,
                 expanded: false,
+                clipboard: true,
                 items: vec!["你好".into(), "拟好".into()],
                 tools: vec![],
             }),
@@ -624,6 +665,7 @@ mod tests {
                     max_width: 4.0,
                     color: 5,
                     bold: true,
+                    left: true,
                     text: "q".into(),
                 },
                 Op::Path {

@@ -63,6 +63,32 @@ impl TouchAreas {
     }
 }
 
+/// Room between the keys and the left, right and bottom edges of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeMargin {
+    /// Standard, or wider on screens with large rounded corners (curved phones have them).
+    #[default]
+    Auto,
+    None,
+    Standard,
+    Wide,
+}
+
+impl EdgeMargin {
+    /// (side, bottom) in dp, given the radius of the screen's bottom corners in dp (0: unknown).
+    pub fn dp(self, corner_radius_dp: f32) -> (f32, f32) {
+        match self {
+            EdgeMargin::None => (0.0, 0.0),
+            EdgeMargin::Standard => (8.0, 6.0),
+            EdgeMargin::Wide => (16.0, 12.0),
+            EdgeMargin::Auto if corner_radius_dp >= 40.0 => (14.0, 10.0),
+            EdgeMargin::Auto if corner_radius_dp >= 24.0 => (11.0, 8.0),
+            EdgeMargin::Auto => (8.0, 6.0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -81,6 +107,7 @@ pub struct Config {
     /// Capital letter at the start of an English sentence.
     pub auto_cap: bool,
     pub split: SplitMode,
+    pub edge_margin: EdgeMargin,
     /// Increased by "clear learned data"; the keyboard clears its memory when it sees a new value.
     pub clear_generation: u32,
 }
@@ -97,6 +124,7 @@ impl Default for Config {
             double_space: true,
             auto_cap: true,
             split: SplitMode::Auto,
+            edge_margin: EdgeMargin::Auto,
             clear_generation: 0,
         }
     }

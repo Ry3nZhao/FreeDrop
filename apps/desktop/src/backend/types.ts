@@ -208,6 +208,8 @@ export interface ImeConfig {
   double_space: boolean
   auto_cap: boolean
   split: 'auto' | 'on' | 'off'
+  /** Space between the keys and the screen's left, right and bottom edges. */
+  edge_margin: 'auto' | 'none' | 'standard' | 'wide'
 }
 
 export type AndroidAction =

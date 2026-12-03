@@ -177,6 +177,7 @@ pub fn window(
     hinge: [i32; 4],
     hinge_flags: i32,
     night: bool,
+    corner_radius: i32,
 ) -> Window {
     Window {
         width: w as f32,
@@ -198,6 +199,7 @@ pub fn window(
             separating: hinge_flags & 8 != 0,
         }),
         night,
+        corner_radius: corner_radius.max(0) as f32,
     }
 }
 
@@ -328,6 +330,7 @@ mod jni_entry {
         hb: jint,
         hinge_flags: jint,
         night: jboolean,
+        corner_radius: jint,
     ) -> JObject<'l> {
         let win = window(
             w,
@@ -340,6 +343,7 @@ mod jni_entry {
             [hl, ht, hr, hb],
             hinge_flags,
             night,
+            corner_radius,
         );
         obj(unowned.with_env(|env| -> R<JObject<'l>> {
             let out = event("window", |kb| kb.window(win));
@@ -377,6 +381,21 @@ mod jni_entry {
         }))
     }
 
+    /// A text from another device that FreeDrop put on the clipboard (memory only).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_freedrop_android_ime_ImeCore_clipSynced<'l>(
+        mut unowned: EnvUnowned<'l>,
+        _c: JClass<'l>,
+        text: JString<'l>,
+        time: jlong,
+    ) -> JObject<'l> {
+        obj(unowned.with_env(|env| -> R<JObject<'l>> {
+            let t = string(env, &text)?;
+            let out = event("clipSynced", |kb| kb.clip_synced(&t, time));
+            buffer(env, out)
+        }))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_freedrop_android_ime_ImeCore_nodes<'l>(
         mut unowned: EnvUnowned<'l>,
@@ -409,7 +428,7 @@ mod tests {
         let d = d.to_str().unwrap();
         assert_eq!(init(d, d, "zh"), "");
         assert_eq!(layers(), "base.lex\next.lex");
-        let w = window(1080, 2400, 3.0, 1.0, 0, 0, 0, [0; 4], 0, false);
+        let w = window(1080, 2400, 3.0, 1.0, 0, 0, 0, [0; 4], 0, false, 0);
         let (ptr, len) = event("window", |kb| kb.window(w)).unwrap();
         // SAFETY: the bytes stay in the core until the next call.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();

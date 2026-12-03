@@ -46,12 +46,12 @@ Kotlin 要立刻读完，不能保存。
 
 | 函数 | 说明 |
 |---|---|
-| `version(): Int` | 契约版本，当前是 `1`。外壳发现不一致就不显示键盘，并写一条日志 |
+| `version(): Int` | 契约版本，当前是 `2`（第 7 节列出与 1 的差别）。外壳发现不一致就不显示键盘，并写一条日志 |
 | `init(configDir: String, dataDir: String, lang: String): String` | 读配置、状态和触点偏移。`lang` 是 `zh` 或 `en`，决定标签语言。返回空串表示成功，否则是错误说明 |
 | `layers(): String` | 当前档位需要的词库层文件名，用换行分隔（如 `base.lex\next.lex`）。在工作线程上调用 |
 | `openDictionary(paths: String): String` | 打开这些层（换行分隔的绝对路径，次序同 `layers()`）并读入学习数据。在**工作线程**上调用。成功返回空串 |
 | `refresh(): ByteBuffer` | 重新读配置（若有变化），输出完整的一帧。词库打开后、设置页返回后调用 |
-| `window(w: Int, h: Int, density: Float, fontScale: Float, insetLeft: Int, insetRight: Int, insetBottom: Int, hingeLeft: Int, hingeTop: Int, hingeRight: Int, hingeBottom: Int, hingeFlags: Int, night: Boolean): ByteBuffer` | 窗口和折叠信息。坐标都是输入法窗口的像素。`hingeFlags`：位 0 有铰链，位 1 竖直，位 2 半开，位 3 分隔或遮挡 |
+| `window(w: Int, h: Int, density: Float, fontScale: Float, insetLeft: Int, insetRight: Int, insetBottom: Int, hingeLeft: Int, hingeTop: Int, hingeRight: Int, hingeBottom: Int, hingeFlags: Int, night: Boolean, cornerRadius: Int): ByteBuffer` | 窗口和折叠信息。坐标都是输入法窗口的像素。`hingeFlags`：位 0 有铰链，位 1 竖直，位 2 半开，位 3 分隔或遮挡。`cornerRadius`：屏幕左下、右下圆角半径（`WindowInsets.getRoundedCorner`，Android 12+）中较大的一个，像素；不知道时为 0。“自动”边距据此放宽 |
 | `startInput(inputType: Int, imeOptions: Int, restarting: Boolean): ByteBuffer` | 即 `onStartInputView`。Rust 自己判断密码框、数字框、不学习标志和回车动作 |
 | `finishInput(): ByteBuffer` | 即 `onFinishInputView`。未完成的拼音丢弃 |
 | `selection(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int, candStart: Int, candEnd: Int): ByteBuffer` | 即 `onUpdateSelection` |
@@ -60,7 +60,8 @@ Kotlin 要立刻读完，不能保存。
 | `bar(kind: Int, index: Int): ByteBuffer` | 候选栏上的点按：0 第 `index` 个候选，1 展开或收起，2 工具 `index`（第 4.4 节） |
 | `answer(query: Int, text: String?, flag: Boolean): ByteBuffer` | 回答帧里的查询动作（第 4.2 节） |
 | `nodes(): ByteBuffer` | 无障碍节点（第 4.6 节） |
-| `nodeClick(id: Int): ByteBuffer` | 无障碍“点击”某个键 |
+| `nodeClick(id: Int): ByteBuffer` | 无障碍“点击”某个键或剪贴板面板里的一项 |
+| `clipSynced(text: String, time: Long): ByteBuffer` | FreeDrop 把另一台设备的文字写进了剪贴板（标签 `FreeDrop`，且不带敏感标记）。Rust 只把它放在内存里，供剪贴板面板列出（`IME-DESIGN.md` 8.1） |
 | `save()` | 把学习数据、状态、触点偏移写盘。在**工作线程**上调用；Rust 内部加锁 |
 
 线程：键盘状态在一把互斥锁里。`openDictionary` 和 `save` 可能在工作线程上和主线程的调用交错，Rust 保证互斥；
@@ -75,7 +76,7 @@ Kotlin 要立刻读完，不能保存。
 
 ```
 u32  magic 0x424B4446 ("FDKB")
-u16  VERSION (1)
+u16  VERSION (2)
 u16  flags      位 0 REDRAW（重画），位 1 LAYOUT（窗口布局变了），位 2 BAR（候选栏内容变了），
                 位 3 NODES（无障碍节点变了），位 4 DEGRADED
 i64  wakeAt     下次要调用 tick 的时刻（uptimeMillis），-1 表示不需要
@@ -106,6 +107,7 @@ Kotlin 按顺序执行。每个动作是 `u8` 操作码加参数。
 | 13 | 保存 | — | 在工作线程上调用 `save()` |
 | 20 | 查询前文 | `u8 id`、`u16 n` | 立刻调用 `answer(id, getTextBeforeCursor(n, 0), false)` |
 | 21 | 查询大写 | `u8 id` | 立刻调用 `answer(id, null, getCursorCapsMode(inputType) != 0)` |
+| 22 | 查询剪贴板 | `u8 id` | 立刻调用 `answer(id, 第一项的 coerceToText, 描述里的 IS_SENSITIVE)`；读不到时 `text` 为 null。只在用户打开剪贴板面板时发出 |
 
 查询动作总是一帧里的最后一个动作；回答得到的新帧照常处理（可能再带查询）。
 
@@ -136,9 +138,9 @@ u32  background           键盘底色（窗口背景用）
 
 ```
 u8   mode        0 空闲（显示工具），1 候选，2 联想
-u8   flags       位 0 首选是纠错结果，位 1 可以展开，位 2 已展开
+u8   flags       位 0 首选是纠错结果，位 1 可以展开，位 2 已展开，位 3 剪贴板面板打开
 u16  n，然后 n 个字符串（候选或联想，按顺序）
-u8   工具个数，然后每个工具一个 u8：1 悬浮，2 停靠，3 设置，4 收起
+u8   工具个数，然后每个工具一个 u8：1 悬浮，2 停靠，3 设置，4 收起，5 剪贴板（面板打开时画成强调色）
 ```
 
 候选栏的排版、横向滚动、展开面板的排版和纵向滚动、点按判定都在 Kotlin；点中后调用 `bar(...)`。
@@ -155,14 +157,14 @@ Kotlin 画候选栏时用同一套颜色。
 |---|---|---|
 | 1 | 填充圆角矩形 | `l t r b radius` `color` |
 | 2 | 描边圆角矩形 | `l t r b radius width` `color` |
-| 3 | 文字 | `cx cy size maxWidth` `color` `u8 flags`（位 0 粗体）字符串。以 (cx, cy) 为中心；超过 maxWidth 时缩小字号 |
+| 3 | 文字 | `cx cy size maxWidth` `color` `u8 flags`（位 0 粗体，位 1 左对齐）字符串。以 (cx, cy) 为中心（左对齐时 cx 是左端）；超过 maxWidth 时缩小字号 |
 | 4 | 路径 | `color width`（0 表示填充）`u8 cap`（0 平头，1 圆头）`u16 n`，然后 n 个 `u8 cmd`（0 移到，1 连到，2 闭合）及其后的 `x y`（闭合没有坐标） |
 | 5 | 圆 | `cx cy r width`（0 表示填充）`color` |
 | 6 | 线段 | `x1 y1 x2 y2 width` `color`，圆头 |
 | 7 | 裁剪开始 | `l t r b` |
 | 8 | 裁剪结束 | — |
 
-键区（包括按键预览、热区可视化、悬浮键盘的拖动条）全部由这份清单画出；候选栏和展开面板不在清单里。
+键区（包括按键预览、热区可视化、悬浮键盘的拖动条、剪贴板面板）全部由这份清单画出；候选栏和展开面板不在清单里。
 
 ### 4.6 无障碍节点
 
@@ -185,3 +187,12 @@ n × (u32 id, f32 l t r b, 字符串 朗读文字)
 - `crates/freedrop-keyboard` 的 `kbd-render`（`--features render`）在电脑上把任意形态、任意状态的一帧画成 PNG，
   用于检查布局和外观，不需要真机或模拟器。
 - `adb logcat -s FreeDropIme` 只会出现错误和 panic 的位置，不会出现按键或文字。
+
+## 7. 版本 2 的改动
+
+- `window(...)` 末尾加 `cornerRadius: Int`。
+- 新入口 `clipSynced(text, time)`。
+- 新动作 22“查询剪贴板”。
+- 候选栏 flags 位 3（剪贴板面板打开），工具 5（剪贴板）。
+- 文字操作的 flags 位 1（左对齐）。
+- 剪贴板面板的无障碍节点 id 从 1000 开始（键的 id 小于 1000）。

@@ -28,6 +28,7 @@ fn phone() -> Window {
         inset_bottom: 0.0,
         hinge: None,
         night: false,
+        corner_radius: 0.0,
     }
 }
 
@@ -257,4 +258,72 @@ fn a_failed_dictionary_is_not_asked_for_again() {
     // Still types (letters while there is no dictionary).
     let f = kb.start_input(TEXT, 0, false);
     assert!(!f.ops.is_empty());
+}
+
+fn clip_open(t: &mut T) -> Frame {
+    let f = t.kb.bar(2, frame::TOOL_CLIPBOARD as i32);
+    assert_eq!(
+        f.actions.last(),
+        Some(&Action::QueryClipboard { id: 4 }),
+        "the clipboard is read when the panel opens"
+    );
+    f
+}
+
+#[test]
+fn clipboard_panel_lists_and_types() {
+    let mut t = T::new("clip");
+    t.start(TEXT, 0);
+    t.kb.clip_synced("来自电脑的文字", 2000);
+    clip_open(&mut t);
+    let f = t.kb.answer(4, Some("copied here"), false);
+    assert!(f.bar.unwrap().clipboard);
+    let nodes = t.kb.nodes();
+    let local = nodes
+        .iter()
+        .find(|n| n.label.starts_with("copied here"))
+        .unwrap();
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.label.contains("来自电脑的文字") && n.label.contains("来自其他设备"))
+    );
+    let f = t.kb.node_click(local.id as i32);
+    assert_eq!(commits(&f.actions), vec!["copied here"]);
+    assert!(!f.bar.unwrap().clipboard, "picking closes the panel");
+}
+
+#[test]
+fn sensitive_clips_are_masked_and_password_fields_have_no_panel() {
+    let mut t = T::new("clipsecret");
+    t.start(TEXT, 0);
+    clip_open(&mut t);
+    t.kb.answer(4, Some("hunter2"), true);
+    let nodes = t.kb.nodes();
+    assert!(nodes.iter().all(|n| !n.label.contains("hunter2")));
+    assert!(nodes.iter().any(|n| n.label.contains("敏感")));
+    // A password field closes it and offers no tool.
+    let f = t.start(TEXT | 0x80, 0);
+    let bar = f.bar.unwrap();
+    assert!(!bar.clipboard && !bar.tools.contains(&frame::TOOL_CLIPBOARD));
+    let f = t.kb.bar(2, frame::TOOL_CLIPBOARD as i32);
+    assert!(
+        !f.actions
+            .iter()
+            .any(|a| matches!(a, Action::QueryClipboard { .. }))
+    );
+}
+
+#[test]
+fn touches_in_the_edge_margin_reach_the_edge_key() {
+    let mut t = T::new("margin");
+    t.start(TEXT, 0);
+    let (_, y) = t.centre("q");
+    t.kb.touch_event(TOUCH_DOWN, 0, 1.0, y, 1.0, y, 9000);
+    let f = t.kb.touch_event(TOUCH_UP, 0, 1.0, y, 1.0, y, 9060);
+    assert!(
+        f.actions
+            .iter()
+            .any(|a| matches!(a, Action::Composing(s) if s == "q"))
+    );
 }
