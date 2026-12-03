@@ -60,6 +60,8 @@ export interface Transfer {
    * send: resendTransfer() offers the same files again.
    */
   resumable?: boolean
+  /** optional extension: runs over a direct link (Wi-Fi Direct) instead of a shared network */
+  direct?: boolean
 }
 
 export type VisibilityMode = 'off' | 'mine' | 'everyone'

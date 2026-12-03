@@ -3,10 +3,10 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Device } from '../backend'
 import BottomSheet from '../components/BottomSheet.vue'
+import DeviceShape from '../components/DeviceShape.vue'
 import Icon from '../components/Icon.vue'
 import PairingSheet from '../components/PairingSheet.vue'
 import { useApp } from '../stores/app'
-import { hueFor } from '../utils/format'
 
 const app = useApp()
 const { t } = useI18n()
@@ -32,33 +32,35 @@ async function confirmRemove() {
     <h1 class="page-title">{{ t('devices.title') }}</h1>
     <p class="intro muted">{{ t('devices.intro') }}</p>
 
-    <section v-if="app.self.value" class="card row this">
-      <span class="disc" :style="{ '--h': hueFor(app.self.value.name) }"><Icon :name="app.self.value.kind" :size="22" /></span>
-      <div class="main">
-        <strong class="ellipsis">{{ app.self.value.name }}</strong>
-        <span class="muted sub">{{ t('devices.thisDevice') }} · {{ t(`kind.${app.self.value.kind}`) }}</span>
-      </div>
-    </section>
-
-    <TransitionGroup name="row" tag="ul" class="list">
-      <li v-for="d in app.myDevices.value" :key="d.id" class="card row">
-        <span class="disc" :class="{ off: !d.online }" :style="{ '--h': hueFor(d.name) }"><Icon :name="d.kind" :size="22" /></span>
+    <div class="group card rows">
+      <section v-if="app.self.value" class="row this">
+        <DeviceShape :kind="app.self.value.kind" trust="mine" :level="1" :size="40" />
         <div class="main">
-          <strong class="ellipsis">{{ d.name }}</strong>
-          <span class="sub" :class="d.online ? 'on' : 'muted'">
-            <i class="dot" :class="{ on: d.online }" />{{ d.online ? t('devices.online') : t('devices.offline') }} · {{ t(`kind.${d.kind}`) }}
-          </span>
+          <strong class="ellipsis">{{ app.self.value.name }}</strong>
+          <span class="sub faint">{{ t('devices.thisDevice') }} · {{ t(`kind.${app.self.value.kind}`) }}</span>
         </div>
-        <button class="rm" :title="t('devices.remove')" :aria-label="`${t('devices.remove')} ${d.name}`" @click="askRemove(d)">
-          <Icon name="trash" :size="18" />
-        </button>
-      </li>
-    </TransitionGroup>
+      </section>
 
-    <p v-if="app.myDevices.value.length === 0" class="empty muted">{{ t('devices.empty') }}</p>
+      <TransitionGroup name="row" tag="ul" class="list rows">
+        <li v-for="d in app.myDevices.value" :key="d.id" class="row">
+          <DeviceShape :kind="d.kind" trust="mine" :dim="!d.online" :size="40" />
+          <div class="main">
+            <strong class="ellipsis">{{ d.name }}</strong>
+            <span class="sub" :class="d.online ? 'on' : 'faint'">
+              <i class="dot" :class="{ on: d.online }" />{{ d.online ? t('devices.online') : t('devices.offline') }} · {{ t(`kind.${d.kind}`) }}
+            </span>
+          </div>
+          <button class="rm" :title="t('devices.remove')" :aria-label="`${t('devices.remove')} ${d.name}`" @click="askRemove(d)">
+            <Icon name="trash" :size="16" />
+          </button>
+        </li>
+      </TransitionGroup>
+    </div>
+
+    <p v-if="app.myDevices.value.length === 0" class="empty faint">{{ t('devices.empty') }}</p>
 
     <button class="btn primary block add" @click="pairingOpen = true">
-      <Icon name="plus" :size="18" />{{ t('devices.add') }}
+      <Icon name="plus" :size="16" />{{ t('devices.add') }}
     </button>
 
     <PairingSheet :open="pairingOpen" @close="pairingOpen = false" />
@@ -74,50 +76,27 @@ async function confirmRemove() {
 </template>
 
 <style scoped>
-.page {
-  height: 100%;
-  overflow-y: auto;
-  padding: 14px;
-}
-.page-title {
-  font-size: 20px;
-  margin: 0 4px 6px;
-}
 .intro {
-  font-size: 13px;
-  margin: 0 4px 14px;
+  font-size: 12.5px;
+  margin: -6px 0 16px;
+}
+.group {
+  padding: 0 12px;
+}
+.list:empty {
+  display: none;
 }
 .list {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 .row {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 12px;
-}
-.this {
-  background: var(--accent-soft);
-  border-color: transparent;
-}
-.disc {
-  flex: none;
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: linear-gradient(145deg, hsl(var(--h) 72% 62%), hsl(calc(var(--h) + 38) 68% 46%));
-  transition: filter 0.2s;
-}
-.disc.off {
-  filter: grayscale(0.85) opacity(0.65);
+  padding: 12px 0;
+  min-width: 0;
 }
 .main {
   flex: 1;
@@ -125,64 +104,68 @@ async function confirmRemove() {
   display: flex;
   flex-direction: column;
 }
+.main strong {
+  font-weight: 600;
+  font-size: 13.5px;
+}
 .sub {
-  font-size: 12.5px;
+  font-size: 12px;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 .sub.on {
-  color: var(--success);
+  color: var(--acc);
 }
 .dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--text-2);
-  opacity: 0.5;
+  background: var(--ink-3);
 }
 .dot.on {
-  background: var(--success);
-  opacity: 1;
+  background: var(--acc);
 }
 .rm {
-  flex: none;
-  padding: 8px;
-  border-radius: 10px;
-  color: var(--text-2);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-m);
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  transition: background 0.15s, color 0.15s;
 }
 .rm:hover {
-  color: var(--danger);
-  background: var(--danger-soft);
+  background: var(--bad-soft);
+  color: var(--bad);
 }
 .empty {
+  font-size: 12.5px;
   text-align: center;
-  padding: 22px 0 10px;
+  padding: 18px 0 4px;
 }
 .add {
   margin-top: 16px;
-  min-height: 44px;
 }
 .confirm-body {
-  text-align: center;
   font-size: 13px;
   margin-bottom: 16px;
 }
 .confirm-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 8px;
 }
 .row-enter-active,
 .row-leave-active {
-  transition: transform 0.3s ease, opacity 0.25s ease;
+  transition: opacity 0.25s, transform 0.25s var(--ease);
 }
 .row-move {
-  transition: transform 0.3s ease;
+  transition: transform 0.3s var(--ease);
 }
 .row-enter-from,
 .row-leave-to {
   opacity: 0;
-  transform: translateX(14px);
+  transform: translateX(-8px);
 }
 </style>

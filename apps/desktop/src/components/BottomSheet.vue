@@ -58,39 +58,44 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: var(--backdrop);
-  backdrop-filter: blur(3px);
+  background: var(--scrim);
   /* Android: keep the sheet above the on-screen keyboard and inside the display cutout. */
   padding: 0 var(--safe-right) var(--keyboard, 0px) var(--safe-left);
 }
 .sheet {
-  width: min(100%, 460px);
+  width: min(100%, 440px);
   max-height: 92%;
   overflow-y: auto;
-  background: var(--surface);
-  border-radius: 22px 22px 0 0;
+  background: var(--bg);
+  border: var(--stroke) solid var(--line);
+  border-bottom: 0;
+  border-radius: 16px 16px 0 0;
   padding: 8px 18px calc(18px + var(--safe-bottom));
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-overlay);
 }
 @media (min-width: 560px) {
   .overlay {
     align-items: center;
   }
   .sheet {
-    border-radius: 22px;
+    border-radius: 16px;
+    border-bottom: var(--stroke) solid var(--line);
     padding-bottom: 18px;
+  }
+  .grab {
+    visibility: hidden;
   }
 }
 .grab {
-  width: 38px;
-  height: 4px;
+  width: 32px;
+  height: 3px;
   border-radius: 2px;
-  background: var(--border);
-  margin: 2px auto 10px;
+  background: var(--line-strong);
+  margin: 2px auto 12px;
 }
 .title {
-  font-size: 17px;
-  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
   margin-bottom: 14px;
 }
 .sheet-enter-active,
@@ -99,7 +104,7 @@ onBeforeUnmount(() => {
 }
 .sheet-enter-active .sheet,
 .sheet-leave-active .sheet {
-  transition: transform 0.28s cubic-bezier(0.25, 1, 0.4, 1);
+  transition: transform 0.3s var(--ease);
 }
 .sheet-enter-from,
 .sheet-leave-to {
@@ -107,6 +112,6 @@ onBeforeUnmount(() => {
 }
 .sheet-enter-from .sheet,
 .sheet-leave-to .sheet {
-  transform: translateY(40px);
+  transform: translateY(32px);
 }
 </style>

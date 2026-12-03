@@ -95,13 +95,12 @@ Pairing in the mock: enter `246810` to succeed, `111111` to time out, anything e
 - `src-tauri/` — Rust shell; `src-tauri/gen/android/` — the Android project (manifest, Kotlin sources, Gradle), maintained by hand
 - `scripts/android-build.mjs` — Android build without symlinks
 
-## Windows 11 look
+## Look
 
-On Windows the UI switches to a Fluent theme (`src/styles/fluent.css`, enabled by `src/platform/fluent.ts` when
-`get_platform` returns `windows`): Mica behind the window (solid fallback on Windows 10), the system accent colour,
-Segoe UI Variable, a NavigationView-style pane on the left (icons only below 640 px), Settings-style cards,
-ContentDialog-style dialogs, light/dark following the system. Every rule is scoped under `html.fluent`, so Linux and
-Android keep the look in `global.css`. Preview it in a browser on fake data with `?platform=windows` (add `&auto=0`
-to keep the demo devices from fading).
+One look on every platform (`src/styles/global.css` holds the tokens; components use only those variables):
+warm paper with a single teal accent, thin lines, light/dark following the system. A device is drawn as a shape
+that says how it relates to you (circle: my device, rounded square: known, triangle: stranger), and a transfer
+fills it from the bottom (`src/components/DeviceShape.vue`); amber means someone has to decide, red means it
+failed. Narrow windows and phones get a bottom tab bar, windows wider than 760 px a rail on the left.
 
 The window is wider on Windows (`tauri.windows.conf.json` overrides the window entry of `tauri.conf.json`).

@@ -20,6 +20,16 @@ const shake = ref(false)
 const state = computed(() => app.pairing.value)
 const remaining = computed(() => (state.value.expiresAt ? Math.max(0, state.value.expiresAt - app.now.value) : 0))
 const digits = computed(() => (state.value.code ?? '').padEnd(6, ' ').split(''))
+// How long the code was valid when it appeared, for the bar that empties as it runs out.
+const lifetime = ref(1)
+watch(
+  () => state.value.code,
+  (code) => {
+    if (code && state.value.expiresAt) lifetime.value = Math.max(1, state.value.expiresAt - Date.now())
+  },
+  { immediate: true },
+)
+const left = computed(() => Math.min(1, remaining.value / lifetime.value))
 const result = computed(() => ['success', 'timeout', 'cancelled', 'failed'].includes(state.value.phase))
 const wrong = computed(() => state.value.phase === 'wrong_code')
 const joining = computed(() => state.value.phase === 'joining')
@@ -75,7 +85,7 @@ function retry() {
   <BottomSheet :open="open" :title="t('pairing.title')" @close="emit('close')">
     <!-- result screens -->
     <div v-if="result" class="result">
-      <span class="big" :class="state.phase"><Icon :name="state.phase === 'success' ? 'check' : 'alert'" :size="34" /></span>
+      <span class="big" :class="state.phase"><Icon :name="state.phase === 'success' ? 'check' : 'alert'" :size="30" /></span>
       <h3 v-if="state.phase === 'success'">{{ t('pairing.successTitle') }}</h3>
       <h3 v-else-if="state.phase === 'timeout'">{{ t('pairing.timeoutTitle') }}</h3>
       <h3 v-else-if="state.phase === 'failed'">{{ t('pairing.failedTitle') }}</h3>
@@ -94,6 +104,7 @@ function retry() {
 
     <template v-else>
       <div class="tabs" role="tablist">
+        <span class="thumb" :style="{ transform: tab === 'join' ? 'translateX(100%)' : '' }" />
         <button role="tab" :aria-selected="tab === 'show'" :class="{ on: tab === 'show' }" @click="begin('show')">{{ t('pairing.tabShow') }}</button>
         <button role="tab" :aria-selected="tab === 'join'" :class="{ on: tab === 'join' }" @click="begin('join')">{{ t('pairing.tabJoin') }}</button>
       </div>
@@ -101,34 +112,33 @@ function retry() {
       <div v-if="tab === 'show'" class="pane">
         <p class="hint muted">{{ t('pairing.showHint') }}</p>
         <div class="code" aria-live="polite" :aria-label="state.code">
-          <span v-for="(d, i) in digits" :key="i" class="digit">{{ d }}</span>
+          <span v-for="(d, i) in digits" :key="i" class="digit" :class="{ gap: i === 3 }">{{ d }}</span>
         </div>
-        <p class="expire" role="timer">
-          <Icon name="clock" :size="15" />
-          {{ t('pairing.expiresIn', { time: formatCountdown(remaining) }) }}
-        </p>
+        <div class="life" role="timer" :aria-label="t('pairing.expiresIn', { time: formatCountdown(remaining) })">
+          <div class="track"><span :style="{ width: `${left * 100}%` }" /></div>
+          <span class="faint">{{ formatCountdown(remaining) }}</span>
+        </div>
         <button class="btn block" @click="emit('close')">{{ t('send.cancel') }}</button>
       </div>
 
       <div v-else class="pane">
         <p class="hint muted">{{ t('pairing.joinHint') }}</p>
-        <input
-          ref="joinInput"
-          class="join-input"
-          :class="{ shake, bad: wrong }"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          maxlength="6"
-          placeholder="••••••"
-          :aria-label="t('pairing.codeLabel')"
-          :value="joinCode"
-          :disabled="joining"
-          @input="onCodeInput"
-          @keydown.enter="submitJoin"
-        />
-        <p v-if="wrong" class="err" role="alert">
-          <strong>{{ t('pairing.wrongTitle') }}</strong> · {{ t('pairing.wrongBody') }}
-        </p>
+        <label class="cells" :class="{ shake, bad: wrong }">
+          <span v-for="i in 6" :key="i" class="digit" :class="{ gap: i === 4, cur: joinCode.length === i - 1 && !joining }">{{ joinCode[i - 1] ?? '' }}</span>
+          <input
+            ref="joinInput"
+            class="join-input"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="6"
+            :aria-label="t('pairing.codeLabel')"
+            :value="joinCode"
+            :disabled="joining"
+            @input="onCodeInput"
+            @keydown.enter="submitJoin"
+          />
+        </label>
+        <p v-if="wrong" class="err" role="alert">{{ t('pairing.wrongTitle') }}</p>
         <button class="btn primary block" :disabled="joinCode.length !== 6 || joining" @click="submitJoin">
           <span v-if="joining" class="spinner" aria-hidden="true" />
           {{ joining ? t('pairing.joining') : t('pairing.join') }}
@@ -140,24 +150,32 @@ function retry() {
 
 <style scoped>
 .tabs {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  background: var(--surface-2);
-  border-radius: 11px;
-  padding: 3px;
-  margin-bottom: 14px;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--card);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.tabs .thumb {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 50%;
+  background: var(--ink);
+  transition: transform 0.25s var(--ease);
 }
 .tabs button {
-  padding: 7px;
-  border-radius: 8px;
-  font-weight: 600;
-  color: var(--text-2);
-  transition: background 0.2s, color 0.2s;
+  position: relative;
+  height: 34px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: color 0.2s;
 }
 .tabs button.on {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 1px 4px rgba(15, 20, 40, 0.16);
+  color: var(--bg);
 }
 .pane {
   display: flex;
@@ -165,110 +183,130 @@ function retry() {
   gap: 14px;
 }
 .hint {
-  font-size: 13px;
-  text-align: center;
+  font-size: 12.5px;
 }
-.code {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
+.code,
+.cells {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
 }
 .digit {
-  width: 42px;
-  height: 56px;
-  border-radius: 12px;
-  background: var(--surface-2);
   display: grid;
   place-items: center;
-  font-size: 28px;
-  font-weight: 700;
+  height: 54px;
+  border-radius: var(--r-m);
+  border: var(--stroke) solid var(--line-strong);
+  background: var(--card);
+  font-size: 26px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.expire {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  color: var(--text-2);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
+/* 3 + 3: easier to read out and to type. */
+.digit.gap {
+  margin-left: 8px;
+}
+.digit.cur {
+  border-color: var(--acc);
+  box-shadow: 0 0 0 3px var(--acc-soft);
+}
+.cells.bad .digit {
+  border-color: var(--bad);
 }
 .join-input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
   width: 100%;
-  text-align: center;
-  font-size: 30px;
-  letter-spacing: 0.4em;
-  padding: 10px 0 10px 0.4em;
-  font-weight: 700;
-  border-radius: 14px;
-  border: 2px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
+  font-size: 16px;
+}
+.life {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.join-input.bad {
-  border-color: var(--danger);
+.track {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
 }
-.join-input.shake {
-  animation: shake 0.4s;
+.track span {
+  display: block;
+  height: 100%;
+  background: var(--acc);
+  transition: width 0.25s linear;
 }
 .err {
-  color: var(--danger);
-  font-size: 13px;
-  text-align: center;
+  color: var(--bad);
+  font-size: 12.5px;
+  margin-top: -6px;
 }
-.result {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  text-align: center;
-  padding: 4px 0 2px;
-}
-.result .btn.block {
-  margin-top: 10px;
-}
-.big {
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  animation: bounce 0.4s cubic-bezier(0.3, 1.6, 0.5, 1);
-}
-.big.success {
-  background: var(--success-soft);
-  color: var(--success);
-}
-.big.timeout,
-.big.failed,
-.big.cancelled {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-.row {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
+.shake {
+  animation: shake 0.4s;
 }
 .spinner {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.4);
-  border-top-color: #fff;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
   animation: spin 0.8s linear infinite;
+}
+.result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+.result h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.result p {
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.big {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bad-soft);
+  color: var(--bad);
+  margin-bottom: 6px;
+}
+.big.success {
+  background: var(--acc);
+  color: var(--acc-fg);
+  animation: pop 0.4s var(--ease-pop);
+}
+.big.cancelled,
+.big.timeout {
+  background: var(--panel);
+  color: var(--ink-2);
+}
+.row {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 8px;
+  width: 100%;
+}
+@keyframes shake {
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
 }
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
-@keyframes shake {
-  20% { transform: translateX(-8px); }
-  40% { transform: translateX(7px); }
-  60% { transform: translateX(-5px); }
-  80% { transform: translateX(3px); }
-}
-@keyframes bounce {
-  from { transform: scale(0.4); opacity: 0; }
+@keyframes pop {
+  from { transform: scale(0.4); }
 }
 </style>

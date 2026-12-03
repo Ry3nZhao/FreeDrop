@@ -1,50 +1,89 @@
+/*
+ * FreeDrop design tokens: warm paper + teal, after LoAgent's palette, with Bauhaus geometry
+ * (a device's shape says how it relates to you, a rising colour block says how far a transfer
+ * got) and MUJI restraint (one accent, thin lines, room around things).
+ *
+ * Components use these variables only, never literal colours. Light is the default; dark
+ * follows the system.
+ */
+
 :root {
-  color-scheme: light dark;
-  --bg: #f3f4f7;
-  --surface: #ffffff;
-  --surface-2: #eceef3;
-  --border: rgba(20, 24, 40, 0.1);
-  --text: #1b1d22;
-  --text-2: #636b78;
-  --accent: #2f6df6;
-  --accent-soft: rgba(47, 109, 246, 0.12);
-  --accent-text: #ffffff;
-  --danger: #dc3b45;
-  --danger-soft: rgba(220, 59, 69, 0.12);
-  --success: #23a05a;
-  --success-soft: rgba(35, 160, 90, 0.14);
-  --warn: #d98a12;
-  --shadow: 0 8px 28px rgba(15, 20, 40, 0.14);
-  --backdrop: rgba(12, 16, 28, 0.38);
-  --radius: 14px;
+  color-scheme: light;
+
+  /* surfaces */
+  --bg: #fbfaf7;
+  --panel: #f3f1eb;
+  --card: #ffffff;
+  /* text */
+  --ink: #1c1b18;
+  --ink-2: #5e5c55;
+  --ink-3: #8a877f;
+  /* lines */
+  --line: rgb(0 0 0 / 10%);
+  --line-strong: rgb(0 0 0 / 22%);
+  --hover: rgb(0 0 0 / 4%);
+  /* one accent; the other two colours carry meaning only */
+  --acc: #0f766e;
+  --acc-fg: #ffffff;
+  --acc-soft: rgb(15 118 110 / 10%);
+  /* waiting for someone's decision */
+  --warn: #b7791f;
+  --warn-fg: #ffffff;
+  --warn-soft: rgb(183 121 31 / 12%);
+  /* failed, declined, removing */
+  --bad: #b42318;
+  --bad-fg: #ffffff;
+  --bad-soft: rgb(180 35 24 / 10%);
+
+  --scrim: rgb(20 20 19 / 28%);
+  --shadow-overlay: 0 12px 32px rgb(0 0 0 / 12%), 0 2px 6px rgb(0 0 0 / 6%);
+
+  /* geometry */
+  --r-s: 4px;
+  --r-m: 8px;
+  --r-l: 12px;
+  --stroke: 0.5px;
+  --ease: cubic-bezier(0.3, 0.7, 0.4, 1);
+  --ease-pop: cubic-bezier(0.3, 1.4, 0.5, 1);
+
+  --font-body: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', system-ui, 'Noto Sans',
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+
   /* --inset-* are set from the native side on Android (system bars, cutout), where older
      WebViews do not report them through env(). */
   --safe-top: max(env(safe-area-inset-top, 0px), var(--inset-top, 0px));
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--inset-bottom, 0px));
   --safe-left: max(env(safe-area-inset-left, 0px), var(--inset-left, 0px));
   --safe-right: max(env(safe-area-inset-right, 0px), var(--inset-right, 0px));
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Noto Sans', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+
+  font-family: var(--font-body);
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #101216;
-    --surface: #1a1d23;
-    --surface-2: #252932;
-    --border: rgba(255, 255, 255, 0.1);
-    --text: #eceef3;
-    --text-2: #9aa2b1;
-    --accent: #5b92ff;
-    --accent-soft: rgba(91, 146, 255, 0.18);
-    --danger: #ff6670;
-    --danger-soft: rgba(255, 102, 112, 0.16);
-    --success: #4cc884;
-    --success-soft: rgba(76, 200, 132, 0.16);
-    --warn: #f0ad3c;
-    --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
-    --backdrop: rgba(0, 0, 0, 0.55);
+    color-scheme: dark;
+    --bg: #141413;
+    --panel: #1b1a18;
+    --card: #22211f;
+    --ink: #eeece6;
+    --ink-2: #bdbab1;
+    --ink-3: #8f8c84;
+    --line: rgb(255 255 255 / 12%);
+    --line-strong: rgb(255 255 255 / 26%);
+    --hover: rgb(255 255 255 / 5%);
+    --acc: #2dd4bf;
+    --acc-fg: #0b1f1d;
+    --acc-soft: rgb(45 212 191 / 13%);
+    --warn: #e0a54a;
+    --warn-fg: #211705;
+    --warn-soft: rgb(224 165 74 / 14%);
+    --bad: #f97066;
+    --bad-fg: #2a0b08;
+    --bad-soft: rgb(249 112 102 / 13%);
+    --scrim: rgb(0 0 0 / 50%);
+    --shadow-overlay: 0 12px 32px rgb(0 0 0 / 40%);
   }
 }
 
@@ -63,7 +102,7 @@ body,
 
 body {
   background: var(--bg);
-  color: var(--text);
+  color: var(--ink);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   user-select: none;
@@ -75,6 +114,8 @@ textarea,
 select {
   user-select: text;
   -webkit-user-select: text;
+  font: inherit;
+  color: inherit;
 }
 
 button {
@@ -91,7 +132,7 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--acc);
   outline-offset: 2px;
 }
 
@@ -111,61 +152,96 @@ html[data-platform='android'] .btn {
   min-height: 44px;
 }
 
+/* ------------------------------------------------------------------ buttons */
+
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
+  min-height: 36px;
   padding: 0 16px;
-  border-radius: 10px;
+  border-radius: var(--r-m);
+  border: var(--stroke) solid var(--line-strong);
+  background: var(--card);
   font-weight: 600;
-  background: var(--surface-2);
-  transition: filter 0.15s, transform 0.1s;
+  font-size: 13px;
+  transition: background 0.15s, transform 0.1s, border-color 0.15s;
 }
 .btn:hover {
-  filter: brightness(0.96);
+  background: var(--panel);
 }
 .btn:active {
   transform: scale(0.98);
 }
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
+  transform: none;
 }
 .btn.primary {
-  background: var(--accent);
-  color: var(--accent-text);
+  background: var(--acc);
+  border-color: var(--acc);
+  color: var(--acc-fg);
+}
+.btn.primary:hover {
+  filter: brightness(1.06);
 }
 .btn.danger {
-  background: var(--danger);
-  color: #fff;
+  background: var(--bad);
+  border-color: var(--bad);
+  color: var(--bad-fg);
 }
 .btn.ghost {
   background: transparent;
-  color: var(--accent);
+  border-color: transparent;
+  color: var(--acc);
+}
+.btn.ghost:hover {
+  background: var(--acc-soft);
 }
 .btn.block {
   width: 100%;
 }
 
+/* ------------------------------------------------------------------ surfaces */
+
 .card {
-  background: var(--surface);
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: var(--r-l);
+  border: var(--stroke) solid var(--line);
+}
+
+/* A card of rows separated by hairlines (settings, lists). */
+.rows > * + * {
+  border-top: var(--stroke) solid var(--line);
 }
 
 .section-title {
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+  padding: 0 2px;
+}
+
+.page {
+  height: 100%;
+  overflow-y: auto;
+  padding: 18px 16px 24px;
+}
+.page-title {
+  font-size: 20px;
   font-weight: 600;
-  color: var(--text-2);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 0 4px;
+  line-height: 1.2;
+  margin-bottom: 14px;
 }
 
 .muted {
-  color: var(--text-2);
+  color: var(--ink-2);
+}
+.faint {
+  color: var(--ink-3);
 }
 
 .ellipsis {
@@ -174,11 +250,60 @@ html[data-platform='android'] .btn {
   white-space: nowrap;
 }
 
+.field {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--r-m);
+  border: var(--stroke) solid var(--line-strong);
+  background: var(--card);
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.field:focus {
+  border-color: var(--acc);
+  box-shadow: 0 0 0 3px var(--acc-soft);
+}
+select.field {
+  width: auto;
+  padding-right: 28px;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%),
+    linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+select.field option {
+  background: var(--card);
+  color: var(--ink);
+}
+
+/* A short "over Wi-Fi Direct" mark: two dots joined by a line. */
+.direct-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: var(--r-s);
+  border: var(--stroke) solid currentColor;
+  font-size: 10px;
+  line-height: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Diagonal hatching: the part of a transfer that has not arrived yet. */
+.hatch {
+  background-image: repeating-linear-gradient(135deg, var(--line-strong) 0 1.5px, transparent 1.5px 5px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import type { Device } from '../backend'
 import { useApp } from '../stores/app'
 import BottomSheet from './BottomSheet.vue'
+import DeviceShape from './DeviceShape.vue'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ device: Device | null }>()
@@ -54,29 +55,34 @@ async function sendText() {
 
 <template>
   <BottomSheet :open="!!device" :title="t('send.title', { name: (device ?? lastDevice)?.name ?? '' })" @close="emit('close')">
+    <div class="target" v-if="device ?? lastDevice">
+      <DeviceShape :kind="(device ?? lastDevice)!.kind" :trust="(device ?? lastDevice)!.trust" :size="44" />
+      <span class="faint small">{{ t(`trust.${(device ?? lastDevice)!.trust}`) }}</span>
+    </div>
+
     <div class="actions" :class="{ single: app.isAndroid.value }">
       <button class="act" @click="pickFiles">
-        <span class="ico"><Icon name="file" :size="22" /></span>
+        <Icon name="file" :size="22" />
         <span>{{ t('send.files') }}</span>
       </button>
       <!-- Android's document picker hands out files, not folder paths. -->
       <button v-if="!app.isAndroid.value" class="act" @click="pickFolder">
-        <span class="ico"><Icon name="folder" :size="22" /></span>
+        <Icon name="folder" :size="22" />
         <span>{{ t('send.folder') }}</span>
       </button>
     </div>
 
-    <label class="text-label muted">{{ t('send.text') }}</label>
-    <textarea
-      v-model="text"
-      class="text"
-      rows="3"
-      :placeholder="t('send.textPlaceholder')"
-      @keydown.ctrl.enter.prevent="sendText"
-    />
-    <div class="row">
-      <button class="btn" @click="emit('close')">{{ t('send.cancel') }}</button>
-      <button class="btn primary" :disabled="!text.trim()" @click="sendText">
+    <div class="text-box">
+      <textarea
+        v-model="text"
+        class="text"
+        rows="3"
+        :aria-label="t('send.text')"
+        :placeholder="t('send.textPlaceholder')"
+        @keydown.ctrl.enter.prevent="sendText"
+        @keydown.meta.enter.prevent="sendText"
+      />
+      <button class="btn primary send" :disabled="!text.trim()" :aria-label="t('send.sendText')" @click="sendText">
         <Icon name="send" :size="16" />{{ t('send.sendText') }}
       </button>
     </div>
@@ -84,11 +90,20 @@ async function sendText() {
 </template>
 
 <style scoped>
+.target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -4px 0 14px;
+}
+.small {
+  font-size: 12px;
+}
 .actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 16px;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 .actions.single {
   grid-template-columns: 1fr;
@@ -96,49 +111,58 @@ async function sendText() {
 .act {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 16px 8px;
-  border-radius: 14px;
-  background: var(--surface-2);
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px;
+  min-height: 88px;
+  border-radius: var(--r-l);
+  border: var(--stroke) solid var(--line-strong);
+  background: var(--card);
   font-weight: 600;
-  transition: background 0.15s, transform 0.1s;
+  font-size: 13px;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s, transform 0.1s;
 }
 .act:hover {
-  background: var(--accent-soft);
+  border-color: var(--acc);
+  background: var(--acc-soft);
 }
 .act:active {
   transform: scale(0.98);
 }
-.ico {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--accent-soft);
-  color: var(--accent);
+.act :deep(.icon) {
+  color: var(--acc);
 }
-.text-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  margin: 0 2px 6px;
+.text-box {
+  position: relative;
+  border-radius: var(--r-l);
+  border: var(--stroke) solid var(--line-strong);
+  background: var(--card);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.text-box:focus-within {
+  border-color: var(--acc);
+  box-shadow: 0 0 0 3px var(--acc-soft);
 }
 .text {
+  display: block;
   width: 100%;
   resize: none;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  border-radius: 12px;
-  padding: 10px 12px;
-  font: inherit;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 12px 12px 4px;
+  min-height: 84px;
+  line-height: 1.5;
 }
-.row {
+.text::placeholder {
+  color: var(--ink-3);
+}
+.send {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 12px;
+  margin: 0 8px 8px auto;
+  min-height: 32px;
+  padding: 0 12px;
 }
 </style>

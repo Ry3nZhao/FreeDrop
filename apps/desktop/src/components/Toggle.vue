@@ -19,30 +19,32 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 <style scoped>
 .toggle {
   flex: none;
-  width: 46px;
-  height: 28px;
-  border-radius: 14px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: var(--stroke) solid var(--line-strong);
   position: relative;
-  transition: background 0.2s;
+  transition: background 0.2s, border-color 0.2s;
 }
 .toggle.on {
-  background: var(--accent);
-  border-color: transparent;
+  background: var(--acc);
+  border-color: var(--acc);
 }
 .knob {
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 22px;
-  height: 22px;
+  top: 2.5px;
+  left: 2.5px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  transition: transform 0.2s cubic-bezier(0.3, 1.2, 0.5, 1);
+  background: var(--card);
+  box-shadow: 0 0 0 var(--stroke) var(--line-strong);
+  transition: transform 0.22s var(--ease-pop), background 0.2s;
 }
 .toggle.on .knob {
-  transform: translateX(18px);
+  transform: translateX(16px);
+  background: var(--acc-fg);
+  box-shadow: none;
 }
 </style>

@@ -77,12 +77,6 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
 
 <template>
   <div v-if="app.ready.value" class="shell">
-    <main class="content">
-      <Transition name="page" mode="out-in">
-        <component :is="view" :key="tab" />
-      </Transition>
-    </main>
-
     <nav class="tabbar" :aria-label="t('app.name')">
       <button
         v-for="x in tabs"
@@ -90,16 +84,22 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
         class="tab"
         :class="{ on: tab === x.key }"
         :aria-current="tab === x.key ? 'page' : undefined"
-        :title="app.isFluent.value ? t(`tabs.${x.key}`) : undefined"
+        :title="t(`tabs.${x.key}`)"
         @click="tab = x.key"
       >
         <span class="ic">
-          <Icon :name="x.icon" :size="22" />
+          <Icon :name="x.icon" :size="20" />
           <i v-if="x.key === 'history' && busy" class="busy" />
         </span>
         <span class="lb">{{ t(`tabs.${x.key}`) }}</span>
       </button>
     </nav>
+
+    <main class="content">
+      <Transition name="page" mode="out-in">
+        <component :is="view" :key="tab" />
+      </Transition>
+    </main>
 
     <IncomingCard />
     <ToastHost />
@@ -114,25 +114,18 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
 </template>
 
 <style scoped>
+/*
+ * Narrow (desktop window, phone): pages above, a bottom tab bar.
+ * Wide (desktop window pulled out): a rail on the left, the page in a centred column.
+ */
 .shell {
   height: 100%;
   display: flex;
-  flex-direction: column;
-  max-width: 720px;
-  margin: 0 auto;
+  flex-direction: column-reverse;
   position: relative;
-  /* Android: display cutout in landscape, and the on-screen keyboard. */
-  /* The status bar inset sits here, outside the scrolling pages, so that
-     scrolled content is clipped below the bar instead of sliding under it. */
+  /* Android: display cutout in landscape, and the on-screen keyboard. The status bar inset sits
+     here, outside the scrolling pages, so scrolled content is clipped below the bar. */
   padding: var(--safe-top) var(--safe-right) var(--keyboard, 0px) var(--safe-left);
-}
-.setup-intro {
-  font-size: 13px;
-  margin-bottom: 12px;
-}
-.setup-card {
-  margin-bottom: 14px;
-  overflow: hidden;
 }
 .content {
   flex: 1;
@@ -142,43 +135,60 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
 .content > * {
   height: 100%;
 }
+.setup-intro {
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.setup-card {
+  margin-bottom: 14px;
+  overflow: hidden;
+}
 .tabbar {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  padding: 4px 6px calc(4px + var(--safe-bottom));
-  background: var(--surface);
-  border-top: 1px solid var(--border);
+  padding: 0 6px var(--safe-bottom);
+  background: var(--card);
+  border-top: var(--stroke) solid var(--line);
 }
 .tab {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
-  padding: 5px 2px 3px;
-  border-radius: 10px;
-  color: var(--text-2);
+  gap: 2px;
+  padding: 8px 2px 9px;
+  color: var(--ink-3);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   transition: color 0.2s;
   min-width: 0;
 }
+.tab::before {
+  content: '';
+  position: absolute;
+  top: -0.5px;
+  left: 50%;
+  width: 0;
+  height: 2px;
+  background: var(--acc);
+  transition: width 0.25s var(--ease), left 0.25s var(--ease);
+}
 .tab:hover {
-  color: var(--text);
+  color: var(--ink);
 }
 .tab.on {
-  color: var(--accent);
+  color: var(--ink);
+}
+.tab.on::before {
+  left: 30%;
+  width: 40%;
 }
 .ic {
   position: relative;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 28px;
-  border-radius: 14px;
-  transition: background 0.2s;
-}
-.tab.on .ic {
-  background: var(--accent-soft);
+  width: 28px;
+  height: 24px;
 }
 .lb {
   max-width: 100%;
@@ -188,15 +198,56 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
 }
 .busy {
   position: absolute;
-  top: 2px;
-  right: 8px;
-  width: 8px;
-  height: 8px;
+  top: 1px;
+  right: 1px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--surface);
+  background: var(--acc);
+  box-shadow: 0 0 0 2px var(--card);
   animation: blink 1.2s ease-in-out infinite;
 }
+
+@media (min-width: 760px) {
+  .shell {
+    flex-direction: row;
+  }
+  .tabbar {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 84px;
+    padding: 16px 8px;
+    border-top: 0;
+    border-right: var(--stroke) solid var(--line);
+    background: var(--panel);
+  }
+  .tab {
+    padding: 10px 2px;
+    border-radius: var(--r-m);
+  }
+  .tab:hover {
+    background: var(--hover);
+  }
+  .tab::before {
+    top: 25%;
+    left: -8px;
+    width: 2px;
+    height: 0;
+    transition: height 0.25s var(--ease), top 0.25s var(--ease);
+  }
+  .tab.on::before {
+    top: 25%;
+    left: -8px;
+    width: 2px;
+    height: 50%;
+  }
+  .content > * {
+    max-width: 760px;
+    margin: 0 auto;
+  }
+}
+
 .page-enter-active,
 .page-leave-active {
   transition: opacity 0.14s ease, transform 0.14s ease;

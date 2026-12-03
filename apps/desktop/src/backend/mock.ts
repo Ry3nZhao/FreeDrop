@@ -239,7 +239,8 @@ export class MockBackend implements Backend {
       return { id: uid('t'), bytesTotal: total, bytesDone: p.state === 'done' ? total : 0, ...p }
     }
     this.transfers = [
-      seed({ direction: 'receive', peerId: 'd-pixel', peerName: 'Pixel 9', items: [{ name: 'IMG_2031.jpg', kind: 'image', size: 3.4 * MB }, { name: 'IMG_2032.jpg', kind: 'image', size: 2.9 * MB }], state: 'done', createdAt: ago(18), savedDir: this.settings.downloadDir }),
+      seed({ direction: 'receive', peerId: 'd-pixel', peerName: 'Pixel 9', items: [{ name: 'IMG_2031.jpg', kind: 'image', size: 3.4 * MB }, { name: 'IMG_2032.jpg', kind: 'image', size: 2.9 * MB }], state: 'done', createdAt: ago(18), savedDir: this.settings.downloadDir, direct: true }),
+      seed({ direction: 'send', peerId: 'd-mia', peerName: 'Mia’s Galaxy', items: [{ name: 'Photos-2026', kind: 'folder', size: 88 * MB, fileCount: 214 }], state: 'failed', bytesDone: 42 * MB, resumable: true, createdAt: ago(40), error: 'connection lost' }),
       seed({ direction: 'send', peerId: 'd-mia', peerName: 'Mia’s Galaxy', items: [{ name: 'Trip-plan.pdf', kind: 'file', size: 1.2 * MB }], state: 'done', createdAt: ago(95) }),
       seed({ direction: 'send', peerId: 'd-guest', peerName: 'Guest-Laptop', items: [{ name: 'setup.zip', kind: 'file', size: 41 * MB }], state: 'declined', createdAt: ago(60 * 5) }),
       seed({ direction: 'receive', peerId: 'd-worklaptop', peerName: 'Work-Laptop', items: [{ name: 'build-logs', kind: 'folder', size: 88 * MB }], state: 'failed', createdAt: ago(60 * 27), error: 'connection lost' }),
@@ -381,6 +382,8 @@ export class MockBackend implements Backend {
       bytesTotal: items.reduce((n, i) => n + i.size, 0),
       createdAt: Date.now(),
       thumbnail,
+      // The demo phone pretends to have no shared network: its transfers run over Wi-Fi Direct.
+      direct: deviceId === 'd-pixel' || undefined,
     }
     this.transfers.unshift(t)
     this.emit('transfer_updated', t)

@@ -104,22 +104,22 @@ function simulate(what: What) {
 <style scoped>
 .fab {
   position: fixed;
-  z-index: 60;
-  right: 10px;
-  top: calc(10px + var(--safe-top));
+  z-index: 40;
+  right: 12px;
+  bottom: calc(76px + var(--safe-bottom));
   width: 34px;
   height: 34px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text-2);
+  background: var(--card);
+  border: var(--stroke) solid var(--line-strong);
+  color: var(--ink-2);
   opacity: 0.8;
 }
 .fab:hover {
   opacity: 1;
-  color: var(--accent);
+  color: var(--acc);
 }
 .panel {
   display: flex;
@@ -130,7 +130,7 @@ function simulate(what: What) {
 h4 {
   margin: 8px 0 0;
   font-size: 12px;
-  color: var(--text-2);
+  color: var(--ink-2);
 }
 .auto {
   display: flex;
@@ -149,32 +149,32 @@ h4 {
   gap: 6px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--panel);
   font-size: 12.5px;
 }
 .chip small {
-  color: var(--text-2);
+  color: var(--ink-2);
 }
 .chip .dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--text-2);
+  background: var(--ink-2);
   opacity: 0.45;
 }
 .chip.on .dot {
-  background: var(--success);
+  background: var(--acc);
   opacity: 1;
 }
 .chip.plain:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--acc-soft);
+  color: var(--acc);
 }
 .seg {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
-  background: var(--surface-2);
+  background: var(--panel);
   border-radius: 9px;
   padding: 2px;
 }
@@ -182,11 +182,11 @@ h4 {
   padding: 6px 4px;
   border-radius: 7px;
   font-size: 12.5px;
-  color: var(--text-2);
+  color: var(--ink-2);
 }
 .seg button.on {
-  background: var(--surface);
-  color: var(--text);
+  background: var(--card);
+  color: var(--ink);
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(15, 20, 40, 0.15);
 }
