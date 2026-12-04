@@ -211,19 +211,83 @@ fn the_enter_key_performs_the_editor_action() {
 }
 
 #[test]
-fn floating_tool_moves_the_keyboard_into_a_full_window() {
+fn the_menu_switches_to_floating_and_remembers_it() {
     let mut t = T::new("float");
-    t.start(TEXT, 0);
-    let f = t.kb.bar(2, frame::TOOL_FLOAT as i32);
+    let f = t.start(TEXT, 0);
+    // The idle bar: the clipboard and "⋯".
+    assert_eq!(
+        f.bar.unwrap().tools,
+        vec![frame::TOOL_CLIPBOARD, frame::TOOL_MORE]
+    );
+    let f = t.kb.bar(2, frame::TOOL_MORE as i32);
+    assert!(f.bar.unwrap().menu);
+    // A phone has no room to split: one piece, floating, settings.
+    let labels: Vec<String> =
+        t.kb.nodes()
+            .iter()
+            .take(3)
+            .map(|n| n.label.clone())
+            .collect();
+    assert_eq!(labels, ["一体键盘", "悬浮键盘", "设置"]);
+    let (x, y) = t.centre("悬浮键盘");
+    t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 5000);
+    let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, 5050);
     let l = f.layout.unwrap();
     assert!(l.full_window);
     assert!(l.width <= 360.0 * 3.0 + 1.0);
-    assert!(f.bar.unwrap().tools.contains(&frame::TOOL_DOCK));
     // Saved and back on the next keyboard.
     t.kb.save().unwrap();
     let mut again = Keyboard::new(&t.dir, &t.dir, "zh");
     let f = again.window(phone());
     assert!(f.layout.unwrap().full_window);
+}
+
+#[test]
+fn the_emoji_key_opens_the_panel_and_types() {
+    let mut t = T::new("emoji");
+    t.start(TEXT, 0);
+    t.tap("表情");
+    let f = t.kb.bar(0, 0);
+    assert_eq!(commits(&f.actions), vec!["😀"]);
+    let f = t.kb.bar(0, 5);
+    let fifth = commits(&f.actions)[0].clone();
+    let b = f.bar.unwrap();
+    assert_eq!(b.mode, frame::BAR_EMOJI);
+    assert!(b.expanded);
+    assert_eq!(b.tools, vec![frame::TOOL_KEYBOARD, frame::TOOL_DELETE]);
+    assert_eq!(
+        t.kb.bar(2, frame::TOOL_DELETE as i32).actions,
+        vec![Action::Backspace, Action::Haptic(0)]
+    );
+    // The strip stays usable under the panel; the keys do not.
+    assert!(t.kb.nodes().iter().all(|n| n.label != "q"));
+    assert!(t.kb.nodes().iter().any(|n| n.label == "语音输入"));
+    let f = t.kb.bar(2, frame::TOOL_KEYBOARD as i32);
+    assert_eq!(f.bar.unwrap().mode, frame::BAR_IDLE);
+    // Recent ones come first next time.
+    t.tap("表情");
+    let f = t.kb.bar(0, 0);
+    assert_eq!(commits(&f.actions), vec![fifth]);
+}
+
+#[test]
+fn the_strip_switches_language_picker_and_voice() {
+    let mut t = T::new("strip");
+    t.start(TEXT, 0);
+    assert_eq!(t.tap("切换输入法"), vec![Action::ImePicker]);
+    t.tap("切换到英文");
+    assert!(t.kb.nodes().iter().any(|n| n.label == "切换到中文"));
+    let acts = t.tap("语音输入");
+    assert!(acts.contains(&Action::VoiceStart));
+    let f = t.kb.voice(0, None);
+    assert!(f.actions.is_empty());
+    assert!(t.kb.nodes().iter().any(|n| n.label == "停止语音输入"));
+    let f = t.kb.voice(1, Some("今天"));
+    assert_eq!(f.actions, vec![Action::Composing("今天".into())]);
+    let f = t.kb.voice(2, Some("今天下午"));
+    assert_eq!(commits(&f.actions), vec!["今天下午"]);
+    t.kb.voice(3, None);
+    assert!(t.kb.nodes().iter().any(|n| n.label == "语音输入"));
 }
 
 #[test]

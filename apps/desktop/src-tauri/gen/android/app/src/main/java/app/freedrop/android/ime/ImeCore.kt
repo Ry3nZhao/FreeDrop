@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * copies what has to outlive it.
  */
 object ImeCore {
-  const val VERSION = 3
+  const val VERSION = 4
 
   const val TOUCH_DOWN = 0
   const val TOUCH_MOVE = 1
@@ -21,6 +21,11 @@ object ImeCore {
   const val BAR_PICK = 0
   const val BAR_EXPAND = 1
   const val BAR_TOOL = 2
+
+  const val VOICE_LISTENING = 0
+  const val VOICE_PARTIAL = 1
+  const val VOICE_FINAL = 2
+  const val VOICE_END = 3
 
   /** Null when the library could not be loaded (the shell then shows nothing). */
   val loadError: Throwable? = try {
@@ -51,6 +56,8 @@ object ImeCore {
   @JvmStatic external fun nodeClick(id: Int): ByteBuffer?
   /** A text from another device that FreeDrop put on the clipboard (kept in memory only). */
   @JvmStatic external fun clipSynced(text: String, time: Long): ByteBuffer?
+  /** Voice input progress: [VOICE_LISTENING], [VOICE_PARTIAL] / [VOICE_FINAL] with text, [VOICE_END]. */
+  @JvmStatic external fun voice(state: Int, text: String?): ByteBuffer?
   @JvmStatic external fun save()
 }
 
@@ -72,6 +79,8 @@ sealed class Action {
   data class QueryTextBefore(val id: Int, val n: Int) : Action()
   data class QueryCaps(val id: Int) : Action()
   data class QueryClipboard(val id: Int) : Action()
+  object VoiceStart : Action()
+  object VoiceStop : Action()
 }
 
 /** Layout section (4.3). Coordinates in pixels. */
@@ -103,6 +112,8 @@ data class Bar(
   val expanded: Boolean,
   /** The clipboard panel is open. */
   val clipboard: Boolean,
+  /** The "⋯" menu is open. */
+  val menu: Boolean,
   val items: List<String>,
   val tools: List<Int>,
 ) {
@@ -110,11 +121,16 @@ data class Bar(
     const val IDLE = 0
     const val CANDIDATES = 1
     const val PREDICTIONS = 2
+    /** The emoji panel: items fill the panel over the keys, the bar shows the tools. */
+    const val EMOJI = 3
     const val TOOL_FLOAT = 1
     const val TOOL_DOCK = 2
     const val TOOL_SETTINGS = 3
     const val TOOL_HIDE = 4
     const val TOOL_CLIPBOARD = 5
+    const val TOOL_MORE = 6
+    const val TOOL_KEYBOARD = 7
+    const val TOOL_DELETE = 8
   }
 }
 
@@ -124,7 +140,7 @@ class Frame(
   val actions: List<Action>,
   val layout: KbLayout?,
   val bar: Bar?,
-  /** Palette (4.5): bg, key, function key, pressed, ink, faint, stroke, accent, on accent. */
+  /** Palette (4.5): bg, key, function key, pressed, ink, faint, shadow, accent, on accent, bar. */
   val palette: IntArray?,
   /** The draw list, copied out of Rust memory, positioned at its first operation. */
   val ops: ByteBuffer?,
@@ -166,6 +182,8 @@ class Frame(
           20 -> Action.QueryTextBefore(b.u8(), b.u16())
           21 -> Action.QueryCaps(b.u8())
           22 -> Action.QueryClipboard(b.u8())
+          23 -> Action.VoiceStart
+          24 -> Action.VoiceStop
           else -> error("unknown action $op")
         }
       }
@@ -187,7 +205,7 @@ class Frame(
         val f = b.u8()
         val items = List(b.u16()) { b.str() }
         val tools = List(b.u8()) { b.u8() }
-        Bar(mode, f and 1 != 0, f and 2 != 0, f and 4 != 0, f and 8 != 0, items, tools)
+        Bar(mode, f and 1 != 0, f and 2 != 0, f and 4 != 0, f and 8 != 0, f and 16 != 0, items, tools)
       } else null
       var palette: IntArray? = null
       var ops: ByteBuffer? = null

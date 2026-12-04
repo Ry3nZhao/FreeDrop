@@ -3,7 +3,8 @@
 //! (simplified); everything else comes from the frame's draw list.
 //!
 //! Usage: cargo run -p freedrop-keyboard --features render --bin kbd-render -- OUT_DIR
-//!          [--font FILE.ttf|ttc] [--dict LAYER.lex,LAYER.lex...]
+//!          [--font FILE.ttf|ttc] [--dict LAYER.lex,LAYER.lex...] [--design]
+//! --design draws the redesign proposal's mock-ups instead (src/bin/design/mock.rs).
 //! Without --dict a tiny built-in dictionary is used (enough for "nihao").
 
 use std::path::{Path, PathBuf};
@@ -12,6 +13,9 @@ use freedrop_keyboard::frame::{self, Frame, Op};
 use freedrop_keyboard::keyboard::{TOUCH_DOWN, TOUCH_UP};
 use freedrop_keyboard::layout::{Hinge, Rect};
 use freedrop_keyboard::{Keyboard, Window};
+#[path = "design/mock.rs"]
+mod design;
+
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 const CHARS: &str =
@@ -50,6 +54,8 @@ fn round_rect(r: [f32; 4], radius: f32) -> Option<tiny_skia::Path> {
 struct Canvas {
     pm: Pixmap,
     font: fontdue::Font,
+    /// For characters `font` lacks (emoji), when the system has an emoji font.
+    emoji: Option<fontdue::Font>,
     /// Offset of the keyboard view in the window.
     ox: f32,
     oy: f32,
@@ -87,9 +93,18 @@ impl Canvas {
         left: bool,
         text: &str,
     ) {
+        // Variation selectors and joiners take no room.
+        let shown = |ch: char| !matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{200D}');
+        let font_for = |ch: char| -> &fontdue::Font {
+            match &self.emoji {
+                Some(e) if self.font.lookup_glyph_index(ch) == 0 => e,
+                _ => &self.font,
+            }
+        };
         let width = |size: f32| -> f32 {
             text.chars()
-                .map(|ch| self.font.metrics(ch, size).advance_width)
+                .filter(|&ch| shown(ch))
+                .map(|ch| font_for(ch).metrics(ch, size).advance_width)
                 .sum()
         };
         let mut size = size;
@@ -104,8 +119,12 @@ impl Canvas {
         let baseline = cy + (ascent + descent) / 2.0;
         let mut x = if left { cx } else { cx - total / 2.0 };
         let (r, g, b, a) = ((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8);
-        for ch in text.chars() {
-            let (m, bitmap) = self.font.rasterize(ch, size);
+        let glyphs: Vec<_> = text
+            .chars()
+            .filter(|&ch| shown(ch))
+            .map(|ch| font_for(ch).rasterize(ch, size))
+            .collect();
+        for (m, bitmap) in glyphs {
             let gx = (self.ox + x + m.xmin as f32).round() as i32;
             let gy = (self.oy + baseline - m.height as f32 - m.ymin as f32).round() as i32;
             let w = self.pm.width() as i32;
@@ -233,9 +252,13 @@ fn render(
     } else {
         win.height - layout.height
     };
+    let emoji = std::fs::read("C:/Windows/Fonts/seguiemj.ttf")
+        .ok()
+        .and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
     let mut c = Canvas {
         pm,
         font,
+        emoji,
         ox: layout.x,
         oy,
     };
@@ -260,24 +283,31 @@ fn render(
         .first()
         .copied()
         .unwrap_or((0.0, layout.width));
-    if bar.items.is_empty() {
-        let mut x = span_r - 26.0 * d;
+    let span_r = layout.bar_spans.last().map_or(span_r, |s| s.1);
+    if bar.items.is_empty() || bar.mode == frame::BAR_IDLE || bar.mode == frame::BAR_EMOJI {
+        // As the shell draws them: the clipboard (or back to the keys) left, the rest right.
+        let mut left = span_l + 28.0 * d;
+        let mut x = span_r - 28.0 * d;
         for t in bar.tools.iter().rev() {
-            let label = match *t {
-                frame::TOOL_FLOAT => "⇱",
-                frame::TOOL_DOCK => "⇲",
-                frame::TOOL_SETTINGS => "⚙",
-                _ => "⌄",
+            let cx = if matches!(*t, frame::TOOL_CLIPBOARD | frame::TOOL_KEYBOARD) {
+                left += 48.0 * d;
+                left - 48.0 * d
+            } else {
+                x -= 48.0 * d;
+                x + 48.0 * d
             };
-            c.op(&Op::Circle {
-                cx: x,
-                cy: bar_h / 2.0,
-                r: 9.0 * d,
-                width: 1.2 * d,
-                color: faint,
-            });
-            c.text(x, bar_h / 2.0, 11.0 * d, 14.0 * d, faint, false, label);
-            x -= 44.0 * d;
+            let active = (*t == frame::TOOL_CLIPBOARD && bar.clipboard)
+                || (*t == frame::TOOL_MORE && bar.menu);
+            let col = if active { pal[7] } else { faint };
+            let label = match *t {
+                frame::TOOL_CLIPBOARD => "📋",
+                frame::TOOL_MORE => "•••",
+                frame::TOOL_KEYBOARD => "⌨",
+                frame::TOOL_DELETE => "⌫",
+                frame::TOOL_SETTINGS => "⚙",
+                _ => "?",
+            };
+            c.text(cx, bar_h / 2.0, 18.0 * d, 24.0 * d, col, false, label);
         }
     } else {
         let mut x = span_l + 8.0 * d;
@@ -314,6 +344,28 @@ fn render(
     for op in &frame.ops {
         c.op(op);
     }
+    if bar.expanded && bar.mode == frame::BAR_EMOJI {
+        // The shell's panel over the keys (not the strip): a grid of emoji.
+        let (top, bottom) = (layout.keys_top, layout.keys_bottom);
+        c.op(&Op::FillRect {
+            r: [0.0, top, layout.width, bottom],
+            radius: 0.0,
+            color: bg,
+        });
+        let avail = layout.width - 12.0 * d;
+        let cols = (avail / (48.0 * d)).floor().max(1.0);
+        let cw = avail / cols;
+        let ch = 52.0 * d;
+        for (i, e) in bar.items.iter().enumerate() {
+            let (row, col) = ((i as f32 / cols).floor(), i as f32 % cols);
+            let y = top + 4.0 * d + row * ch;
+            if y + ch > bottom {
+                break;
+            }
+            let x = 6.0 * d + col * cw;
+            c.text(x + cw / 2.0, y + ch / 2.0, 26.0 * d, 0.0, ink, false, e);
+        }
+    }
     c.pm.save_png(out).expect("write png");
 }
 
@@ -337,10 +389,12 @@ fn main() {
     let mut font_path = PathBuf::from("C:/Windows/Fonts/msyh.ttc");
     let mut dict: Option<Vec<PathBuf>> = None;
     let mut out_dir = None;
+    let mut design_only = false;
     while !args.is_empty() {
         let a = args.remove(0);
         match a.as_str() {
             "--font" => font_path = args.remove(0).into(),
+            "--design" => design_only = true,
             "--dict" => dict = Some(args.remove(0).split(',').map(PathBuf::from).collect()),
             _ => out_dir = Some(PathBuf::from(a)),
         }
@@ -348,6 +402,10 @@ fn main() {
     let out_dir = out_dir.expect("usage: kbd-render OUT_DIR [--font FILE] [--dict A.lex,B.lex]");
     std::fs::create_dir_all(&out_dir).unwrap();
     let font = std::fs::read(&font_path).unwrap_or_else(|e| panic!("{}: {e}", font_path.display()));
+    if design_only {
+        design::run(&out_dir, &font);
+        return;
+    }
     let tmp = std::env::temp_dir().join(format!("kbd-render-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let layers: Vec<PathBuf> = match dict {
@@ -404,6 +462,16 @@ fn main() {
         kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 1000)
     };
     let idle: Setup = |kb, _| kb.start_input(1, 0, false);
+    let menu: Setup = |kb, _| {
+        kb.start_input(1, 0, false);
+        kb.bar(2, frame::TOOL_MORE as i32)
+    };
+    let emoji: Setup = |kb, _| {
+        kb.start_input(1, 0, false);
+        let n = kb.nodes();
+        let e = n.iter().find(|n| n.label == "表情").unwrap().id;
+        kb.node_click(e as i32)
+    };
     let clipboard: Setup = |kb, _| {
         kb.start_input(1, 0, false);
         kb.clip_synced("周五下午三点在三楼会议室，记得带上周的报表", 1_000);
@@ -431,6 +499,11 @@ fn main() {
     unfolded_hinge.hinge = Some(hinge_v);
     let mut tabletop = window(2200.0, 2480.0, 3.0);
     tabletop.hinge = Some(hinge_h);
+    let mut unfolded_night = window(2190.0, 2469.0, 3.0);
+    unfolded_night.night = true;
+    // Gesture navigation's handle (the system's IME buttons hidden): 20 dp kept free.
+    let mut nav_band = window(1080.0, 2400.0, 3.0);
+    nav_band.inset_bottom = 60.0;
     let mut curved = window(1080.0, 2400.0, 3.0);
     curved.corner_radius = 130.0;
     let scenes: Vec<(&str, Window, &str, &str, Setup)> = vec![
@@ -450,6 +523,10 @@ fn main() {
             clipboard,
         ),
         ("phone-idle", window(1080.0, 2400.0, 3.0), "", "", idle),
+        ("phone-menu", window(1080.0, 2400.0, 3.0), "", "", menu),
+        ("phone-emoji", window(1080.0, 2400.0, 3.0), "", "", emoji),
+        ("phone-emoji-night", night.clone(), "", "", emoji),
+        ("phone-nav-band", nav_band, "", "", typing),
         ("phone-typing", window(1080.0, 2400.0, 3.0), "", "", typing),
         (
             "phone-pressed",
@@ -486,23 +563,25 @@ fn main() {
             "",
             symbols,
         ),
-        ("phone-night", night, "", "", typing),
+        ("phone-night", night.clone(), "", "", typing),
         ("phone-landscape", landscape, "", "", idle),
         (
             "unfolded-split",
-            window(2200.0, 2480.0, 3.0),
+            window(2190.0, 2469.0, 3.0),
             "",
             "",
             typing,
         ),
-        ("unfolded-hinge", unfolded_hinge, "", "", idle),
+        ("unfolded-split-night", unfolded_night, "", "", idle),
         (
-            "unfolded-tabletop",
-            tabletop,
-            r#"{"split":"off"}"#,
+            "unfolded-sideways-split",
+            window(2469.0, 2190.0, 3.0),
+            "",
             "",
             idle,
         ),
+        ("unfolded-hinge", unfolded_hinge, "", "", idle),
+        ("unfolded-tabletop", tabletop, "", "", idle),
         (
             "tablet-centered",
             window(2560.0, 1600.0, 2.0),

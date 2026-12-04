@@ -27,6 +27,8 @@ class MainActivity : TauriActivity() {
   companion object {
     /** A page of the UI to open ("ime": the keyboard's settings). */
     const val EXTRA_OPEN = "app.freedrop.android.OPEN"
+    /** [EXTRA_OPEN] value from the keyboard's voice button: ask for the microphone, show its settings. */
+    const val OPEN_MICROPHONE = "ime-microphone"
 
     /** The UI is on screen: it shows requests and progress itself, so notifications stay quiet. */
     @Volatile var resumed = false
@@ -89,8 +91,15 @@ class MainActivity : TauriActivity() {
    */
   private fun handleOpen(intent: Intent?) {
     if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-    val page = intent.getStringExtra(EXTRA_OPEN)
+    var page = intent.getStringExtra(EXTRA_OPEN)
       ?: if (intent.component?.className?.endsWith(".ImeSettings") == true) "ime" else null
+    if (page == OPEN_MICROPHONE) {
+      // The keyboard's voice input needs the microphone; only an activity can ask for it.
+      page = "ime"
+      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 71)
+      }
+    }
     if (page != null) {
       Ui.open = page
       Native.uiEvent("android_open")

@@ -396,6 +396,25 @@ mod jni_entry {
         }))
     }
 
+    /// Voice input progress: 0 listening, 1 partial text, 2 final text, 3 ended.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_freedrop_android_ime_ImeCore_voice<'l>(
+        mut unowned: EnvUnowned<'l>,
+        _c: JClass<'l>,
+        state: jint,
+        text: JString<'l>,
+    ) -> JObject<'l> {
+        obj(unowned.with_env(|env| -> R<JObject<'l>> {
+            let t = if text.is_null() {
+                None
+            } else {
+                Some(string(env, &text)?)
+            };
+            let out = event("voice", |kb| kb.voice(state, t.as_deref()));
+            buffer(env, out)
+        }))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_freedrop_android_ime_ImeCore_nodes<'l>(
         mut unowned: EnvUnowned<'l>,

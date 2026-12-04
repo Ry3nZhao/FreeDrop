@@ -203,14 +203,19 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     canvas.drawRect(0f, top, l.width, bottom, fill)
     val b = bar ?: return
     val spans = barSpans(l)
-    if (b.mode == Bar.IDLE || b.items.isEmpty()) {
-      // Tools at the right end of the last span.
-      var x = spans.last().second - 6 * d
+    if (b.mode == Bar.IDLE || b.mode == Bar.EMOJI || b.items.isEmpty()) {
+      // The clipboard (or, on the emoji panel, back to the keys) at the left end, the rest at the
+      // right end; nothing else while nobody types (docs/IME-DESIGN.md 12.7).
+      var left = spans.first().first + 4 * d
+      var x = spans.last().second - 4 * d
       for (t in b.tools.reversed()) {
-        val r = RectF(x - 44 * d, top, x, bottom)
+        val r = if (t == Bar.TOOL_CLIPBOARD || t == Bar.TOOL_KEYBOARD) {
+          RectF(left, top, left + 48 * d, bottom).also { left += 48 * d }
+        } else {
+          RectF(x - 48 * d, top, x, bottom).also { x -= 48 * d }
+        }
         drawTool(canvas, t, r)
         toolHits += r to t
-        x -= 44 * d
       }
       return
     }
@@ -273,7 +278,8 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
   }
 
   private fun drawTool(canvas: Canvas, t: Int, r: RectF) {
-    line.color = if (t == Bar.TOOL_CLIPBOARD && bar?.clipboard == true) accent else faint
+    val active = (t == Bar.TOOL_CLIPBOARD && bar?.clipboard == true) || (t == Bar.TOOL_MORE && bar?.menu == true)
+    line.color = if (active) accent else faint
     line.strokeWidth = 1.6f * d
     line.strokeCap = Paint.Cap.ROUND
     val cx = r.centerX()
@@ -308,6 +314,32 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         canvas.drawLine(cx - s * 0.4f, cy, cx + s * 0.4f, cy, line)
         canvas.drawLine(cx - s * 0.4f, cy + s * 0.45f, cx + s * 0.2f, cy + s * 0.45f, line)
       }
+      Bar.TOOL_MORE -> {
+        fill.color = line.color
+        for (i in -1..1) canvas.drawCircle(cx + i * 6 * d, cy, 1.9f * d, fill)
+      }
+      Bar.TOOL_KEYBOARD -> {
+        // A small keyboard: outline, two rows of dots, a space bar.
+        rect.set(cx - s * 1.1f, cy - s * 0.7f, cx + s * 1.1f, cy + s * 0.7f)
+        canvas.drawRoundRect(rect, 2 * d, 2 * d, line)
+        fill.color = line.color
+        for (row in 0..1) for (col in 0..3) {
+          canvas.drawCircle(cx - s * 0.66f + col * s * 0.44f, cy - s * 0.3f + row * s * 0.32f, 0.9f * d, fill)
+        }
+        canvas.drawLine(cx - s * 0.45f, cy + s * 0.38f, cx + s * 0.45f, cy + s * 0.38f, line)
+      }
+      Bar.TOOL_DELETE -> {
+        path.reset()
+        path.moveTo(cx - s * 1.1f, cy)
+        path.lineTo(cx - s * 0.5f, cy - s * 0.6f)
+        path.lineTo(cx + s * 1.0f, cy - s * 0.6f)
+        path.lineTo(cx + s * 1.0f, cy + s * 0.6f)
+        path.lineTo(cx - s * 0.5f, cy + s * 0.6f)
+        path.close()
+        canvas.drawPath(path, line)
+        canvas.drawLine(cx - s * 0.05f, cy - s * 0.25f, cx + s * 0.45f, cy + s * 0.25f, line)
+        canvas.drawLine(cx - s * 0.05f, cy + s * 0.25f, cx + s * 0.45f, cy - s * 0.25f, line)
+      }
       Bar.TOOL_HIDE -> {
         path.reset()
         path.moveTo(cx - s, cy - s / 3); path.lineTo(cx, cy + s / 2); path.lineTo(cx + s, cy - s / 3)
@@ -325,25 +357,27 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     canvas.save()
     canvas.clipRect(0f, top, l.width, bottom)
     canvas.drawColor(bg)
-    text.textSize = 19 * sp
+    val emoji = b.mode == Bar.EMOJI
+    text.textSize = (if (emoji) 26 else 19) * sp
     text.typeface = Typeface.DEFAULT
     text.color = ink
     line.strokeWidth = d
-    val cellH = 48 * d
-    val minW = 56 * d
+    val cellH = (if (emoji) 52 else 48) * d
+    // Emoji: a regular grid, about 8 columns on a phone.
+    val minW = if (emoji) max(44 * d, (l.width - 12 * d) / max(1, ((l.width - 12 * d) / (48 * d)).toInt())) else 56 * d
     val left = 6 * d
     val maxX = l.width - 6 * d
     var x = left
     var y = top + 4 * d - panelScroll
     for ((i, s) in b.items.withIndex()) {
-      var w = max(text.measureText(s) + 28 * d, minW)
+      var w = if (emoji) minW else max(text.measureText(s) + 28 * d, minW)
       if (x + w > maxX && x > left) {
         x = left
         y += cellH
       }
       w = min(w, maxX - x)
       if (y + cellH >= top && y <= bottom) {
-        if (i == 0) {
+        if (i == 0 && !emoji) {
           fill.color = keyColor
           rect.set(x + 2 * d, y + 5 * d, x + w - 2 * d, y + cellH - 5 * d)
           canvas.drawRoundRect(rect, 6 * d, 6 * d, fill)

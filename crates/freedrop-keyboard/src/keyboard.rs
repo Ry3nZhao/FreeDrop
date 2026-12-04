@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use freedrop_ime::{Decoded, Engine, Lexicon};
 
 use crate::clip;
-use crate::config::{self, ConfigFile, State, Tier};
+use crate::config::{self, ConfigFile, EdgeMargin, State, Tier};
 use crate::draw::{self, ClipRow, ClipScene, Palette, Scene, Shift};
+use crate::emoji;
 use crate::frame::{self, Action, Bar, Frame, Layout, Node, keycode};
-use crate::layout::{self, Form, HANDLE_DP, Hinge, KeyKind, Page, Plan, PlanInput, Rect};
+use crate::layout::{self, Choice, Form, HANDLE_DP, Hinge, KeyKind, Page, Plan, PlanInput, Rect};
 use crate::strings::Lang;
 use crate::touch::{self, TouchModel};
 
@@ -47,8 +48,11 @@ const REPEAT_FAST: i64 = 35;
 const REPEAT_FAST_AFTER: u32 = 15;
 const DOUBLE_SPACE: i64 = 450;
 const DOUBLE_SHIFT: i64 = 350;
-/// Most predictions offered after a word.
-const PREDICTIONS: usize = 24;
+/// Most predictions offered after a word, and how many are looked at to find them.
+const PREDICTIONS: usize = 5;
+const PREDICT_POOL: usize = 24;
+/// A one-character prediction is offered only for a pair the user has typed this often.
+const SINGLE_CHAR_TIMES: u32 = 2;
 
 const Q_UNDO: u8 = 1;
 const Q_DOUBLE_SPACE: u8 = 2;
@@ -58,6 +62,12 @@ pub const TOUCH_DOWN: i32 = 0;
 pub const TOUCH_MOVE: i32 = 1;
 pub const TOUCH_UP: i32 = 2;
 pub const TOUCH_CANCEL: i32 = 3;
+
+/// Voice input states reported by the shell (`Keyboard::voice`).
+pub const VOICE_LISTENING: i32 = 0;
+pub const VOICE_PARTIAL: i32 = 1;
+pub const VOICE_FINAL: i32 = 2;
+pub const VOICE_END: i32 = 3;
 
 /// The keyboard's window, as the shell reports it.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,14 +113,24 @@ enum Pending {
 }
 
 const QUERY_CLIPBOARD: u8 = 4;
-/// Accessibility ids of the clipboard panel's rows start here (keys are 1..).
+/// Accessibility ids of the clipboard panel's and the menu's rows start here (keys are 1..).
 const CLIP_NODE_BASE: u32 = 1000;
+const MENU_NODE_BASE: u32 = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarMode {
     Idle,
     Candidates,
     Predictions,
+    /// The emoji panel covers the keys.
+    Emoji,
+}
+
+/// A row of the "⋯" menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuItem {
+    Form(Choice),
+    Settings,
 }
 
 #[derive(Default)]
@@ -198,6 +218,17 @@ pub struct Keyboard {
     clips: clip::Clips,
     clip_open: bool,
     clip_pressed: Option<clip::Row>,
+
+    /// The "⋯" menu, drawn over the keys like the clipboard panel.
+    menu_open: bool,
+    menu_pressed: Option<MenuItem>,
+    /// A new form waits for the composition to end (keys never move under typing fingers).
+    form_held: bool,
+    /// Voice input is listening; `voice_shown` while its partial text is the composing text.
+    voice: bool,
+    voice_shown: bool,
+    /// The emoji panel's items while it is open.
+    emoji: Vec<String>,
 }
 
 impl Keyboard {
@@ -259,6 +290,12 @@ impl Keyboard {
             clips: clip::Clips::default(),
             clip_open: false,
             clip_pressed: None,
+            menu_open: false,
+            menu_pressed: None,
+            form_held: false,
+            voice: false,
+            voice_shown: false,
+            emoji: Vec::new(),
         }
     }
 
@@ -369,48 +406,71 @@ impl Keyboard {
 
     // ------------------------------------------------------------------ layout
 
-    fn posture(&self) -> &'static str {
-        match &self.window {
-            Some(w) => PlanInput::new(w.width, w.height, w.density).posture(),
-            None => "phone",
-        }
+    fn base_input(&self) -> Option<PlanInput> {
+        let w = self.window.as_ref()?;
+        let mut i = PlanInput::new(w.width, w.height, w.density);
+        i.hinge = w.hinge;
+        Some(i)
     }
 
-    fn floating(&self) -> bool {
+    /// The class of posture the "⋯" menu's choice is remembered for.
+    fn class(&self) -> &'static str {
+        self.base_input().map_or("phone", |i| i.class())
+    }
+
+    fn choice(&self) -> Option<Choice> {
+        let class = self.class();
+        if let Some(c) = self.state.forms.get(class) {
+            return Some(*c);
+        }
+        // Before the menu there was only "floating", per "phone" / "large".
+        let legacy = if class == "phone" { "phone" } else { "large" };
         self.state
             .floating
-            .get(self.posture())
+            .get(legacy)
             .copied()
-            .unwrap_or(false)
+            .filter(|f| *f)
+            .map(|_| Choice::Floating)
     }
 
     fn replan(&mut self) {
         let Some(w) = &self.window else { return };
+        let d = w.density;
+        let edge = self.config.config.edge_margin;
+        let (side, bottom) = if edge == EdgeMargin::None {
+            (4.0, 4.0)
+        } else {
+            let (s, b) = edge.dp(w.corner_radius / d);
+            (s.max(layout::SIDE_DP), b.max(layout::BOTTOM_DP))
+        };
+        // While pinyin is typed the form stays; it changes once the composition ends.
+        let keep = if self.composing() {
+            self.plan.as_ref().map(|p| p.form)
+        } else {
+            None
+        };
         let input = PlanInput {
             width: w.width,
             height: w.height,
-            density: w.density,
+            density: d,
             hinge: w.hinge,
             page: self.page,
             chinese: self.chinese,
-            floating: self.floating(),
+            choice: self.choice(),
             split: self.config.config.split,
+            keep,
             inset_bottom: w.inset_bottom,
             inset_left: w.inset_left,
             inset_right: w.inset_right,
-            margin_side: 0.0,
-            margin_bottom: 0.0,
+            margin_side: side * d,
+            margin_bottom: bottom * d,
         };
-        let (side, bottom) = self
-            .config
-            .config
-            .edge_margin
-            .dp(w.corner_radius / w.density);
-        let input = PlanInput {
-            margin_side: side * w.density,
-            margin_bottom: bottom * w.density,
-            ..input
-        };
+        self.form_held = keep.is_some_and(|f| {
+            layout::choose_form(&PlanInput {
+                keep: None,
+                ..input.clone()
+            }) != f
+        });
         let plan = layout::plan(&input);
         let old = self.plan.as_ref().map(|p| p.form);
         if old != Some(plan.form) {
@@ -429,7 +489,7 @@ impl Keyboard {
         if plan.form == Form::Floating {
             let pos = self
                 .float_pos
-                .or_else(|| self.state.floating_pos.get(self.posture()).copied())
+                .or_else(|| self.state.floating_pos.get(self.class()).copied())
                 .unwrap_or((plan.offset_x, f32::MAX));
             self.float_pos = Some(self.clamp_float(pos, &plan));
         } else {
@@ -463,7 +523,7 @@ impl Keyboard {
             bar_height: p.bar_height,
             bar_spans: p.bar_spans.clone(),
             keys_top: p.bar_height,
-            keys_bottom: p.height,
+            keys_bottom: p.strip_top,
             background: pal.bg,
         })
     }
@@ -488,7 +548,8 @@ impl Keyboard {
         let letters = self.letters_for_touch();
         let step = 2.0 * w.density;
         let mut out = Vec::new();
-        for (i, k) in p.keys.iter().enumerate() {
+        let real = p.real_keys();
+        for (i, k) in real.iter().enumerate() {
             if !k.is_letter() {
                 continue;
             }
@@ -497,7 +558,7 @@ impl Keyboard {
             while x < k.rect.r + 0.5 * k.rect.w() {
                 let r =
                     self.touch
-                        .resolve(x, k.rect.cy(), &p.keys, letters.as_ref(), p.gap_x, p.gap_y);
+                        .resolve(x, k.rect.cy(), real, letters.as_ref(), p.gap_x, p.gap_y);
                 if r.is_some_and(|r| r.key == i) {
                     if lo.is_nan() {
                         lo = x;
@@ -513,17 +574,17 @@ impl Keyboard {
         out
     }
 
+    /// The bar's buttons: the clipboard (left) and "⋯" (right); on the emoji panel, back to the
+    /// keys and delete.
     fn tools(&self) -> Vec<u8> {
-        let float = if self.plan.as_ref().is_some_and(|p| p.form == Form::Floating) {
-            frame::TOOL_DOCK
-        } else {
-            frame::TOOL_FLOAT
-        };
-        let mut tools = vec![float];
+        if self.bar_mode == BarMode::Emoji {
+            return vec![frame::TOOL_KEYBOARD, frame::TOOL_DELETE];
+        }
+        let mut tools = Vec::new();
         if !self.password && !self.degraded {
             tools.push(frame::TOOL_CLIPBOARD);
         }
-        tools.extend([frame::TOOL_SETTINGS, frame::TOOL_HIDE]);
+        tools.push(frame::TOOL_MORE);
         tools
     }
 
@@ -533,9 +594,13 @@ impl Keyboard {
     fn clip_area(&self) -> Option<Rect> {
         let p = self.plan.as_ref()?;
         let d = self.window.as_ref().map_or(1.0, |w| w.density);
-        let (l, r, b) = p.keys.iter().fold((f32::MAX, f32::MIN, f32::MIN), |a, k| {
-            (a.0.min(k.rect.l), a.1.max(k.rect.r), a.2.max(k.rect.b))
-        });
+        let (l, r, b) = p
+            .real_keys()
+            .iter()
+            .filter(|k| !k.in_strip())
+            .fold((f32::MAX, f32::MIN, f32::MIN), |a, k| {
+                (a.0.min(k.rect.l), a.1.max(k.rect.r), a.2.max(k.rect.b))
+            });
         (l < r).then(|| Rect::new(l, p.bar_height + 2.0 * d, r, b))
     }
 
@@ -576,6 +641,7 @@ impl Keyboard {
                             detail,
                             button: false,
                             pressed,
+                            accent: false,
                         }
                     }
                     clip::Row::Clear | clip::Row::Back => ClipRow {
@@ -589,6 +655,7 @@ impl Keyboard {
                         detail: String::new(),
                         button: true,
                         pressed,
+                        accent: false,
                     },
                 }
             })
@@ -616,6 +683,94 @@ impl Keyboard {
         out.all();
     }
 
+    // ------------------------------------------------------------------ "⋯" menu
+
+    fn menu_items(&self) -> Vec<MenuItem> {
+        let mut v = vec![MenuItem::Form(Choice::Whole)];
+        if self.base_input().is_some_and(|i| i.can_split()) {
+            v.push(MenuItem::Form(Choice::Split));
+        }
+        v.push(MenuItem::Form(Choice::Floating));
+        v.push(MenuItem::Settings);
+        v
+    }
+
+    fn menu_rows(&self) -> Vec<(Rect, MenuItem)> {
+        let Some(area) = self.clip_area() else {
+            return Vec::new();
+        };
+        let d = self.window.as_ref().map_or(1.0, |w| w.density);
+        let items = self.menu_items();
+        let n = items.len() as f32;
+        let gap = 6.0 * d;
+        let h = ((area.h() - gap * (n + 1.0)) / n).min(52.0 * d);
+        let w = area.w().min(360.0 * d);
+        let l = area.cx() - w / 2.0;
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, it)| {
+                let t = area.t + gap + i as f32 * (h + gap);
+                (Rect::new(l, t, l + w, t + h), it)
+            })
+            .collect()
+    }
+
+    fn current_choice(&self) -> Choice {
+        match self.plan.as_ref().map(|p| p.form) {
+            Some(Form::Split) => Choice::Split,
+            Some(Form::Floating) => Choice::Floating,
+            _ => Choice::Whole,
+        }
+    }
+
+    fn menu_scene(&self) -> Option<ClipScene> {
+        let area = self.clip_area()?;
+        let l = self.lang;
+        let now = self.current_choice();
+        let rows = self
+            .menu_rows()
+            .into_iter()
+            .map(|(rect, it)| ClipRow {
+                rect,
+                title: match it {
+                    MenuItem::Form(Choice::Whole) => l.menu_whole(),
+                    MenuItem::Form(Choice::Split) => l.menu_split(),
+                    MenuItem::Form(Choice::Floating) => l.menu_floating(),
+                    MenuItem::Settings => l.menu_settings(),
+                }
+                .to_string(),
+                detail: String::new(),
+                button: true,
+                pressed: self.menu_pressed == Some(it),
+                accent: it == MenuItem::Form(now),
+            })
+            .collect();
+        Some(ClipScene {
+            area,
+            rows,
+            empty: None,
+        })
+    }
+
+    fn menu_action(&mut self, out: &mut Out, item: MenuItem) {
+        self.menu_open = false;
+        match item {
+            MenuItem::Settings => out.act(Action::OpenSettings),
+            MenuItem::Form(c) => {
+                if self.composing() {
+                    self.commit_letters(out);
+                }
+                let class = self.class().to_string();
+                self.state.forms.insert(class, c);
+                self.float_pos = None;
+                self.replan();
+                out.act(Action::Save);
+            }
+        }
+        out.all();
+    }
+
     /// FreeDrop put a text from another device on the clipboard (seen by the shell).
     pub fn clip_synced(&mut self, text: &str, time: i64) -> Frame {
         let mut out = Out::default();
@@ -631,6 +786,7 @@ impl Keyboard {
         let (mode, items) = match self.bar_mode {
             BarMode::Idle => (frame::BAR_IDLE, Vec::new()),
             BarMode::Predictions => (frame::BAR_PREDICTIONS, self.predictions.clone()),
+            BarMode::Emoji => (frame::BAR_EMOJI, self.emoji.clone()),
             BarMode::Candidates => (
                 frame::BAR_CANDIDATES,
                 self.decoded
@@ -650,8 +806,9 @@ impl Keyboard {
             mode,
             corrected,
             expandable,
-            expanded: self.expanded && expandable,
+            expanded: (self.expanded && expandable) || self.bar_mode == BarMode::Emoji,
             clipboard: self.clip_open,
+            menu: self.menu_open,
             items,
             tools: self.tools(),
         }
@@ -690,10 +847,13 @@ impl Keyboard {
                 pressed: self.pressed,
                 preview: self.preview.clone(),
                 cursor_mode: self.cursor_mode,
-                expanded: self.expanded,
+                expanded: self.expanded || self.bar_mode == BarMode::Emoji,
+                voice: self.voice,
                 zones: self.zones(),
                 clip: if self.clip_open {
                     self.clip_scene()
+                } else if self.menu_open {
+                    self.menu_scene()
                 } else {
                     None
                 },
@@ -717,7 +877,7 @@ impl Keyboard {
         self.replan();
         if self.composing() {
             self.refresh_composition(&mut out);
-        } else {
+        } else if self.bar_mode != BarMode::Emoji {
             self.show_idle(&mut out);
         }
         out.all();
@@ -755,6 +915,9 @@ impl Keyboard {
         self.password = password;
         self.clip_open = false;
         self.clip_pressed = None;
+        self.menu_open = false;
+        self.menu_pressed = None;
+        self.stop_voice(&mut out);
         self.learn_here = !password && !no_learn && !numeric && !self.degraded;
         self.chinese = !self.plain_only && self.state.chinese;
         self.page = if numeric {
@@ -794,9 +957,14 @@ impl Keyboard {
         self.reset_composition();
         self.cancel_touches();
         self.store_offsets();
-        if self.clip_open {
+        if self.clip_open || self.menu_open {
             self.clip_open = false;
+            self.menu_open = false;
             out.layout = true;
+        }
+        self.stop_voice(&mut out);
+        if self.bar_mode == BarMode::Emoji {
+            self.bar_mode = BarMode::Idle;
         }
         out.act(Action::Save);
         out.redraw = true;
@@ -938,50 +1106,67 @@ impl Keyboard {
     }
 
     pub fn nodes(&self) -> Vec<Node> {
-        if self.clip_open {
-            return self
-                .clip_scene()
-                .map(|c| {
-                    c.rows
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, r)| Node {
-                            id: CLIP_NODE_BASE + i as u32,
-                            rect: [r.rect.l, r.rect.t, r.rect.r, r.rect.b],
-                            label: if r.button || r.detail.is_empty() {
-                                r.title
-                            } else {
-                                format!("{}，{}", r.title, r.detail)
-                            },
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
+        let mut out = self.panel_nodes();
         let Some(p) = &self.plan else {
+            return out;
+        };
+        // Under a panel only the function strip is left.
+        let covered = self.clip_open || self.menu_open || self.bar_mode == BarMode::Emoji;
+        let l = self.lang;
+        out.extend(
+            p.keys
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| k.ghost.is_none() && (!covered || k.in_strip()))
+                .map(|(i, k)| Node {
+                    id: i as u32 + 1,
+                    rect: [k.rect.l, k.rect.t, k.rect.r, k.rect.b],
+                    label: match k.kind() {
+                        KeyKind::Letter if self.shift != Shift::Off => k.text().to_uppercase(),
+                        KeyKind::Letter | KeyKind::Char => k.text().to_string(),
+                        KeyKind::Space => l.space_spoken().into(),
+                        KeyKind::Shift => l.shift().into(),
+                        KeyKind::Delete => l.delete().into(),
+                        KeyKind::Enter => self.enter_label().unwrap_or(l.enter()).into(),
+                        KeyKind::Globe => l.globe(self.chinese).into(),
+                        KeyKind::Emoji => l.emoji().into(),
+                        KeyKind::ImeSwitch => l.ime_switch().into(),
+                        KeyKind::Voice => l.voice(self.voice).into(),
+                        KeyKind::Page(Page::Symbols) => l.symbols().into(),
+                        KeyKind::Page(Page::More) => l.more_symbols().into(),
+                        KeyKind::Page(Page::Letters) => l.letters().into(),
+                    },
+                }),
+        );
+        out
+    }
+
+    /// The rows of the clipboard panel or the menu.
+    fn panel_nodes(&self) -> Vec<Node> {
+        let (scene, base) = if self.clip_open {
+            (self.clip_scene(), CLIP_NODE_BASE)
+        } else if self.menu_open {
+            (self.menu_scene(), MENU_NODE_BASE)
+        } else {
             return Vec::new();
         };
-        let l = self.lang;
-        p.keys
-            .iter()
-            .enumerate()
-            .map(|(i, k)| Node {
-                id: i as u32 + 1,
-                rect: [k.rect.l, k.rect.t, k.rect.r, k.rect.b],
-                label: match k.kind() {
-                    KeyKind::Letter if self.shift != Shift::Off => k.text().to_uppercase(),
-                    KeyKind::Letter | KeyKind::Char => k.text().to_string(),
-                    KeyKind::Space => l.space_spoken().into(),
-                    KeyKind::Shift => l.shift().into(),
-                    KeyKind::Delete => l.delete().into(),
-                    KeyKind::Enter => self.enter_label().unwrap_or(l.enter()).into(),
-                    KeyKind::Globe => l.globe(self.chinese).into(),
-                    KeyKind::Page(Page::Symbols) => l.symbols().into(),
-                    KeyKind::Page(Page::More) => l.more_symbols().into(),
-                    KeyKind::Page(Page::Letters) => l.letters().into(),
-                },
+        scene
+            .map(|c| {
+                c.rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, r)| Node {
+                        id: base + i as u32,
+                        rect: [r.rect.l, r.rect.t, r.rect.r, r.rect.b],
+                        label: if r.button || r.detail.is_empty() {
+                            r.title
+                        } else {
+                            format!("{}，{}", r.title, r.detail)
+                        },
+                    })
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default()
     }
 
     /// An accessibility click on a key: the key itself, without touch resolution.
@@ -991,6 +1176,13 @@ impl Keyboard {
             let rows = self.clip_rows();
             if let Some(&(_, row)) = rows.get((id - CLIP_NODE_BASE as i32) as usize) {
                 self.clip_action(&mut out, row);
+            }
+            return self.finish(out);
+        }
+        if self.menu_open && id >= MENU_NODE_BASE as i32 {
+            let rows = self.menu_rows();
+            if let Some(&(_, it)) = rows.get((id - MENU_NODE_BASE as i32) as usize) {
+                self.menu_action(&mut out, it);
             }
             return self.finish(out);
         }
@@ -1059,7 +1251,8 @@ impl Keyboard {
             self.drag = Some((raw_x, raw_y));
             return;
         }
-        if self.clip_open {
+        let on_strip = y >= plan.strip_top;
+        if self.clip_open && !on_strip {
             if self.pointers.is_empty() {
                 self.clip_pressed = self
                     .clip_rows()
@@ -1069,6 +1262,24 @@ impl Keyboard {
                 if self.clip_pressed.is_some() {
                     out.act(Action::Haptic(0));
                     out.redraw = true;
+                }
+            }
+            return;
+        }
+        if self.menu_open && !on_strip {
+            if self.pointers.is_empty() {
+                self.menu_pressed = self
+                    .menu_rows()
+                    .into_iter()
+                    .find(|(r, _)| r.contains(x, y))
+                    .map(|(_, it)| it);
+                if self.menu_pressed.is_some() {
+                    out.act(Action::Haptic(0));
+                    out.redraw = true;
+                } else {
+                    // A tap beside the menu closes it.
+                    self.menu_open = false;
+                    out.all();
                 }
             }
             return;
@@ -1087,27 +1298,31 @@ impl Keyboard {
         }
         let Some(plan) = &self.plan else { return };
         let letters = self.letters_for_touch();
-        let mut r = self
-            .touch
-            .resolve(x, y, &plan.keys, letters.as_ref(), plan.gap_x, plan.gap_y);
+        let real = plan.real_keys();
+        // A ghost key's slot types it outright: no touch model, no learning (12.3).
+        let mut r = match plan.ghost_at(x, y) {
+            Some(g) => Some(touch::Resolved {
+                key: g,
+                alts: plan.keys[g]
+                    .letter()
+                    .map(|c| vec![(c, 0.0)])
+                    .unwrap_or_default(),
+                core: true,
+            }),
+            None => self
+                .touch
+                .resolve(x, y, real, letters.as_ref(), plan.gap_x, plan.gap_y),
+        };
         if r.is_none() && y >= plan.bar_height {
             // In the edge margins (or under the bottom row): the nearest key along the edge.
-            let (l, rr, b) = plan
-                .keys
-                .iter()
-                .fold((f32::MAX, f32::MIN, f32::MIN), |a, k| {
-                    (a.0.min(k.rect.l), a.1.max(k.rect.r), a.2.max(k.rect.b))
-                });
+            let (l, rr, b) = real.iter().fold((f32::MAX, f32::MIN, f32::MIN), |a, k| {
+                (a.0.min(k.rect.l), a.1.max(k.rect.r), a.2.max(k.rect.b))
+            });
             let (cx, cy) = (x.clamp(l + 1.0, rr - 1.0), y.min(b - 1.0));
             if (cx, cy) != (x, y) {
-                r = self.touch.resolve(
-                    cx,
-                    cy,
-                    &plan.keys,
-                    letters.as_ref(),
-                    plan.gap_x,
-                    plan.gap_y,
-                );
+                r = self
+                    .touch
+                    .resolve(cx, cy, real, letters.as_ref(), plan.gap_x, plan.gap_y);
             }
         }
         let mut ptr = Pointer {
@@ -1207,15 +1422,24 @@ impl Keyboard {
             if let Some(pos) = self.float_pos {
                 self.state
                     .floating_pos
-                    .insert(self.posture().to_string(), pos);
+                    .insert(self.class().to_string(), pos);
                 out.act(Action::Save);
             }
             return;
         }
-        if self.clip_open {
+        if self.clip_open && self.pointers.is_empty() {
             if let Some(row) = self.clip_pressed.take() {
                 if !cancel {
                     self.clip_action(out, row);
+                }
+                out.redraw = true;
+            }
+            return;
+        }
+        if self.menu_open && self.pointers.is_empty() {
+            if let Some(it) = self.menu_pressed.take() {
+                if !cancel {
+                    self.menu_action(out, it);
                 }
                 out.redraw = true;
             }
@@ -1292,7 +1516,7 @@ impl Keyboard {
                 self.pointers[i].long_fired = true;
                 out.act(Action::ImePicker);
             }
-            KeyKind::Letter => {
+            KeyKind::Letter | KeyKind::Char => {
                 let Some(alt) = key.spec.alt.clone() else {
                     return;
                 };
@@ -1333,6 +1557,11 @@ impl Keyboard {
     fn show_idle(&mut self, out: &mut Out) {
         if self.composing() {
             return;
+        }
+        if self.form_held {
+            self.form_held = false;
+            self.replan();
+            out.layout = true;
         }
         self.letters = match &self.engine {
             Some(e) if self.chinese && self.page == Page::Letters => Some(e.next_letters(b"")),
@@ -1418,13 +1647,15 @@ impl Keyboard {
         }
         self.expanded = false;
         if self.presses.is_empty() {
-            self.finish_composition(out);
+            self.finish_composition(out, true);
         } else {
             self.refresh_composition(out);
         }
     }
 
-    fn finish_composition(&mut self, out: &mut Out) {
+    /// Commits the composition. `predict`: it ended by a pick (a tap, or space taking the first
+    /// candidate), the only time predictions follow (12.7).
+    fn finish_composition(&mut self, out: &mut Out, predict: bool) {
         let text = std::mem::take(&mut self.committed);
         if !text.is_empty() {
             out.act(Action::Commit(text.clone()));
@@ -1449,11 +1680,29 @@ impl Keyboard {
             self.last_text = text.clone();
         }
         self.reset_composition();
-        self.predictions = match &self.engine {
-            Some(e) if !text.is_empty() && self.chinese => e.predict(&text, PREDICTIONS),
-            _ => Vec::new(),
+        self.predictions = if predict && !text.is_empty() && self.chinese {
+            self.predict(&text)
+        } else {
+            Vec::new()
         };
         self.show_idle(out);
+    }
+
+    /// At most [`PREDICTIONS`] words likely to follow `text`; one character only for a pair the
+    /// user has typed before, never from the dictionary alone.
+    fn predict(&self, text: &str) -> Vec<String> {
+        let Some(e) = &self.engine else {
+            return Vec::new();
+        };
+        e.predict_scored(text, PREDICT_POOL)
+            .into_iter()
+            .filter(|(w, score)| {
+                w.chars().count() >= 2
+                    || *score >= freedrop_ime::decoder::LEARNED + SINGLE_CHAR_TIMES
+            })
+            .map(|p| p.0)
+            .take(PREDICTIONS)
+            .collect()
     }
 
     /// Ends a composition by taking the first candidate (before punctuation etc.).
@@ -1479,7 +1728,7 @@ impl Keyboard {
             }
         }
         if self.composing() {
-            self.finish_composition(out);
+            self.finish_composition(out, true);
         }
     }
 
@@ -1489,7 +1738,7 @@ impl Keyboard {
         self.committed.push_str(&letters);
         self.presses.clear();
         self.pieces.clear();
-        self.finish_composition(out);
+        self.finish_composition(out, false);
     }
 
     fn update_auto_cap(&mut self, out: &mut Out) {
@@ -1517,9 +1766,13 @@ impl Keyboard {
         {
             self.touch.learn(&pkey, px, py);
         }
-        self.pending_touch = key.is_letter().then_some((k, x, y));
+        // Ghost keys teach nothing: they catch touches that crossed the gap (12.3).
+        self.pending_touch = (key.is_letter() && key.ghost.is_none()).then_some((k, x, y));
         if *key.kind() != KeyKind::Delete {
             self.undo = None;
+        }
+        if self.voice && *key.kind() != KeyKind::Voice {
+            out.act(Action::VoiceStop);
         }
         out.redraw = true;
         match key.kind() {
@@ -1556,6 +1809,7 @@ impl Keyboard {
                 if self.composing() {
                     self.take_first(out);
                 }
+                self.predictions.clear();
                 self.predictions.clear();
                 out.act(Action::Commit(key.text().to_string()));
                 self.show_idle(out);
@@ -1606,7 +1860,80 @@ impl Keyboard {
                 out.layout = true;
             }
             KeyKind::Delete => self.on_delete(out, 0),
+            KeyKind::Emoji => {
+                if self.composing() {
+                    self.take_first(out);
+                }
+                self.predictions.clear();
+                self.emoji = emoji::items(&self.state.recent_emoji);
+                self.bar_mode = BarMode::Emoji;
+                self.expanded = false;
+                self.clip_open = false;
+                self.menu_open = false;
+                out.all();
+            }
+            KeyKind::ImeSwitch => out.act(Action::ImePicker),
+            KeyKind::Voice => {
+                if self.voice {
+                    out.act(Action::VoiceStop);
+                } else {
+                    if self.composing() {
+                        self.take_first(out);
+                    }
+                    self.predictions.clear();
+                    self.show_idle(out);
+                    out.act(Action::VoiceStart);
+                }
+            }
         }
+    }
+
+    /// Ends voice input if it is on (the field changed or the keyboard closed).
+    fn stop_voice(&mut self, out: &mut Out) {
+        if self.voice {
+            out.act(Action::VoiceStop);
+            if self.voice_shown {
+                out.act(Action::Composing(String::new()));
+            }
+            self.voice = false;
+            self.voice_shown = false;
+            out.redraw = true;
+        }
+    }
+
+    /// The shell's voice input: [`VOICE_LISTENING`], a [`VOICE_PARTIAL`] or [`VOICE_FINAL`] text
+    /// (shown as the composing text, then committed), [`VOICE_END`] (stopped or failed).
+    pub fn voice(&mut self, state: i32, text: Option<&str>) -> Frame {
+        let mut out = Out::default();
+        let text = text.unwrap_or("");
+        match state {
+            VOICE_LISTENING => self.voice = true,
+            VOICE_PARTIAL => {
+                if self.voice {
+                    out.act(Action::Composing(text.to_string()));
+                    self.voice_shown = !text.is_empty();
+                }
+            }
+            VOICE_FINAL => {
+                if !text.is_empty() {
+                    out.act(Action::Commit(text.to_string()));
+                    self.last_text = text.to_string();
+                } else if self.voice_shown {
+                    out.act(Action::Composing(String::new()));
+                }
+                self.voice_shown = false;
+            }
+            _ => {
+                if self.voice_shown {
+                    out.act(Action::Composing(String::new()));
+                }
+                self.voice = false;
+                self.voice_shown = false;
+            }
+        }
+        out.redraw = true;
+        out.bar = true;
+        self.finish(out)
     }
 
     /// Time of the event being handled (for double taps).
@@ -1625,7 +1952,7 @@ impl Keyboard {
                 let letters = self.letter_string();
                 self.committed.push_str(&letters);
                 self.presses.clear();
-                self.finish_composition(out);
+                self.finish_composition(out, false);
             } else {
                 let fresh = self.committed.is_empty();
                 self.take_first(out);
@@ -1717,13 +2044,18 @@ impl Keyboard {
                 {
                     e.learn_pair(&self.last_text, &w);
                 }
-                self.predictions = self
-                    .engine
-                    .as_ref()
-                    .map(|e| e.predict(&w, PREDICTIONS))
-                    .unwrap_or_default();
+                self.predictions = self.predict(&w);
                 self.last_text = w;
                 self.show_idle(out);
+            }
+            BarMode::Emoji => {
+                let Some(e) = self.emoji.get(index).cloned() else {
+                    return;
+                };
+                out.act(Action::Commit(e.clone()));
+                // The panel's order stays while it is open; recent ones move up next time.
+                emoji::used(&mut self.state.recent_emoji, &e);
+                out.bar = true;
             }
             BarMode::Idle => {}
         }
@@ -1732,14 +2064,41 @@ impl Keyboard {
     fn on_tool(&mut self, out: &mut Out, tool: u8) {
         match tool {
             frame::TOOL_FLOAT | frame::TOOL_DOCK => {
-                let posture = self.posture().to_string();
-                self.state
-                    .floating
-                    .insert(posture, tool == frame::TOOL_FLOAT);
+                let class = self.class().to_string();
+                let c = if tool == frame::TOOL_FLOAT {
+                    Choice::Floating
+                } else {
+                    Choice::Whole
+                };
+                self.state.forms.insert(class, c);
                 self.float_pos = None;
                 self.replan();
                 out.all();
                 out.act(Action::Save);
+            }
+            frame::TOOL_MORE => {
+                if self.menu_open {
+                    self.menu_open = false;
+                } else {
+                    if self.composing() {
+                        self.commit_letters(out);
+                    }
+                    self.expanded = false;
+                    self.clip_open = false;
+                    self.menu_open = true;
+                }
+                self.menu_pressed = None;
+                self.cancel_touches();
+                out.all();
+            }
+            frame::TOOL_KEYBOARD => {
+                self.bar_mode = BarMode::Idle;
+                self.show_idle(out);
+                out.all();
+            }
+            frame::TOOL_DELETE => {
+                out.act(Action::Backspace);
+                out.act(Action::Haptic(0));
             }
             frame::TOOL_CLIPBOARD => {
                 if self.clip_open {
@@ -1749,6 +2108,7 @@ impl Keyboard {
                         self.commit_letters(out);
                     }
                     self.expanded = false;
+                    self.menu_open = false;
                     self.clip_open = true;
                     self.clips.expire(self.clock);
                     // Read only now, when the user asked to see it.

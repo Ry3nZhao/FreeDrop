@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::SplitMode;
+use crate::layout::{Choice, SplitMode};
 
 pub const CONFIG_FILE: &str = "config.json";
 pub const STATE_FILE: &str = "state.json";
@@ -136,10 +136,15 @@ impl Default for Config {
 pub struct State {
     /// Chinese (true) or English input when the keyboard last closed.
     pub chinese: bool,
-    /// Floating keyboard per posture ("phone", "large").
+    /// Floating keyboard per posture ("phone", "large"): before version 1.1, read as a fallback
+    /// for `forms`.
     pub floating: HashMap<String, bool>,
-    /// Position of the floating keyboard per posture, window pixels.
+    /// The form picked in the "⋯" menu per class of posture (`PlanInput::class`).
+    pub forms: HashMap<String, Choice>,
+    /// Position of the floating keyboard per class of posture, window pixels.
     pub floating_pos: HashMap<String, (f32, f32)>,
+    /// Emoji typed lately, most recent first.
+    pub recent_emoji: Vec<String>,
     /// The last `clear_generation` acted on.
     pub cleared_generation: u32,
 }
@@ -149,7 +154,9 @@ impl Default for State {
         State {
             chinese: true,
             floating: HashMap::new(),
+            forms: HashMap::new(),
             floating_pos: HashMap::new(),
+            recent_emoji: Vec::new(),
             cleared_generation: 0,
         }
     }

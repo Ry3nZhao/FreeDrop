@@ -72,8 +72,8 @@ fn main() {
         );
     }
     let t = Instant::now();
-    for w in ["中国", "今天", "我"] {
-        println!("{w} → {:?}", engine.predict(w, 8));
+    for w in ["中国", "今天", "我", "用", "的"] {
+        println!("{w} → {:?}", engine.predict_scored(w, 12));
     }
     println!("predict {:.1?}", t.elapsed());
 }
