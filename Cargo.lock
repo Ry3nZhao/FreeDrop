@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-ble"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "block2",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-clipboard"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dispatch2",
  "freedrop-core",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -956,14 +956,14 @@ dependencies = [
 
 [[package]]
 name = "freedrop-ime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "memmap2",
 ]
 
 [[package]]
 name = "freedrop-ime-android"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "freedrop-ime",
  "freedrop-keyboard",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-keyboard"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "fontdue",
  "freedrop-ime",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-link"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "freedrop-core",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-net"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "blake3",

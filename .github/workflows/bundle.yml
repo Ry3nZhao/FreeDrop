@@ -13,7 +13,7 @@ name: Bundle
 on:
   workflow_dispatch:
   push:
-    branches: [claude/macos-2b2c6e, claude/integration-abe3ff]
+    branches: [claude/macos-2b2c6e, claude/integration-abe3ff, 'claude/release-*']
 
 permissions:
   contents: read

@@ -33,7 +33,7 @@ async function changeDir() {
   if (dir) await app.updateSettings({ downloadDir: dir })
 }
 
-const version = '0.1.0'
+const version = '1.0.0'
 
 const bleModes: BleMode[] = ['off', 'window', 'always']
 const bleKey = { off: 'bleOff', window: 'bleWindow', always: 'bleAlways' } as const

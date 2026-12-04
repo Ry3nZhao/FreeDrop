@@ -3,9 +3,11 @@ name: CI
 on:
   push:
     # The macOS and integration branches run CI on push until they are merged
-    # (see docs/MACOS.md).
-    branches: [master, claude/macos-2b2c6e, claude/integration-abe3ff]
+    # (see docs/MACOS.md); release branches run it before they are merged.
+    branches: [master, claude/macos-2b2c6e, claude/integration-abe3ff, 'claude/release-*']
   pull_request:
+  # Any other branch on demand, e.g. a release branch before it is merged.
+  workflow_dispatch:
 
 permissions:
   contents: read
