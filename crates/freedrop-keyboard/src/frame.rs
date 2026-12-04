@@ -3,7 +3,7 @@
 //! reads it back ([`Frame::parse`]).
 
 /// Contract version (`ImeCore.version()`).
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 const MAGIC: u32 = 0x424B_4446; // "FDKB"
 
 pub const F_REDRAW: u16 = 1;
@@ -39,6 +39,9 @@ pub enum Action {
     QueryClipboard {
         id: u8,
     },
+    /// Start listening for voice input; the shell reports back through `ImeCore.voice`.
+    VoiceStart,
+    VoiceStop,
 }
 
 /// Android key codes the core sends.
@@ -71,12 +74,19 @@ pub struct Layout {
 pub const BAR_IDLE: u8 = 0;
 pub const BAR_CANDIDATES: u8 = 1;
 pub const BAR_PREDICTIONS: u8 = 2;
+/// The emoji panel: `items` fill the panel over the keys, the bar shows `tools`.
+pub const BAR_EMOJI: u8 = 3;
 
 pub const TOOL_FLOAT: u8 = 1;
 pub const TOOL_DOCK: u8 = 2;
 pub const TOOL_SETTINGS: u8 = 3;
 pub const TOOL_HIDE: u8 = 4;
 pub const TOOL_CLIPBOARD: u8 = 5;
+/// "⋯": the menu with the keyboard's forms and settings.
+pub const TOOL_MORE: u8 = 6;
+/// Back from the emoji panel to the keys.
+pub const TOOL_KEYBOARD: u8 = 7;
+pub const TOOL_DELETE: u8 = 8;
 
 /// The candidate bar (section 4.4).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -87,6 +97,8 @@ pub struct Bar {
     pub expanded: bool,
     /// The clipboard panel is open (its tool is drawn as active).
     pub clipboard: bool,
+    /// The "⋯" menu is open.
+    pub menu: bool,
     pub items: Vec<String>,
     pub tools: Vec<u8>,
 }
@@ -277,6 +289,8 @@ impl Frame {
                     w.u8(21);
                     w.u8(*id)
                 }
+                Action::VoiceStart => w.u8(23),
+                Action::VoiceStop => w.u8(24),
             }
         }
         if let Some(l) = &self.layout {
@@ -303,7 +317,8 @@ impl Frame {
             w.u8(b.corrected as u8
                 | (b.expandable as u8) << 1
                 | (b.expanded as u8) << 2
-                | (b.clipboard as u8) << 3);
+                | (b.clipboard as u8) << 3
+                | (b.menu as u8) << 4);
             w.u16(b.items.len() as u16);
             for s in &b.items {
                 w.str(s);
@@ -502,6 +517,8 @@ impl Frame {
                 },
                 21 => Action::QueryCaps { id: r.u8()? },
                 22 => Action::QueryClipboard { id: r.u8()? },
+                23 => Action::VoiceStart,
+                24 => Action::VoiceStop,
                 _ => return None,
             };
             f.actions.push(a);
@@ -536,6 +553,7 @@ impl Frame {
                 expandable: bits & 2 != 0,
                 expanded: bits & 4 != 0,
                 clipboard: bits & 8 != 0,
+                menu: bits & 16 != 0,
                 ..Default::default()
             };
             for _ in 0..r.u16()? {
@@ -634,6 +652,8 @@ mod tests {
                 Action::Commit("你好".into()),
                 Action::DeleteBefore(2),
                 Action::QueryTextBefore { id: 1, n: 2 },
+                Action::VoiceStart,
+                Action::VoiceStop,
             ],
             layout: Some(Layout {
                 form: 1,
@@ -648,6 +668,7 @@ mod tests {
                 expandable: true,
                 expanded: false,
                 clipboard: true,
+                menu: true,
                 items: vec!["你好".into(), "拟好".into()],
                 tools: vec![],
             }),

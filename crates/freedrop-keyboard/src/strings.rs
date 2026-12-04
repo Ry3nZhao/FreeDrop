@@ -88,6 +88,31 @@ impl Lang {
     pub fn clip_back(self) -> &'static str {
         self.pick("返回键盘", "Back to keyboard")
     }
+    pub fn emoji(self) -> &'static str {
+        self.pick("表情", "Emoji")
+    }
+    pub fn ime_switch(self) -> &'static str {
+        self.pick("切换输入法", "Switch keyboard")
+    }
+    pub fn voice(self, listening: bool) -> &'static str {
+        if listening {
+            self.pick("停止语音输入", "Stop voice input")
+        } else {
+            self.pick("语音输入", "Voice input")
+        }
+    }
+    pub fn menu_whole(self) -> &'static str {
+        self.pick("一体键盘", "One-piece keyboard")
+    }
+    pub fn menu_split(self) -> &'static str {
+        self.pick("分体键盘", "Split keyboard")
+    }
+    pub fn menu_floating(self) -> &'static str {
+        self.pick("悬浮键盘", "Floating keyboard")
+    }
+    pub fn menu_settings(self) -> &'static str {
+        self.pick("设置", "Settings")
+    }
     /// "3 分钟前" / "3 min ago", or "刚刚" / "just now".
     pub fn ago(self, ms: i64) -> String {
         let min = ms / 60_000;

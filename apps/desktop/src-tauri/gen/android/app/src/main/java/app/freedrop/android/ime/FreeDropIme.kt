@@ -1,14 +1,20 @@
 package app.freedrop.android.ime
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -56,6 +62,9 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
   private var hinge: IntArray? = null
   private var hingeFlags = 0
   private var insets = Triple(0, 0, 0) // left, right, bottom
+  private var recognizer: SpeechRecognizer? = null
+  /** Insets as last logged (each distinct set once, to check the bottom band on devices). */
+  private var loggedInsets = ""
   /** The larger of the screen's two bottom corner radii, px (0 when square or unknown). */
   private var corner = 0
   private var clipboard: ClipboardManager? = null
@@ -104,6 +113,7 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
       adapter?.removeWindowLayoutInfoListener(foldListener)
     } catch (_: Throwable) {}
     main.removeCallbacks(tick)
+    stopRecognizer()
     clipboard?.removePrimaryClipChangedListener(clipListener)
     if (ready) worker.execute { ImeCore.save() }
     worker.shutdown()
@@ -119,7 +129,7 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
     r.addView(k, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
     r.setOnApplyWindowInsetsListener { _, wi ->
       val i = wi.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
-      val now = Triple(i.left, i.right, i.bottom)
+      val now = Triple(i.left, i.right, bottomBand(wi))
       val c = cornerRadius(wi)
       if (now != insets || c != corner) {
         insets = now
@@ -171,6 +181,49 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
         h[0], h[1], h[2], h[3], hingeFlags, night, corner,
       ),
     )
+  }
+
+  /**
+   * Height of the band at the bottom the keys must leave to the system (docs/IME-DESIGN.md 12.4):
+   * the largest of the navigation bar, the tappable system area and the system's IME buttons
+   * (caption bar; hidden on Android 16, see [hideSystemImeBar]), or 48 dp under gesture navigation
+   * when all of them read 0.
+   */
+  private fun bottomBand(wi: WindowInsets): Int {
+    val nav = wi.getInsets(WindowInsets.Type.navigationBars()).bottom
+    val tappable = wi.getInsets(WindowInsets.Type.tappableElement()).bottom
+    val caption = wi.getInsets(WindowInsets.Type.captionBar()).bottom
+    val gestures = try {
+      Settings.Secure.getInt(contentResolver, "navigation_mode", 0) == 2
+    } catch (_: Throwable) {
+      false
+    }
+    var band = maxOf(nav, tappable, caption)
+    if (band == 0 && gestures) band = (48 * resources.displayMetrics.density).toInt()
+    val line = "bottom band: nav=$nav tappable=$tappable caption=$caption gestures=$gestures -> $band"
+    if (line != loggedInsets) {
+      loggedInsets = line
+      Log.i(TAG, line)
+    }
+    return band
+  }
+
+  /**
+   * Android 16: asks the system not to draw its own IME buttons (⌄ hide, ⌨ switch) under the
+   * keyboard; the keyboard's function strip has a switch button instead, and no hide button.
+   */
+  private fun hideSystemImeBar() {
+    if (Build.VERSION.SDK_INT < 36) return
+    try {
+      window?.window?.insetsController?.hide(WindowInsets.Type.captionBar())
+    } catch (t: Throwable) {
+      Log.w(TAG, "could not hide the system IME bar", t)
+    }
+  }
+
+  override fun onCustomImeSwitcherButtonRequestedVisible(visible: Boolean) {
+    // The strip's switch button is always there; logged to see what the system decided.
+    Log.i(TAG, "custom IME switcher button requested: $visible")
   }
 
   private fun cornerRadius(wi: WindowInsets): Int {
@@ -232,11 +285,13 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
   override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
     super.onStartInputView(info, restarting)
     if (!ready) return
+    hideSystemImeBar()
     view?.cancelTouches()
     apply(ImeCore.startInput(info.inputType, info.imeOptions, restarting))
   }
 
   override fun onFinishInputView(finishingInput: Boolean) {
+    stopRecognizer()
     if (ready) {
       view?.cancelTouches()
       apply(ImeCore.finishInput())
@@ -291,6 +346,8 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
         Action.LoadDictionary -> loadDictionary()
         Action.Save -> worker.execute { ImeCore.save() }
         is Action.QueryTextBefore, is Action.QueryCaps, is Action.QueryClipboard -> query = a
+        Action.VoiceStart -> main.post { startVoice() }
+        Action.VoiceStop -> recognizer?.stopListening()
       }
     }
     f.layout?.let { applyLayout(it) }
@@ -336,10 +393,80 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
     v.layout = l
   }
 
-  private fun openSettings() {
+  // ------------------------------------------------------------------ voice input
+
+  /**
+   * Voice input through the system's speech recognition service (on Xiaomi phones the system's own
+   * recogniser): the audio goes to that service, not to FreeDrop. The microphone permission is
+   * FreeDrop's; a keyboard cannot ask for it, so FreeDrop opens and asks.
+   */
+  private fun startVoice() {
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      apply(ImeCore.voice(ImeCore.VOICE_END, null))
+      openSettings(MainActivity.OPEN_MICROPHONE)
+      return
+    }
+    if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+      Log.w(TAG, "no speech recognition service")
+      apply(ImeCore.voice(ImeCore.VOICE_END, null))
+      android.widget.Toast.makeText(this, L.t("ime.voiceUnavailable"), android.widget.Toast.LENGTH_SHORT).show()
+      return
+    }
+    stopRecognizer()
+    val r = SpeechRecognizer.createSpeechRecognizer(this)
+    recognizer = r
+    r.setRecognitionListener(object : RecognitionListener {
+      override fun onReadyForSpeech(params: android.os.Bundle?) {}
+      override fun onBeginningOfSpeech() {}
+      override fun onRmsChanged(rmsdB: Float) {}
+      override fun onBufferReceived(buffer: ByteArray?) {}
+      override fun onEndOfSpeech() {}
+      override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+      override fun onPartialResults(partial: android.os.Bundle?) {
+        val t = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+        apply(ImeCore.voice(ImeCore.VOICE_PARTIAL, t))
+      }
+      override fun onResults(results: android.os.Bundle?) {
+        val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+        apply(ImeCore.voice(ImeCore.VOICE_FINAL, t))
+        endVoice()
+      }
+      override fun onError(error: Int) {
+        Log.i(TAG, "voice input ended: error $error")
+        endVoice()
+      }
+    })
+    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+      .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (L.lang.startsWith("zh")) "zh-CN" else L.lang)
+    apply(ImeCore.voice(ImeCore.VOICE_LISTENING, null))
+    try {
+      r.startListening(intent)
+    } catch (t: Throwable) {
+      Log.w(TAG, "voice input could not start", t)
+      endVoice()
+    }
+  }
+
+  private fun endVoice() {
+    stopRecognizer()
+    apply(ImeCore.voice(ImeCore.VOICE_END, null))
+  }
+
+  private fun stopRecognizer() {
+    val r = recognizer ?: return
+    recognizer = null
+    try {
+      r.cancel()
+      r.destroy()
+    } catch (_: Throwable) {}
+  }
+
+  private fun openSettings(page: String = "ime") {
     val i = Intent(this, MainActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-      .putExtra(MainActivity.EXTRA_OPEN, "ime")
+      .putExtra(MainActivity.EXTRA_OPEN, page)
     startActivity(i)
   }
 

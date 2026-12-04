@@ -135,6 +135,11 @@ impl Engine {
         self.decoder().predict(prev, max)
     }
 
+    /// Predictions with scores (see `Decoder::predict_scored`).
+    pub fn predict_scored(&self, prev: &str, max: usize) -> Vec<(String, u32)> {
+        self.decoder().predict_scored(prev, max)
+    }
+
     /// Whether learned words are used and new ones recorded.
     pub fn set_learning(&mut self, on: bool) {
         self.learning = on;

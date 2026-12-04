@@ -44,9 +44,17 @@
     <!-- Lets the app show the system dialog "allow FreeDrop to ignore battery optimisation". -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Detect whether the Shizuku app is installed (package visibility, Android 11+). -->
+    <!-- The keyboard's voice input, after the user taps its voice button: the system's
+         speech recognition service hears the audio, FreeDrop never stores or sends it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Detect whether the Shizuku app is installed (package visibility, Android 11+), and find the
+         system's speech recognition service for the keyboard's voice input. -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <application

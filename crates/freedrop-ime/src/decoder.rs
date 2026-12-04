@@ -21,6 +21,8 @@ use std::collections::HashSet;
 use crate::lexicon::{Lexicon, Q_SCALE};
 use crate::syllables::{SylId, Syllables};
 use crate::user::UserDict;
+/// Base score of a prediction the user has typed before (see [`Decoder::predict_scored`]).
+pub const LEARNED: u32 = 1000;
 
 /// Extra cost of an abbreviated syllable (`b` for `bei`).
 const C_ABBR: f32 = 3.0;
@@ -847,40 +849,49 @@ impl<'a> Decoder<'a> {
 
     /// Words likely to follow `prev` (already entered), best first.
     pub fn predict(&self, prev: &str, max: usize) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let push = |out: &mut Vec<String>, s: &str| {
-            if !s.is_empty() && !out.iter().any(|o| o == s) && out.len() < max {
-                out.push(s.to_string());
+        self.predict_scored(prev, max)
+            .into_iter()
+            .map(|p| p.0)
+            .collect()
+    }
+
+    /// Like [`Decoder::predict`], with a score each: `LEARNED + n` for a pair the user typed `n`
+    /// times, else the dictionary word's frequency byte (0..=255, higher is more common).
+    pub fn predict_scored(&self, prev: &str, max: usize) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = Vec::new();
+        let push = |out: &mut Vec<(String, u32)>, s: &str, score: u32| {
+            if !s.is_empty() && !out.iter().any(|o| o.0 == s) && out.len() < max {
+                out.push((s.to_string(), score));
             }
         };
         if let Some(u) = self.user {
-            for (t, _) in u.followers(prev) {
-                push(&mut out, t);
+            for (t, n) in u.followers(prev) {
+                push(&mut out, t, LEARNED + n);
             }
         }
         let chars: Vec<char> = prev.chars().collect();
         // Longer words that start with what was just entered (中国 → 人).
-        let continuations = |first: char| -> Vec<String> {
+        let continuations = |first: char| -> Vec<(String, u8)> {
             let mut all: Vec<(String, u8)> = self
                 .layers
                 .iter()
                 .flat_map(|lex| lex.continuations(first))
                 .collect();
             all.sort_by_key(|w| std::cmp::Reverse(w.1));
-            all.into_iter().map(|w| w.0).collect()
+            all
         };
         if chars.len() >= 2 {
-            for w in continuations(chars[0]) {
+            for (w, f) in continuations(chars[0]) {
                 if let Some(rest) = w.strip_prefix(prev) {
-                    push(&mut out, rest);
+                    push(&mut out, rest, f as u32);
                 }
             }
         }
         // Words that start with the last character (天 → 气).
         if let Some(&last) = chars.last() {
-            for w in continuations(last) {
+            for (w, f) in continuations(last) {
                 let rest: String = w.chars().skip(1).collect();
-                push(&mut out, &rest);
+                push(&mut out, &rest, f as u32);
             }
         }
         out

@@ -1,13 +1,15 @@
 //! What the key area looks like, as a draw list for the shell (docs/IME-BRIDGE.md, 4.5).
 //!
-//! Look (docs/IME-DESIGN.md, section 10): a plain grey board, solid rounded keys with a faint bottom
-//! shadow and no outlines; letter keys light, function keys a step darker; one accent colour, used
-//! only for an active state (Shift locked, Enter showing an action). Function keys are drawn shapes
-//! rather than words. The candidate bar is drawn by the shell with the same palette, set apart from
-//! the keys only by its own background colour.
+//! Look (docs/IME-DESIGN.md, 12.6): a plain grey board, solid rounded keys without outlines (a faint
+//! bottom shadow in light mode only); letter keys light, function keys a step darker; one accent
+//! colour, used only for an active state (Shift locked, Enter showing an action, voice listening).
+//! Function keys are drawn shapes rather than words. The split keyboard's ghost keys are the same
+//! keys at 0.9 size, faint and without shadow. The function strip under the keys has no key faces.
+//! The candidate bar is drawn by the shell with the same palette, set apart from the keys only by
+//! its own background colour.
 
 use crate::frame::Op;
-use crate::layout::{Form, Key, KeyKind, Page, Plan, Rect};
+use crate::layout::{self, Form, Key, KeyKind, Page, Plan, Rect};
 use crate::strings::Lang;
 
 /// The keyboard theme: colours in the order of the frame's palette (docs/IME-BRIDGE.md, 4.5).
@@ -23,7 +25,7 @@ pub struct Palette {
     pub pressed: u32,
     pub ink: u32,
     pub faint: u32,
-    /// The thin shadow under each key.
+    /// The thin shadow under each key (transparent: none).
     pub shadow: u32,
     /// The one accent colour, for an active state only.
     pub acc: u32,
@@ -36,29 +38,29 @@ impl Palette {
     pub fn new(night: bool) -> Palette {
         if night {
             Palette {
-                bg: 0xFF1F1F21,
-                key: 0xFF5C5C60,
-                func: 0xFF3D3D40,
-                pressed: 0xFF7A7A7F,
-                ink: 0xFFFFFFFF,
-                faint: 0x99FFFFFF,
-                shadow: 0x99000000,
-                acc: 0xFF2E7CF6,
+                bg: 0xFF1A1A1C,
+                key: 0xFF505054,
+                func: 0xFF313134,
+                pressed: 0xFF6C6C71,
+                ink: 0xFFF4F4F6,
+                faint: 0x8CF4F4F6,
+                shadow: 0,
+                acc: 0xFF3B7FF2,
                 acc_fg: 0xFFFFFFFF,
-                bar: 0xFF2A2A2D,
+                bar: 0xFF222224,
             }
         } else {
             Palette {
-                bg: 0xFFD2D5DB,
-                key: 0xFFFEFEFE,
-                func: 0xFFABB0BA,
-                pressed: 0xFFBCC0C8,
-                ink: 0xFF111113,
-                faint: 0x8C111113,
-                shadow: 0x59585A60,
-                acc: 0xFF1F6FEB,
+                bg: 0xFFD4D6DC,
+                key: 0xFFFFFFFF,
+                func: 0xFFADB2BC,
+                pressed: 0xFFBEC2CA,
+                ink: 0xFF0E0E10,
+                faint: 0x8C0E0E10,
+                shadow: 0x4D6A6E78,
+                acc: 0xFF2F6FEB,
                 acc_fg: 0xFFFFFFFF,
-                bar: 0xFFDEE0E5,
+                bar: 0xFFDCDEE3,
             }
         }
     }
@@ -102,7 +104,10 @@ pub struct Scene<'a> {
     /// (key, text shown, shown in the accent colour)
     pub preview: Option<(usize, String, bool)>,
     pub cursor_mode: bool,
+    /// A panel (candidates, emoji) covers the keys.
     pub expanded: bool,
+    /// Voice input is listening (its button in the accent colour).
+    pub voice: bool,
     /// Per letter key: the span of x (along its centre line) that resolves to it.
     pub zones: Vec<(usize, f32, f32)>,
     /// The clipboard panel, drawn instead of the keys.
@@ -116,6 +121,8 @@ pub struct ClipRow {
     /// A footer button (centred label) rather than an item.
     pub button: bool,
     pub pressed: bool,
+    /// Drawn in the accent colour (the menu's current choice).
+    pub accent: bool,
 }
 
 pub struct ClipScene {
@@ -141,9 +148,11 @@ impl Pen {
             color,
         });
     }
-    /// A solid key face with its thin shadow `drop` px below it.
+    /// A solid key face with its thin shadow `drop` px below it (none if transparent).
     fn key(&mut self, r: Rect, radius: f32, drop: f32, face: u32, shadow: u32) {
-        self.fill(Rect::new(r.l, r.t + drop, r.r, r.b + drop), radius, shadow);
+        if shadow >> 24 != 0 && drop > 0.0 {
+            self.fill(Rect::new(r.l, r.t + drop, r.r, r.b + drop), radius, shadow);
+        }
         self.fill(r, radius, face);
     }
     #[allow(clippy::too_many_arguments)]
@@ -224,15 +233,51 @@ fn is_func(k: &Key) -> bool {
     !matches!(k.kind(), KeyKind::Letter | KeyKind::Char | KeyKind::Space)
 }
 
+/// Opacity of ghost keys.
+pub const GHOST_ALPHA: f32 = 0.42;
+
+/// Multiplies the opacity of every colour in `ops` by `a`.
+fn fade(ops: &mut [Op], a: f32) {
+    let f = |c: &mut u32| {
+        let alpha = ((*c >> 24) as f32 * a).round() as u32;
+        *c = (*c & 0x00FF_FFFF) | (alpha.min(255) << 24);
+    };
+    for op in ops {
+        match op {
+            Op::FillRect { color, .. }
+            | Op::StrokeRect { color, .. }
+            | Op::Text { color, .. }
+            | Op::Path { color, .. }
+            | Op::Circle { color, .. }
+            | Op::Line { color, .. } => f(color),
+            Op::ClipPush { .. } | Op::ClipPop => {}
+        }
+    }
+}
+
 pub fn draw(s: &Scene) -> Vec<Op> {
     let mut p = Pen { ops: Vec::new() };
     let d = s.dp;
     let plan = s.plan;
     if let Some(c) = &s.clip {
         draw_clip(&mut p, s, c);
-    } else if !s.expanded {
+    }
+    // The function strip shows under every panel.
+    for (i, k) in plan.keys.iter().enumerate() {
+        if k.in_strip() {
+            draw_strip_key(&mut p, s, i, k);
+        }
+    }
+    if s.clip.is_none() && !s.expanded {
         for (i, k) in plan.keys.iter().enumerate() {
+            if k.in_strip() {
+                continue;
+            }
+            let from = p.ops.len();
             draw_key(&mut p, s, i, k);
+            if k.ghost.is_some() {
+                fade(&mut p.ops[from..], GHOST_ALPHA);
+            }
         }
         let mut zone_color = s.pal.acc;
         zone_color = (zone_color & 0x00FF_FFFF) | 0x6E00_0000;
@@ -266,6 +311,13 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
     let b = k.rect;
     let enter_action = *k.kind() == KeyKind::Enter && s.enter_label.is_some();
     let pressed = s.pressed == Some(i);
+    // Ghost keys are 0.9 of a key: text and corners follow.
+    let (z, drop) = if k.ghost.is_some() {
+        (layout::GHOST_SCALE, 0.0)
+    } else {
+        (1.0, d)
+    };
+    let sp = s.sp * z;
     let fill = if pressed && is_func(k) {
         pal.key
     } else if pressed {
@@ -279,7 +331,7 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
     } else {
         pal.key
     };
-    p.key(b, 5.0 * d, d, fill, pal.shadow);
+    p.key(b, 6.0 * d * z, drop, fill, pal.shadow);
     if s.cursor_mode {
         return;
     }
@@ -292,15 +344,15 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
             } else {
                 k.text().to_string()
             };
-            p.text(b.cx(), b.cy(), 23.0 * s.sp, max_w, ink, false, &t);
+            p.text(b.cx(), b.cy(), 23.0 * sp, max_w, ink, false, &t);
         }
-        KeyKind::Char => p.text(b.cx(), b.cy(), 20.0 * s.sp, max_w, ink, false, k.text()),
+        KeyKind::Char => p.text(b.cx(), b.cy(), 20.0 * sp, max_w, ink, false, k.text()),
         KeyKind::Space => p.text(
             b.cx(),
             b.cy(),
-            14.0 * s.sp,
+            14.0 * sp,
             max_w,
-            ink,
+            pal.faint,
             false,
             s.lang.space(s.chinese),
         ),
@@ -316,27 +368,121 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
                     }
                 }
             };
-            p.text(b.cx(), b.cy(), 15.0 * s.sp, max_w, ink, false, label);
+            p.text(b.cx(), b.cy(), 15.0 * sp, max_w, ink, false, label);
         }
         KeyKind::Shift => draw_shift(p, s, &b),
         KeyKind::Delete => draw_delete(p, s, &b, ink),
         KeyKind::Enter => match s.enter_label {
-            Some(l) => p.text(b.cx(), b.cy(), 15.0 * s.sp, max_w, ink, false, l),
+            Some(l) => p.text(b.cx(), b.cy(), 15.0 * sp, max_w, ink, false, l),
             None => draw_return(p, s, &b, ink),
         },
+        KeyKind::Emoji => draw_emoji(p, s, &b, ink),
         KeyKind::Globe => draw_globe(p, s, &b, ink),
+        KeyKind::ImeSwitch => draw_ime_switch(p, s, &b, ink),
+        KeyKind::Voice => draw_voice(p, s, &b, ink),
     }
-    if let (Some(alt), KeyKind::Letter) = (&k.spec.alt, k.kind()) {
-        p.text(
-            b.r - 7.0 * d,
-            b.t + 8.0 * d,
-            9.0 * s.sp,
-            12.0 * d,
-            pal.faint,
-            false,
-            alt,
-        );
+}
+
+/// A button of the function strip: no face, a pill while pressed.
+fn draw_strip_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
+    let d = s.dp;
+    let b = k.rect;
+    if s.pressed == Some(i) {
+        p.fill(b.inset(4.0 * d, 4.0 * d), 8.0 * d, s.pal.func);
     }
+    let ink = if *k.kind() == KeyKind::Voice && s.voice {
+        s.pal.acc
+    } else {
+        s.pal.ink
+    };
+    // Icons sized as on a 44 dp key.
+    let icon = Rect::new(
+        b.cx() - 22.0 * d,
+        b.cy() - 18.0 * d,
+        b.cx() + 22.0 * d,
+        b.cy() + 18.0 * d,
+    );
+    match k.kind() {
+        KeyKind::Globe => draw_globe(p, s, &icon, ink),
+        KeyKind::ImeSwitch => draw_ime_switch(p, s, &icon, ink),
+        KeyKind::Voice => draw_voice(p, s, &icon, ink),
+        _ => {}
+    }
+}
+
+/// A round face: outline, two eyes, a smile.
+fn draw_emoji(p: &mut Pen, s: &Scene, b: &Rect, ink: u32) {
+    let r = b.w().min(b.h()) * 0.24;
+    let (cx, cy) = (b.cx(), b.cy());
+    let gw = glyph_width(s);
+    p.circle(cx, cy, r, gw, ink);
+    p.circle(cx - r * 0.36, cy - r * 0.25, r * 0.11, 0.0, ink);
+    p.circle(cx + r * 0.36, cy - r * 0.25, r * 0.11, 0.0, ink);
+    let pts: Vec<(f32, f32)> = (0..=8)
+        .map(|i| {
+            let a = std::f32::consts::PI * (0.2 + 0.6 * i as f32 / 8.0);
+            (cx + r * 0.55 * a.cos(), cy + r * 0.12 + r * 0.42 * a.sin())
+        })
+        .collect();
+    p.path(ink, gw, &pts, false);
+}
+
+/// A small keyboard: the input method picker.
+fn draw_ime_switch(p: &mut Pen, s: &Scene, b: &Rect, ink: u32) {
+    let z = b.w().min(b.h()) * 0.3;
+    let (cx, cy) = (b.cx(), b.cy());
+    let gw = glyph_width(s);
+    let (w, h) = (z * 2.2, z * 1.45);
+    let (l, t) = (cx - w / 2.0, cy - h / 2.0);
+    p.path(
+        ink,
+        gw,
+        &[(l, t), (l + w, t), (l + w, t + h), (l, t + h)],
+        true,
+    );
+    for row in 0..2 {
+        for col in 0..4 {
+            let x = l + w * (0.2 + 0.2 * col as f32);
+            let y = t + h * (0.3 + 0.22 * row as f32);
+            p.circle(x, y, gw * 0.55, 0.0, ink);
+        }
+    }
+    p.line(
+        cx - w * 0.25,
+        t + h * 0.76,
+        cx + w * 0.25,
+        t + h * 0.76,
+        gw,
+        ink,
+    );
+}
+
+/// A microphone: a capsule, the cradle under it and its stem.
+fn draw_voice(p: &mut Pen, s: &Scene, b: &Rect, ink: u32) {
+    let z = b.w().min(b.h()) * 0.3;
+    let (cx, cy) = (b.cx(), b.cy() - z * 0.25);
+    let gw = glyph_width(s);
+    let (hw, hh) = (z * 0.38, z * 0.62);
+    // The capsule: two half circles joined by straight sides.
+    let mut pts = Vec::new();
+    for i in 0..=8 {
+        let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+        pts.push((cx + hw * a.cos(), cy - hh + hw + hw * a.sin()));
+    }
+    for i in 0..=8 {
+        let a = std::f32::consts::PI * (i as f32 / 8.0);
+        pts.push((cx + hw * a.cos(), cy + hh - hw + hw * a.sin()));
+    }
+    p.path(ink, gw, &pts, true);
+    let cr = z * 0.7;
+    let cradle: Vec<(f32, f32)> = (0..=10)
+        .map(|i| {
+            let a = std::f32::consts::PI * (i as f32 / 10.0);
+            (cx + cr * a.cos(), cy + z * 0.05 + cr * a.sin())
+        })
+        .collect();
+    p.path(ink, gw, &cradle, false);
+    p.line(cx, cy + z * 0.75, cx, cy + z * 1.0, gw, ink);
 }
 
 fn glyph_width(s: &Scene) -> f32 {
@@ -451,6 +597,8 @@ fn draw_clip(p: &mut Pen, s: &Scene, c: &ClipScene) {
     for r in &c.rows {
         let fill = if r.pressed {
             pal.pressed
+        } else if r.accent {
+            pal.acc
         } else if r.button {
             pal.func
         } else {
@@ -461,9 +609,13 @@ fn draw_clip(p: &mut Pen, s: &Scene, c: &ClipScene) {
             p.text(
                 r.rect.cx(),
                 r.rect.cy(),
-                14.0 * s.sp,
+                15.0 * s.sp,
                 r.rect.w() - 8.0 * d,
-                pal.ink,
+                if r.accent && !r.pressed {
+                    pal.acc_fg
+                } else {
+                    pal.ink
+                },
                 false,
                 &r.title,
             );

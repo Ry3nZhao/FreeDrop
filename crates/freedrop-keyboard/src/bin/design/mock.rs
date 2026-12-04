@@ -344,6 +344,7 @@ fn draw(s: &Spec, th: &Theme, font: &[u8], out: &Path) {
     let mut canvas = Canvas {
         pm,
         font,
+        emoji: None,
         ox: 0.0,
         oy: 0.0,
     };

@@ -8,6 +8,7 @@
 pub mod clip;
 pub mod config;
 pub mod draw;
+pub mod emoji;
 pub mod frame;
 pub mod keyboard;
 pub mod layout;

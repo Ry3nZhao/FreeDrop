@@ -55,6 +55,9 @@ class ImeAccess(
           Bar.TOOL_DOCK -> L.t("ime.dock")
           Bar.TOOL_SETTINGS -> L.t("ime.settings")
           Bar.TOOL_CLIPBOARD -> L.t("ime.clipboard")
+          Bar.TOOL_MORE -> L.t("ime.menu")
+          Bar.TOOL_KEYBOARD -> L.t("ime.keyboard")
+          Bar.TOOL_DELETE -> L.t("ime.delete")
           else -> L.t("ime.hide")
         }
       }
