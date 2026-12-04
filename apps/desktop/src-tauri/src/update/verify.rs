@@ -18,6 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const REPO: &str = "Ry3nZhao/FreeDrop";
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub const DESKTOP_MANIFEST: &str = "latest.json";
 #[cfg_attr(desktop, allow(dead_code))]
 pub const ANDROID_MANIFEST: &str = "latest-android.json";

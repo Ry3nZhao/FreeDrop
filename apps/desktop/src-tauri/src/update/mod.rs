@@ -19,7 +19,9 @@
 pub mod verify;
 
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(desktop)]
+use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use semver::Version;
 use serde::Serialize;
@@ -48,6 +50,8 @@ pub fn now_ms() -> u64 {
 /// How this copy of FreeDrop was installed, which decides how it can be updated.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
 #[serde(rename_all = "lowercase")]
+// Android builds only make Apk; the desktop kinds are still reported by name.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub enum InstallKind {
     Nsis,
     Msi,
@@ -232,6 +236,7 @@ fn save_prefs(app: &AppHandle, f: impl FnOnce(&mut crate::state::UiPrefs)) {
     }
 }
 
+#[cfg(desktop)]
 fn zh(app: &AppHandle) -> bool {
     app.state::<AppState>().locale.lock().unwrap().starts_with("zh")
 }
