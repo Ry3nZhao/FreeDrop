@@ -510,24 +510,26 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo Ry3nZhao/FreeDrop
 
 ---
 
-## 6. CI 与发布流程改动清单
+## 6. CI 与发布流程改动清单（已实现，CI 尚未实际跑过）
 
 | # | 改动 | 文件 |
 |---|---|---|
-| 1 | 加 `tauri-plugin-updater` 依赖（非移动端）、`minisign-verify` 依赖（全平台，包括 Android）、capability | `Cargo.toml`、`capabilities/*.json`、`package.json` |
-| 2 | `bundle.createUpdaterArtifacts: true`；`plugins.updater`（pubkey、endpoint、installMode） | `tauri.conf.json` |
-| 3 | `bundle.yml` 的构建步骤注入 `TAURI_SIGNING_PRIVATE_KEY*`。Secrets 不存在时（fork、普通分支）关掉 `createUpdaterArtifacts`，只给警告，与 macOS 签名的处理方式一致 | `.github/workflows/bundle.yml` |
-| 4 | `Collect bundles` 多收集 `.sig`，以及 macOS 的 `.app.tar.gz` 和它的 `.sig` | 同上 |
-| 5 | **新增 Android job**（ubuntu）：<br>• 安装 JDK、SDK 36、NDK 和四个 Rust 目标；<br>• 写 `tauri.properties`；<br>• `node scripts/android-build.mjs --release --targets aarch64`；<br>• zipalign；<br>• `apksigner sign`（带轮换记录）并 verify；<br>• 给 APK 签更新签名 | `bundle.yml` 或新的 `android.yml` |
-| 6 | `android-build.mjs --release` 在 Linux 上的路径验证；Gradle 输出未签名的 release APK；R8 先关或补 keep 规则 | `scripts/android-build.mjs`、`build.gradle.kts`、`proguard-rules.pro` |
-| 7 | **新增 `release.yml`**，由 `v*` 标签触发：<br>• 调用上面的构建（复用 bundle 的 matrix，或用 `workflow_call`）；<br>• 跑清单生成脚本；<br>• 生成 `SHA256SUMS.txt`；<br>• 用 `gh release create --draft` 挂上所有附件 | `.github/workflows/release.yml` |
-| 8 | **清单生成脚本**：<br>• 从产物目录读 `.sig` 和 sha256，生成 `latest.json` 和 `latest-android.json`；<br>• 用 `tauri signer sign` 给两个清单签名；<br>• 校验每个 URL 对应的文件确实在附件里 | `.github/scripts/make-update-manifest.mjs` |
-| 9 | 命令行工具的构建和上传搬进 release workflow（现在 Windows CLI 似乎是手工加的） | `release.yml` |
-| 10 | 更新流程文档：发版步骤、草稿检查清单、钥匙备份、坏版本撤回 | `docs/RELEASING.md`（新增） |
-| 11 | 桌面 Rust：<br>• `updater.rs`：检查、清单验签与比对、安装方式识别、下载并安装、传输中禁止安装；<br>• 设置项：自动检查、上次检查时间、跳过的版本 | `src-tauri/src/` |
-| 12 | 前端：<br>• 设置页“关于与更新”区；<br>• 横幅；<br>• 进度；<br>• 中英文文案 | `SettingsView.vue`、`i18n/*` |
-| 13 | Android：<br>• 权限；<br>• `Updater.kt`（检查、下载、PackageInstaller）；<br>• `MY_PACKAGE_REPLACED` 接收器；<br>• JNI 验签入口 | `AndroidManifest.xml`、`gen/android/.../`、`src-tauri/src/android.rs` |
-| 14 | README 隐私说明：更新检查会访问 github.com，可以关闭 | `README.md`、`README.en.md` |
+| 1 | 依赖：`tauri-plugin-updater`、`reqwest`、`rustls`、`os_info`（仅桌面）；`minisign-verify`、`semver`、`sha2`、`regex`、`percent-encoding`（全平台）。更新命令都在 Rust 里，前端不直接调插件，所以不需要 capability 和 npm 包 | `Cargo.toml` |
+| 2 | `plugins.updater`（pubkey、正式版 endpoint、`requireSignedVersion`、Windows `passive`）。`createUpdaterArtifacts` **不**写进基础配置，只在 CI 有私钥时用 `--config` 打开；`build.rs` 把 pubkey 编进程序，空着就是“没有更新密钥”的构建 | `tauri.conf.json`、`build.rs` |
+| 3 | `Updater signing setup`：有私钥且有公钥才签；否则普通分支只警告，`release: true` 时报错 | `bundle.yml`、`.github/scripts/updater-signing.sh` |
+| 4 | `Collect bundles` 多收集 `.sig`；macOS 的 `FreeDrop.app.tar.gz` 按版本和架构改名（两个 macOS 构建同名）；CLI 没签的安装包（可能是 `.deb`）由 `sign-missing` 补签，带 `--app-version` | 同上 |
+| 5 | **Android job**（ubuntu）：JDK 17、SDK 36、NDK 30.0.16248370、四个 Rust 目标；`android-build.mjs --release` 先打 arm64 再打 universal；`zipalign -P 16`；`apksigner sign`（旧、新两把钥匙 + 轮换记录，`--rotation-min-sdk-version 28`），verify 并打印 lineage；再签更新签名。缺 Secret 时出 `-unsigned.apk` 并警告 | `bundle.yml`、`.github/scripts/android-signing.sh` |
+| 6 | `android-build.mjs` 写 `tauri.properties`（versionName、versionCode）；release 构建类型不配签名（输出未签名 APK），R8 先关 | `scripts/android-build.mjs`、`build.gradle.kts` |
+| 7 | **`release.yml`**（`v*` 标签）：检查标签格式、与 `tauri.conf.json` 一致、公钥与轮换记录存在 → 以 `workflow_call` 调 `bundle.yml`（`release: true`，`secrets: inherit`）→ 生成并签名清单、`SHA256SUMS.txt` → `gh release create --draft`（测试版加 `--prerelease`）。发版说明取 `docs/release-notes/<版本>.md`，没有就用 GitHub 自动生成 | `.github/workflows/release.yml` |
+| 8 | **清单生成脚本**：按文件名找齐 8 个安装包和各自的 `.sig`，检查每个签名的受信注释里 `version:` 等于本次版本（APK 还要求 `file:` 等于文件名），写 `latest.json` 与 `latest-android.json`。清单签名在 workflow 里做 | `.github/scripts/make-update-manifest.mjs` |
+| 9 | macOS 的 `freedrop` 命令行工具改名为 `freedrop-macos-aarch64` 挂进草稿；Windows 命令行工具仍需手工上传 | `release.yml` |
+| 10 | 发版文档：一次性准备（生成钥匙、轮换记录、Secrets、公钥、备份、真机覆盖安装验证）、发版步骤、草稿检查清单、撤回坏版本 | `docs/RELEASING.md` |
+| 11 | Rust：`update/verify.rs`（验签、清单、测试版选取、APK 选取与校验、versionCode）、`update/mod.rs`（检查、下载、安装、退出时安装、传输中禁止安装、通知）、`feedback.rs`；设置项 `updateCheck`（首次为空，问一次）、`updateAuto`、`updateBeta`、上次检查时间、跳过的版本 | `src-tauri/src/` |
+| 12 | 前端：设置页“关于与更新”（状态、进度、三个开关、反馈）、首次启动询问、设置标签上的提示点、反馈预览；中英文文案 | `UpdateSection.vue`、`FeedbackSheet.vue`、`App.vue`、`i18n/*` |
+| 13 | Android：`REQUEST_INSTALL_PACKAGES`；`Updater.kt`（下载、读 APK 包名/versionCode/签名、PackageInstaller、通知、诊断）；`MY_PACKAGE_REPLACED` 接收器；Ed25519 验签在 Rust 里做 | `AndroidManifest.xml`、`Updater.kt`、`android.rs` |
+| 14 | README 隐私说明（中英） | `README.md`、`README.en.md` |
+
+**与 2.3 的差异：** 没有用 `updater_builder().target(...)`。插件 2.14 会先查 `{os}-{arch}-{安装方式}` 再查 `{os}-{arch}`，安装方式来自打包时写进程序的标记；清单里两种键都写了，MSI 用户拿到的是 `-msi` 那一条。仍需用真包确认（第 12 节）。
 
 发版流程改动前后的对比：
 
@@ -600,4 +602,18 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo Ry3nZhao/FreeDrop
 
 ## 11. 需要用户执行的步骤
 
-清单单独放在 `docs/RELEASING.md` 的“一次性准备”一节：生成钥匙、生成轮换记录、写入 Secrets、提供公钥、备份。本文第 4.3、4.4 节是这些步骤的原理说明。
+清单单独放在 `docs/RELEASING.md` 的“一次性准备”一节：生成钥匙、生成轮换记录、写入 Secrets、把公钥写进 `tauri.conf.json`、备份、在真机上验证覆盖安装。本文第 4.3、4.4 节是这些步骤的原理说明。公钥由用户自己写入（RELEASING.md 1.2 有一条命令），不经过 Claude。
+
+## 12. 已实现但还没验证的部分
+
+本机验证过的：Rust 单元测试（验签、清单、测试版选取、APK 选取与校验、versionCode、脱敏、URL 编码），桌面 clippy，前端类型检查与构建，演示后端下的界面流程，清单生成脚本（用临时测试密钥签的假文件）。
+
+还没验证的：
+
+- **轮换签名的覆盖安装**：要用户在真机上做（RELEASING.md 1.7）。也包括“只用新钥匙 + 轮换记录签名是否够用”（4.3），目前按官方示例两把都用。
+- **CI 从未跑过**：`bundle.yml` 的更新签名步骤、Android job（Linux 上的 `android-build.mjs --release`、`zipalign -P 16`、`apksigner`）、`release.yml` 全程。workflow 只做过 YAML 解析检查，没有跑 actionlint。
+- **Tauri CLI 的签名产物**：`.deb` 是否自带 `.sig`（没有就补签），macOS `.app.tar.gz` 的路径。
+- **插件按安装方式选键**（第 6 节末尾），以及 NSIS 用 `/S` 静默安装时与 `passive` 的 `/P` 并存是否正常。
+- **Android 实机**：`getPackageArchiveInfo` 对未安装 APK 读签名历史、PackageInstaller 确认框（HyperOS）、“安装未知应用”授权后返回、`MY_PACKAGE_REPLACED`、下载通知；关掉 R8 的 release 构建能否正常运行（第一次用 release 构建类型）。
+- **桌面实机**：真实的检查、下载、“重启并安装”和退出时安装；deb 通过 pkexec 安装；AppImage 替换。
+- **macOS**：只显示“去下载”，没在 Mac 上看过。

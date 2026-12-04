@@ -37,6 +37,7 @@
 - **Three visibility levels** — receiving off, my devices only, everyone (falls back after 10 minutes). Unpaired, nobody can see you by default.
 - **Strangers need approval** — nothing from a device that is not yours touches the disk before you accept it.
 - **Direct and encrypted** — QUIC + TLS 1.3 with self-generated device keys; every transfer is checked as a whole.
+- **Update checks** — asked on first start. If you agree, FreeDrop reads public version information from github.com at most once a day and uploads nothing; a new version is installed only if its signature checks out. You can turn it off in Settings. "Report a problem" only opens a prefilled GitHub issue page in your browser; submitting it is up to you.
 - **Resumable** — if a transfer is interrupted (network gone, the other side quit), sending the same files again continues where it stopped; a file changed in between is sent again in full.
 - **Optional Bluetooth LE discovery** (Windows, Linux, macOS, Android) — see nearby devices over Bluetooth; they are then asked for their network address over a short GATT connection.
 
