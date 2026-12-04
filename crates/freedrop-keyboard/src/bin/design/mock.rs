@@ -222,8 +222,8 @@ struct Spec {
     state: State,
     /// The field's action is "send" (Enter in the accent colour).
     send: bool,
-    /// Show the split's touch zones.
-    zones: bool,
+    /// Key pitch in dp instead of the proposal's formula (the test phone's current proportions).
+    unit: Option<f32>,
     /// A vertical hinge in the middle (unfolded, held upright).
     hinge: bool,
 }
@@ -269,7 +269,7 @@ fn metrics(s: &Spec) -> Metrics {
             unit: 46.0,
         },
         Form::Split => {
-            let side = 12.0;
+            let side = if s.unit.is_some() { 4.0 } else { 12.0 };
             Metrics {
                 side,
                 bottom: 8.0,
@@ -280,7 +280,9 @@ fn metrics(s: &Spec) -> Metrics {
                 gap_h: 8.0,
                 // Keys 7–9.2 mm (44–58 dp), each half (5.5 units ≤ 51 mm) within a thumb's
                 // comfortable reach, and a gap of at least 96 dp.
-                unit: ((wdp - 2.0 * side - 96.0) / 10.0).clamp(44.0, 58.0),
+                unit: s
+                    .unit
+                    .unwrap_or(((wdp - 2.0 * side - 96.0) / 10.0).clamp(44.0, 58.0)),
             }
         }
     }
@@ -479,52 +481,82 @@ fn draw(s: &Spec, th: &Theme, font: &[u8], out: &Path) {
         Form::Centered => (grid(), (w - 10.0 * u) / 2.0, 0.0),
     };
     let hg = m.gap_h * d / 2.0;
-    let shadow_drop = d;
     for k in &keys {
         let shift = if s.form == Form::Split && k.x0 >= cut(k.row) {
             gap
         } else {
             0.0
         };
-        let l = x0 + k.x0 * u + shift + hg;
-        let r = x0 + k.x1 * u + shift - hg;
         let t = keys_t + k.row as f32 * m.pitch_v * d;
-        let b = t + m.key_h * d;
-        let enter_send = k.kind == Kind::Enter && s.send;
-        let face = if enter_send {
-            th.acc
-        } else if k.kind.func() {
-            th.func
-        } else {
-            th.key
+        let face = Face {
+            l: x0 + k.x0 * u + shift + hg,
+            r: x0 + k.x1 * u + shift - hg,
+            t,
+            b: t + m.key_h * d,
+            z: 1.0,
+            ghost: false,
         };
-        p.fill(l, t + shadow_drop, r, b + shadow_drop, 6.0 * d, th.shadow);
-        p.fill(l, t, r, b, 6.0 * d, face);
-        let (cx, cy) = ((l + r) / 2.0, (t + b) / 2.0);
-        let ink = if enter_send { th.acc_fg } else { th.ink };
-        match k.kind {
-            Kind::Letter(c) => p.text(cx, cy - 1.0 * d, 23.0 * d, ink, &c.to_string()),
-            Kind::Comma => p.text(cx + 5.0 * d, cy - 4.0 * d, 22.0 * d, ink, "，"),
-            Kind::Space => p.text(cx, cy, 15.0 * d, th.faint, "空格"),
-            Kind::Numbers => p.text(cx, cy, 16.0 * d, ink, "123"),
-            Kind::Lang => {
-                p.text(cx - 4.0 * d, cy, 17.0 * d, ink, "中");
-                p.text(cx + 9.0 * d, cy + 6.0 * d, 10.0 * d, th.faint, "A");
-            }
-            Kind::Shift => shift_glyph(&mut p, cx, cy, 9.0 * d, d, ink),
-            Kind::Delete => delete_glyph(&mut p, cx, cy, 9.0 * d, d, ink),
-            Kind::Enter => {
-                if s.send {
-                    p.text(cx, cy, 16.0 * d, ink, "发送");
-                } else {
-                    return_glyph(&mut p, cx, cy, 8.0 * d, d, ink);
-                }
-            }
-        }
+        draw_key(&mut p, s, th, k.kind, &face);
     }
 
-    if s.zones && s.form == Form::Split {
-        draw_zones(&mut p, s, &m, x0, u, gap, keys_t, th);
+    // Ghost keys (section 12.3): in each side's half of the gap, the other half's nearest keys in
+    // QWERTY order outward from the cut line, at GHOST_SCALE size, drawn faint, as many as fit.
+    if s.form == Form::Split {
+        let half = gap / 2.0;
+        for row in 0..4 {
+            let c = x0 + cut(row) * u;
+            let t = keys_t + row as f32 * m.pitch_v * d;
+            let mid = t + m.key_h * d / 2.0;
+            let kh = m.key_h * d * GHOST_SCALE;
+            let all = grid();
+            let mut right: Vec<&K> = all
+                .iter()
+                .filter(|k| k.row == row && k.x0 >= cut(row) && k.kind != Kind::Space)
+                .collect();
+            right.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+            let mut left: Vec<&K> = all
+                .iter()
+                .filter(|k| k.row == row && k.x0 < cut(row) && k.kind != Kind::Space)
+                .collect();
+            left.sort_by(|a, b| b.x1.total_cmp(&a.x1));
+            let g = hg * GHOST_SCALE;
+            // Left half's inner side: the right half's keys, outward to the right.
+            let mut x = c;
+            for k in right {
+                let w = (k.x1 - k.x0) * u * GHOST_SCALE;
+                if x + w > c + half + 0.5 {
+                    break;
+                }
+                let f = Face {
+                    l: x + g,
+                    r: x + w - g,
+                    t: mid - kh / 2.0,
+                    b: mid + kh / 2.0,
+                    z: GHOST_SCALE,
+                    ghost: true,
+                };
+                draw_key(&mut p, s, th, k.kind, &f);
+                x += w;
+            }
+            // Right half's inner side: the left half's keys, outward to the left.
+            let mut x = c + gap;
+            for k in left {
+                let w = (k.x1 - k.x0) * u * GHOST_SCALE;
+                if x - w < c + gap - half - 0.5 {
+                    break;
+                }
+                let f = Face {
+                    l: x - w + g,
+                    r: x - g,
+                    t: mid - kh / 2.0,
+                    b: mid + kh / 2.0,
+                    z: GHOST_SCALE,
+                    ghost: true,
+                };
+                draw_key(&mut p, s, th, k.kind, &f);
+                x -= w;
+            }
+        }
     }
 
     // The system's navigation band: gesture handle and, while a keyboard shows, the system's own
@@ -574,42 +606,67 @@ fn draw(s: &Spec, th: &Theme, font: &[u8], out: &Path) {
     canvas.pm.save_png(out).expect("write png");
 }
 
-/// The split's touch zones (section 12.3): the inner 0.6 units of each half's gap side type the
-/// neighbouring key of the other half; the rest of the gap is dead.
-#[allow(clippy::too_many_arguments)]
-fn draw_zones(
-    p: &mut Pen,
-    s: &Spec,
-    m: &Metrics,
-    x0: f32,
-    u: f32,
-    gap: f32,
-    keys_t: f32,
-    th: &Theme,
-) {
-    let d = s.d;
-    let zone = 0.6 * u;
-    let tint = (th.acc & 0x00FF_FFFF) | 0x40_000000;
-    let label = th.acc;
-    let pairs = [("t", "y"), ("g", "h"), ("v", "b"), ("空格", "空格")];
-    for (row, (lk, rk)) in pairs.iter().enumerate() {
-        let c = x0 + cut(row) * u;
-        let t = keys_t + row as f32 * m.pitch_v * d;
-        let b = t + m.key_h * d;
-        // Left half's inner edge → the right half's neighbour, and the other way round.
-        p.fill(c, t, c + zone, b, 6.0 * d, tint);
-        p.text(c + zone / 2.0, (t + b) / 2.0, 14.0 * d, label, rk);
-        p.fill(c + gap - zone, t, c + gap, b, 6.0 * d, tint);
-        p.text(c + gap - zone / 2.0, (t + b) / 2.0, 14.0 * d, label, lk);
+/// Ghost keys are this much of a real key's size (width, height, spacing and lettering).
+const GHOST_SCALE: f32 = 0.9;
+/// Ghost keys are drawn at this opacity.
+const GHOST_ALPHA: f32 = 0.42;
+
+fn fade(c: u32, a: f32) -> u32 {
+    let alpha = ((c >> 24) as f32 * a).round() as u32;
+    (alpha << 24) | (c & 0x00FF_FFFF)
+}
+
+struct Face {
+    l: f32,
+    r: f32,
+    t: f32,
+    b: f32,
+    /// Size factor of the lettering and corners.
+    z: f32,
+    /// A ghost key: faint, no shadow.
+    ghost: bool,
+}
+
+fn draw_key(p: &mut Pen, s: &Spec, th: &Theme, kind: Kind, f: &Face) {
+    let d = s.d * f.z;
+    let enter_send = kind == Kind::Enter && s.send && !f.ghost;
+    let mut face = if enter_send {
+        th.acc
+    } else if kind.func() {
+        th.func
+    } else {
+        th.key
+    };
+    let mut ink = if enter_send { th.acc_fg } else { th.ink };
+    let mut faint = th.faint;
+    if f.ghost {
+        face = fade(face, GHOST_ALPHA);
+        ink = fade(ink, GHOST_ALPHA);
+        faint = fade(faint, GHOST_ALPHA);
+    } else {
+        p.fill(f.l, f.t + s.d, f.r, f.b + s.d, 6.0 * d, th.shadow);
     }
-    let mid = x0 + 5.25 * u + gap / 2.0;
-    p.text(
-        mid,
-        keys_t + 1.5 * m.pitch_v * d + m.key_h * d / 2.0,
-        12.0 * d,
-        th.faint,
-        "无效区",
-    );
+    p.fill(f.l, f.t, f.r, f.b, 6.0 * d, face);
+    let (cx, cy) = ((f.l + f.r) / 2.0, (f.t + f.b) / 2.0);
+    match kind {
+        Kind::Letter(c) => p.text(cx, cy - d, 23.0 * d, ink, &c.to_string()),
+        Kind::Comma => p.text(cx + 5.0 * d, cy - 4.0 * d, 22.0 * d, ink, "，"),
+        Kind::Space => p.text(cx, cy, 15.0 * d, faint, "空格"),
+        Kind::Numbers => p.text(cx, cy, 16.0 * d, ink, "123"),
+        Kind::Lang => {
+            p.text(cx - 4.0 * d, cy, 17.0 * d, ink, "中");
+            p.text(cx + 9.0 * d, cy + 6.0 * d, 10.0 * d, faint, "A");
+        }
+        Kind::Shift => shift_glyph(p, cx, cy, 9.0 * d, d, ink),
+        Kind::Delete => delete_glyph(p, cx, cy, 9.0 * d, d, ink),
+        Kind::Enter => {
+            if enter_send {
+                p.text(cx, cy, 16.0 * d, ink, "发送");
+            } else {
+                return_glyph(p, cx, cy, 8.0 * d, d, ink);
+            }
+        }
+    }
 }
 
 fn clipboard_icon(p: &mut Pen, cx: f32, cy: f32, d: f32, c: u32) {
@@ -710,7 +767,7 @@ pub fn run(out_dir: &Path, font: &[u8]) {
             form: Form::Whole,
             state: State::Typing,
             send: true,
-            zones: false,
+            unit: None,
             hinge: false,
         },
         Spec {
@@ -722,7 +779,7 @@ pub fn run(out_dir: &Path, font: &[u8]) {
             form: Form::Whole,
             state: State::Idle,
             send: false,
-            zones: false,
+            unit: None,
             hinge: false,
         },
         Spec {
@@ -734,31 +791,31 @@ pub fn run(out_dir: &Path, font: &[u8]) {
             form: Form::Whole,
             state: State::Typing,
             send: false,
-            zones: false,
+            unit: None,
             hinge: false,
         },
         Spec {
             name: "unfolded-upright-split",
-            caption: "展开竖持 · 分体（默认）",
+            caption: "展开竖持 · 分体（默认）· 空隙里浅色透出对面的键",
             w: 1916.0,
             h: 2160.0,
             d: 2.625,
             form: Form::Split,
             state: State::Typing,
             send: true,
-            zones: false,
+            unit: None,
             hinge: true,
         },
         Spec {
             name: "unfolded-sideways-split",
-            caption: "展开横持 · 分体（默认）",
+            caption: "展开横持 · 分体（默认）· 每边透出 2 列",
             w: 2160.0,
             h: 1916.0,
             d: 2.625,
             form: Form::Split,
             state: State::Typing,
             send: false,
-            zones: false,
+            unit: None,
             hinge: false,
         },
         Spec {
@@ -770,7 +827,7 @@ pub fn run(out_dir: &Path, font: &[u8]) {
             form: Form::Centered,
             state: State::Typing,
             send: false,
-            zones: false,
+            unit: None,
             hinge: true,
         },
     ];
@@ -781,19 +838,23 @@ pub fn run(out_dir: &Path, font: &[u8]) {
             println!("{}", out.display());
         }
     }
-    let zones = Spec {
-        name: "unfolded-upright-split-zones",
-        caption: "分体的触控区：内侧 0.6 键宽打对面的邻键，中间是无效区",
+    // The same idea at the test phone's current proportions (key pitch about 1/14.5 of the width,
+    // a gap of about 4.5 keys): two ghost columns a side.
+    let current = Spec {
+        name: "unfolded-upright-split-current",
+        caption: "展开竖持 · 测试机现在的键距（空隙约 4.5 键宽，每边透出 2 列）",
         w: 1916.0,
         h: 2160.0,
         d: 2.625,
         form: Form::Split,
-        state: State::Idle,
+        state: State::Typing,
         send: false,
-        zones: true,
-        hinge: false,
+        unit: Some(730.0 / 14.5),
+        hinge: true,
     };
-    let out = out_dir.join("design-unfolded-upright-split-zones-light.png");
-    draw(&zones, &LIGHT, font, &out);
-    println!("{}", out.display());
+    for (tag, th) in [("light", &LIGHT), ("dark", &DARK)] {
+        let out = out_dir.join(format!("design-{}-{tag}.png", current.name));
+        draw(&current, th, font, &out);
+        println!("{}", out.display());
+    }
 }
