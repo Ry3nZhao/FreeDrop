@@ -3,7 +3,8 @@
 //! (simplified); everything else comes from the frame's draw list.
 //!
 //! Usage: cargo run -p freedrop-keyboard --features render --bin kbd-render -- OUT_DIR
-//!          [--font FILE.ttf|ttc] [--dict LAYER.lex,LAYER.lex...]
+//!          [--font FILE.ttf|ttc] [--dict LAYER.lex,LAYER.lex...] [--design]
+//! --design draws the redesign proposal's mock-ups instead (src/bin/design/mock.rs).
 //! Without --dict a tiny built-in dictionary is used (enough for "nihao").
 
 use std::path::{Path, PathBuf};
@@ -12,6 +13,9 @@ use freedrop_keyboard::frame::{self, Frame, Op};
 use freedrop_keyboard::keyboard::{TOUCH_DOWN, TOUCH_UP};
 use freedrop_keyboard::layout::{Hinge, Rect};
 use freedrop_keyboard::{Keyboard, Window};
+#[path = "design/mock.rs"]
+mod design;
+
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 const CHARS: &str =
@@ -337,10 +341,12 @@ fn main() {
     let mut font_path = PathBuf::from("C:/Windows/Fonts/msyh.ttc");
     let mut dict: Option<Vec<PathBuf>> = None;
     let mut out_dir = None;
+    let mut design_only = false;
     while !args.is_empty() {
         let a = args.remove(0);
         match a.as_str() {
             "--font" => font_path = args.remove(0).into(),
+            "--design" => design_only = true,
             "--dict" => dict = Some(args.remove(0).split(',').map(PathBuf::from).collect()),
             _ => out_dir = Some(PathBuf::from(a)),
         }
@@ -348,6 +354,10 @@ fn main() {
     let out_dir = out_dir.expect("usage: kbd-render OUT_DIR [--font FILE] [--dict A.lex,B.lex]");
     std::fs::create_dir_all(&out_dir).unwrap();
     let font = std::fs::read(&font_path).unwrap_or_else(|e| panic!("{}: {e}", font_path.display()));
+    if design_only {
+        design::run(&out_dir, &font);
+        return;
+    }
     let tmp = std::env::temp_dir().join(format!("kbd-render-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let layers: Vec<PathBuf> = match dict {
