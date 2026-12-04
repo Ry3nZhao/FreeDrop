@@ -48,6 +48,13 @@ object ShizukuClip {
 
   private val sink = object : IClipSink.Stub() {
     override fun onClip(text: String?, sensitive: Boolean) {
+      val what = when {
+        !CoreState.clipboard -> "UNCHANGED, clipboard sync is off"
+        sensitive -> "SENSITIVE, marked sensitive, not read"
+        text.isNullOrEmpty() -> "EMPTY, no text"
+        else -> "SHARED, text, ${text.toByteArray().size} bytes"
+      }
+      Log.i(Native.TAG, "clipboard read (${ClipboardBridge.Source.SHIZUKU.label}): $what")
       if (CoreState.clipboard) ClipboardBridge.report(text, null, sensitive)
     }
   }

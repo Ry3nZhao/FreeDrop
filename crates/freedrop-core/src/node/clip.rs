@@ -334,8 +334,8 @@ async fn local_change(inner: &Arc<Inner>, change: LocalChange) {
                     return;
                 }
                 debug!(
-                    "local clipboard change: {} item(s), announcing to my devices",
-                    items.len()
+                    "local clipboard change {:?}: {items:?}, announcing to my devices",
+                    OfferId(id)
                 );
                 // A local copy replaces whatever another device offered.
                 clip.incoming = None;
@@ -432,14 +432,25 @@ pub(crate) fn announce_pending(inner: &Arc<Inner>) {
     for (peer, message) in targets {
         let inner = inner.clone();
         tokio::spawn(async move {
-            if let Err(err) = send_announce(&inner, peer, &message).await {
-                debug!("clipboard announcement to {} failed: {err}", peer.short());
-                // Let a later sighting of the device try again.
-                let mut clip = inner.clip_lock();
-                if let Some(outgoing) = clip.outgoing.as_mut()
-                    && outgoing.id == message.id
-                {
-                    outgoing.announced.remove(&peer);
+            match send_announce(&inner, peer, &message).await {
+                Ok(()) => debug!(
+                    "announced clipboard {:?} to {}",
+                    OfferId(message.id),
+                    peer.short()
+                ),
+                Err(err) => {
+                    debug!(
+                        "clipboard announcement {:?} to {} failed: {err}",
+                        OfferId(message.id),
+                        peer.short()
+                    );
+                    // Let a later sighting of the device try again.
+                    let mut clip = inner.clip_lock();
+                    if let Some(outgoing) = clip.outgoing.as_mut()
+                        && outgoing.id == message.id
+                    {
+                        outgoing.announced.remove(&peer);
+                    }
                 }
             }
         });
@@ -456,6 +467,7 @@ async fn send_announce(
         if !session.has_cap(caps::CLIPBOARD) {
             // The peer does not run clipboard sync right now; do not keep a
             // connection (and its stale capability list) around.
+            debug!("{} does not sync the clipboard right now", peer.short());
             drop_link(inner, &peer);
             return Ok(());
         }
@@ -555,10 +567,16 @@ pub(crate) async fn on_announce(inner: &Arc<Inner>, peer: DeviceId, message: Cli
 
     match action {
         Action::Withdraw(old) => {
+            debug!("clipboard offer {old:?} withdrawn by {}", peer.short());
             let _ = tokio::task::spawn_blocking(move || backend.withdraw(&old)).await;
         }
         Action::Offer(offer) => {
-            debug!("clipboard offer {:?} from {}", offer.id, peer.short());
+            debug!(
+                "clipboard offer {:?} from {}: {:?}",
+                offer.id,
+                peer.short(),
+                offer.kinds
+            );
             let placed = tokio::task::spawn_blocking(move || backend.offer(offer)).await;
             if !matches!(placed, Ok(Ok(()))) {
                 warn!("the clipboard backend could not take the remote offer");
@@ -634,7 +652,7 @@ async fn fetch(inner: &Arc<Inner>, id: OfferId, mime: &str) -> Result<Vec<u8>> {
     }
     let data = result?;
     debug!(
-        "fetched {} bytes of {mime} from {} in {:?}",
+        "fetched clipboard {id:?}: {} bytes of {mime} from {} in {:?}",
         data.len(),
         from.short(),
         started.elapsed()
