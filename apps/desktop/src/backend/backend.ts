@@ -6,6 +6,7 @@ import type {
   BackendEvents,
   ClipboardStatus,
   Device,
+  FeedbackDraft,
   PendingShare,
   Platform,
   SafeInsets,
@@ -13,6 +14,7 @@ import type {
   SystemTheme,
   Transfer,
   Unsubscribe,
+  UpdateStatus,
   VisibilityMode,
   VisibilityState,
 } from './types'
@@ -101,6 +103,20 @@ export interface Backend {
 
   /** Tells the shell which language the UI shows ("zh-CN" | "en") so native menus (tray) match. */
   setUiLocale(locale: string): Promise<void>
+
+  // --- updates (docs/UPDATER-DESIGN.md) ---------------------------------------------
+  updateStatus(): Promise<UpdateStatus>
+  /** `manual`: "check now" (ignores the daily interval and the switch). Progress arrives as update_status. */
+  updateCheck(manual: boolean): Promise<UpdateStatus>
+  updateDownload(): Promise<UpdateStatus>
+  /** Desktop: the app restarts (Windows: the installer takes over). Android: 'started' | 'needs_permission'. */
+  updateInstall(): Promise<string>
+  /** Do not remind me of this version (null: remind again). */
+  updateSkip(version: string | null): Promise<UpdateStatus>
+  /** "Report a problem": the prefilled issue (open it with openLink). */
+  feedbackDraft(): Promise<FeedbackDraft>
+  /** Opens one of the project's GitHub pages in the browser; other addresses are refused. */
+  openLink(url: string): Promise<void>
 
   // --- events ----------------------------------------------------------
   on<E extends BackendEventName>(

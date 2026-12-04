@@ -5,6 +5,7 @@ import type { BleMode, ClipboardStatus, LanguageSetting } from '../backend'
 import AndroidSetup from '../components/AndroidSetup.vue'
 import KeyboardSheet from '../components/KeyboardSheet.vue'
 import Toggle from '../components/Toggle.vue'
+import UpdateSection from '../components/UpdateSection.vue'
 import VisibilitySwitch from '../components/VisibilitySwitch.vue'
 import Icon from '../components/Icon.vue'
 import { useApp } from '../stores/app'
@@ -33,7 +34,7 @@ async function changeDir() {
   if (dir) await app.updateSettings({ downloadDir: dir })
 }
 
-const version = '1.1.0'
+const version = computed(() => app.update.value?.current ?? '')
 
 const bleModes: BleMode[] = ['off', 'window', 'always']
 const bleKey = { off: 'bleOff', window: 'bleWindow', always: 'bleAlways' } as const
@@ -259,8 +260,10 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
       </div>
     </section>
 
+    <UpdateSection />
+
     <p class="about faint">
-      FreeDrop · {{ t('settings.version', { version }) }}<br />
+      <template v-if="version">FreeDrop · {{ t('settings.version', { version }) }}<br /></template>
       <template v-if="app.backend.kind === 'mock'">{{ t('settings.backendMock') }}</template>
     </p>
   </div>

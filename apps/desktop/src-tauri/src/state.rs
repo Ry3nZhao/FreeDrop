@@ -20,11 +20,41 @@ pub struct UiPrefs {
     /// Seconds of silence after which a device seen over Bluetooth is dropped; 0 = never.
     #[serde(default)]
     pub ble_expiry: Option<u32>,
+    /// Check for updates once a day; absent until the user answered the first-start question.
+    #[serde(default)]
+    pub update_check: Option<bool>,
+    /// Download updates by themselves and install them when the app quits (desktop), or
+    /// download them on an unmetered network (Android).
+    #[serde(default)]
+    pub update_auto: bool,
+    /// Beta channel: prereleases too.
+    #[serde(default)]
+    pub update_beta: bool,
+    /// epoch ms of the last completed update check
+    #[serde(default)]
+    pub update_last_check: u64,
+    /// A version the user does not want to be reminded of.
+    #[serde(default)]
+    pub update_skip: Option<String>,
+    /// The version a notification was already shown for.
+    #[serde(default)]
+    pub update_notified: Option<String>,
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { language: "auto".into(), tray_hint_shown: false, ble: None, ble_expiry: None }
+        Self {
+            language: "auto".into(),
+            tray_hint_shown: false,
+            ble: None,
+            ble_expiry: None,
+            update_check: None,
+            update_auto: false,
+            update_beta: false,
+            update_last_check: 0,
+            update_skip: None,
+            update_notified: None,
+        }
     }
 }
 

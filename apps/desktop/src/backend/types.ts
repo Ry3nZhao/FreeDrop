@@ -91,6 +91,59 @@ export interface Settings {
   bleExpiry: number
   /** this platform has a Bluetooth backend (otherwise the setting is hidden) */
   bleSupported: boolean
+  /** check for updates once a day; null until the user answered the first-start question */
+  updateCheck: boolean | null
+  /** download updates by themselves (desktop: install them when the app quits) */
+  updateAuto: boolean
+  /** beta channel: GitHub prereleases too */
+  updateBeta: boolean
+}
+
+/** How this copy was installed: decides whether it can update itself. */
+export type InstallKind = 'nsis' | 'msi' | 'appimage' | 'deb' | 'rpm' | 'app' | 'apk' | 'none'
+
+export interface AvailableUpdate {
+  version: string
+  notes: string | null
+  /** RFC 3339 */
+  date: string | null
+  /** the release page on GitHub */
+  page: string
+  prerelease: boolean
+  /** bytes, when known */
+  size: number | null
+}
+
+/** The updater (src-tauri/src/update/mod.rs, docs/UPDATER-DESIGN.md). */
+export interface UpdateStatus {
+  /** this build has the updater key; otherwise there are no updates */
+  configured: boolean
+  current: string
+  channel: 'stable' | 'beta'
+  install: InstallKind
+  /** the app can install updates itself (otherwise: "download" opens the release page) */
+  canInstall: boolean
+  /** with automatic updates on, a downloaded update is installed when the app quits */
+  installsOnExit: boolean
+  /** first start: ask whether to check for updates */
+  ask: boolean
+  checking: boolean
+  /** epoch ms, 0 = never */
+  lastCheck: number
+  error: string | null
+  available: AvailableUpdate | null
+  skipped: string | null
+  phase: 'idle' | 'downloading' | 'ready' | 'installing' | 'failed'
+  /** 0..1 while downloading, when the size is known */
+  progress: number | null
+}
+
+/** "Report a problem": the prefilled GitHub issue and what it contains (already redacted). */
+export interface FeedbackDraft {
+  url: string
+  version: string
+  system: string
+  logs: string
 }
 
 /** State of the shared clipboard engine (polled while the settings page is open). */
@@ -249,6 +302,7 @@ export interface BackendEvents {
   android_insets: SafeInsets
   /** Android: a page should be opened (fetch which with android.takeOpen). */
   android_open: undefined
+  update_status: UpdateStatus
 }
 
 export type BackendEventName = keyof BackendEvents

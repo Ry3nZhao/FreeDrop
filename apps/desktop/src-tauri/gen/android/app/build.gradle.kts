@@ -39,8 +39,10 @@ android {
             }
         }
         getByName("release") {
+            // R8 off until the release build has been tested with it: classes reached only by
+            // name (JNI from Rust, Tauri's generated plugins, Shizuku) would need keep rules.
             optimization {
-               enable = true
+               enable = false
             }
             proguardFiles(
                 *fileTree(".") {

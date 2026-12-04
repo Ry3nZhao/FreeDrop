@@ -8,6 +8,7 @@ import {
   type BackendEvents,
   type ClipboardStatus,
   type Device,
+  type FeedbackDraft,
   type ImeConfig,
   type PairingState,
   type PendingShare,
@@ -17,6 +18,7 @@ import {
   type Transfer,
   type TransferItem,
   type Unsubscribe,
+  type UpdateStatus,
   type VisibilityMode,
   type VisibilityState,
 } from './types'
@@ -87,6 +89,9 @@ function loadSettings(): Settings {
     ble: 'off',
     bleExpiry: 30,
     bleSupported: true,
+    updateCheck: null,
+    updateAuto: false,
+    updateBeta: false,
   }
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
@@ -199,6 +204,22 @@ export class MockBackend implements Backend {
   private resumeAt = new Map<string, number>()
   private pairedCounter = 0
   private clipboardLastSync: number | null = null
+  private updateState: UpdateStatus = {
+    configured: true,
+    current: '1.1.0',
+    channel: 'stable',
+    install: 'nsis',
+    canInstall: true,
+    installsOnExit: true,
+    ask: true,
+    checking: false,
+    lastCheck: 0,
+    error: null,
+    available: null,
+    skipped: null,
+    phase: 'idle',
+    progress: null,
+  }
   readonly demo: DemoControls
 
   constructor() {
@@ -647,6 +668,78 @@ export class MockBackend implements Backend {
 
   async setUiLocale() {
     /* nothing native to update in the mock */
+  }
+
+  // ------------------------------------------------------------------ updates (simulated)
+
+  private setUpdate(patch: Partial<UpdateStatus>) {
+    this.updateState = {
+      ...this.updateState,
+      ...patch,
+      channel: this.settings.updateBeta ? 'beta' : 'stable',
+      ask: this.settings.updateCheck === null,
+    }
+    this.emit('update_status', { ...this.updateState })
+    return { ...this.updateState }
+  }
+
+  async updateStatus() {
+    return this.setUpdate({})
+  }
+
+  async updateCheck(manual: boolean) {
+    if (!manual && this.settings.updateCheck !== true) return this.setUpdate({})
+    this.setUpdate({ checking: true, error: null })
+    await new Promise((r) => setTimeout(r, 900))
+    const version = this.settings.updateBeta ? '1.2.0-pre.1' : '1.2.0'
+    return this.setUpdate({
+      checking: false,
+      lastCheck: Date.now(),
+      available: {
+        version,
+        notes: 'Demo: an update found by the mock backend.',
+        date: new Date().toISOString(),
+        page: `https://github.com/Ry3nZhao/FreeDrop/releases/tag/v${version}`,
+        prerelease: this.settings.updateBeta,
+        size: 9_400_000,
+      },
+    })
+  }
+
+  async updateDownload() {
+    this.setUpdate({ phase: 'downloading', progress: 0 })
+    for (let i = 1; i <= 10; i++) {
+      await new Promise((r) => setTimeout(r, 200))
+      this.setUpdate({ progress: i / 10 })
+    }
+    return this.setUpdate({ phase: 'ready', progress: null })
+  }
+
+  async updateInstall() {
+    this.setUpdate({ phase: 'installing' })
+    setTimeout(() => this.setUpdate({ phase: 'ready' }), 1500)
+    return 'started'
+  }
+
+  async updateSkip(version: string | null) {
+    return this.setUpdate({ skipped: version })
+  }
+
+  async feedbackDraft(): Promise<FeedbackDraft> {
+    const version = `${this.updateState.current} (${this.updateState.channel} channel, ${this.updateState.install})`
+    const system = 'Demo browser'
+    const logs = 'visibility: Mine\ndevices: 2 online, 3 paired\nupdate check: never'
+    const q = (v: string) => encodeURIComponent(v)
+    return {
+      url: `https://github.com/Ry3nZhao/FreeDrop/issues/new?template=bug_report.yml&version=${q(version)}&devices=${q(system)}&logs=${q(logs)}`,
+      version,
+      system,
+      logs,
+    }
+  }
+
+  async openLink(url: string) {
+    window.open(url, '_blank', 'noopener')
   }
 
   // ------------------------------------------------------------------ pickers

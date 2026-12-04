@@ -9,9 +9,12 @@
 //!             get_visibility, set_visibility, pairing_start, pairing_join, pairing_cancel,
 //!             get_settings, set_settings, set_ui_locale, get_clipboard_status,
 //!             get_platform, get_system_theme, android_call,
-//!             ime_get_config, ime_set_config, ime_clear_learned
+//!             ime_get_config, ime_set_config, ime_clear_learned,
+//!             update_status, update_check, update_download, update_install, update_skip,
+//!             feedback_draft, open_link
 //!   events:   devices_changed, transfer_updated, incoming_request, pairing_state,
 //!             visibility_changed          (emitted by events.rs)
+//!             update_status               (emitted by update/mod.rs)
 
 use std::path::PathBuf;
 
@@ -217,6 +220,12 @@ pub struct UiSettings {
     ble_expiry: u32,
     /// this platform has a Bluetooth backend
     ble_supported: bool,
+    /// check for updates once a day; null until the user answered the first-start question
+    update_check: Option<bool>,
+    /// download updates by themselves (desktop: and install them when the app quits)
+    update_auto: bool,
+    /// beta channel: prereleases too
+    update_beta: bool,
 }
 
 #[cfg(desktop)]
@@ -245,6 +254,7 @@ fn set_autostart(_app: &AppHandle, _enabled: bool) -> CmdResult<()> {
 
 fn merged_settings(app: &AppHandle, state: &AppState) -> UiSettings {
     let core: Settings = state.node.get_settings();
+    let prefs = state.prefs.lock().unwrap().clone();
     UiSettings {
         device_name: core.device_name,
         // Android: the core's directory is only a staging area; the user sees the shared collections.
@@ -253,11 +263,14 @@ fn merged_settings(app: &AppHandle, state: &AppState) -> UiSettings {
         #[cfg(not(target_os = "android"))]
         download_dir: core.download_dir.to_string_lossy().into_owned(),
         clipboard_sync: core.clipboard_sync,
-        language: state.prefs.lock().unwrap().language.clone(),
+        language: prefs.language.clone(),
         autostart: autostart_enabled(app),
         ble: crate::ble::mode(),
         ble_expiry: crate::ble::expiry(),
         ble_supported: crate::ble::supported(),
+        update_check: prefs.update_check,
+        update_auto: prefs.update_auto,
+        update_beta: prefs.update_beta,
     }
 }
 
@@ -325,6 +338,28 @@ pub async fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: Val
         if let Some(seconds) = ble_expiry {
             crate::ble::set_expiry(seconds);
         }
+    }
+    // Updates: kept in ui.json; a change of what to look for checks again.
+    let update_check = patch.get("updateCheck").and_then(Value::as_bool);
+    let update_auto = patch.get("updateAuto").and_then(Value::as_bool);
+    let update_beta = patch.get("updateBeta").and_then(Value::as_bool);
+    if update_check.is_some() || update_auto.is_some() || update_beta.is_some() {
+        let channel_changed = {
+            let mut prefs = state.prefs.lock().unwrap();
+            let before = prefs.update_beta;
+            if let Some(on) = update_check {
+                prefs.update_check = Some(on);
+            }
+            if let Some(on) = update_auto {
+                prefs.update_auto = on;
+            }
+            if let Some(on) = update_beta {
+                prefs.update_beta = on;
+            }
+            before != prefs.update_beta
+        };
+        state.save_prefs().map_err(|e| CmdError::new("storage", e.to_string()))?;
+        crate::update::settings_changed(&app, channel_changed);
     }
     Ok(merged_settings(&app, &state))
 }
@@ -453,4 +488,68 @@ pub fn ime_clear_learned() -> CmdResult<()> {
     }
     #[cfg(not(target_os = "android"))]
     Err(CmdError::new("invalid_state", "only available on Android"))
+}
+
+// ---------------------------------------------------------------------------- updates
+
+fn update_error(e: String) -> CmdError {
+    CmdError::new(if e == "busy" { "update_busy" } else { "update" }, e)
+}
+
+#[tauri::command]
+pub fn update_status(app: AppHandle) -> crate::update::UpdateStatus {
+    crate::update::status(&app)
+}
+
+/// `manual`: the user pressed "check now" (ignores the daily interval and the switch).
+#[tauri::command]
+pub async fn update_check(app: AppHandle, manual: bool) -> CmdResult<crate::update::UpdateStatus> {
+    crate::update::check(app, manual).await.map_err(update_error)
+}
+
+#[tauri::command]
+pub async fn update_download(app: AppHandle) -> CmdResult<crate::update::UpdateStatus> {
+    crate::update::download(app, false).await.map_err(update_error)
+}
+
+/// Desktop: does not return on Windows (the installer takes over) and restarts the app on Linux.
+/// Android: "started" (the system asks to confirm) or "needs_permission" (the page for
+/// "install unknown apps" was opened).
+#[tauri::command]
+pub async fn update_install(app: AppHandle) -> CmdResult<String> {
+    crate::update::install(app).await.map_err(update_error)
+}
+
+/// `version`: do not remind me of this version (null: remind again).
+#[tauri::command]
+pub fn update_skip(app: AppHandle, version: Option<String>) -> crate::update::UpdateStatus {
+    crate::update::skip(&app, version)
+}
+
+#[tauri::command]
+pub async fn feedback_draft(app: AppHandle) -> crate::feedback::FeedbackDraft {
+    crate::feedback::draft(&app).await
+}
+
+/// Opens a page of this project on GitHub in the browser (release notes, the prefilled issue).
+/// Other addresses are refused.
+#[tauri::command]
+pub async fn open_link(app: AppHandle, url: String) -> CmdResult<()> {
+    let allowed = format!("https://github.com/{}/", crate::update::verify::REPO);
+    if !url.starts_with(&allowed) {
+        return Err(CmdError::new("invalid_input", "only this project's GitHub pages can be opened"));
+    }
+    #[cfg(desktop)]
+    {
+        app.opener().open_url(url, None::<&str>).map_err(|e| CmdError::new("io", e.to_string()))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(move || crate::android::call("open_url", &url))
+            .await
+            .map_err(|e| CmdError::new("io", e.to_string()))?
+            .map(drop)
+            .map_err(|e| CmdError::new("io", e))
+    }
 }

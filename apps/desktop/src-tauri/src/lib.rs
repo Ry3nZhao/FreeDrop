@@ -6,12 +6,14 @@ mod ble;
 mod commands;
 mod error;
 mod events;
+mod feedback;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
 mod model;
 mod state;
 #[cfg(desktop)]
 mod tray;
+mod update;
 #[cfg(windows)]
 mod win_theme;
 
@@ -133,6 +135,8 @@ pub fn run() {
             Some(vec!["--minimized"]),
         ));
         builder = builder.plugin(tauri_plugin_notification::init()).plugin(tauri_plugin_opener::init());
+        // Installs updates from the verified manifest only (src/update); no JS access.
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     let app = builder
@@ -164,6 +168,13 @@ pub fn run() {
             commands::ime_get_config,
             commands::ime_set_config,
             commands::ime_clear_learned,
+            commands::update_status,
+            commands::update_check,
+            commands::update_download,
+            commands::update_install,
+            commands::update_skip,
+            commands::feedback_draft,
+            commands::open_link,
         ])
         .setup(|app| {
             let state = match start_core(app) {
@@ -180,7 +191,10 @@ pub fn run() {
             };
             let node = state.node.clone();
             app.manage(state);
+            app.manage(update::UpdateState::default());
             events::spawn(app.handle().clone(), node);
+            #[cfg(desktop)]
+            update::spawn_scheduler(app.handle().clone());
 
             #[cfg(desktop)]
             {
@@ -244,6 +258,8 @@ pub fn run() {
             if let Some(state) = app.try_state::<AppState>() {
                 let node = state.node.clone();
                 tauri::async_runtime::block_on(async move { node.shutdown().await });
+                // "Automatic updates": a downloaded update goes in now (NSIS, AppImage).
+                update::install_on_exit(app);
             }
             #[cfg(not(desktop))]
             let _ = app;

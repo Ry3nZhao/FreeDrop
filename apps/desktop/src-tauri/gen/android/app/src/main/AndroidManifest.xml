@@ -44,6 +44,11 @@
     <!-- Lets the app show the system dialog "allow FreeDrop to ignore battery optimisation". -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Updates without an app store (docs/UPDATER-DESIGN.md, section 3): hands a downloaded and
+         verified APK to the system installer, which asks the user. "Install unknown apps" stays
+         the user's own switch in system settings. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- The keyboard's voice input, after the user taps its voice button: the system's
          speech recognition service hears the audio, FreeDrop never stores or sends it. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -129,6 +134,21 @@
         <receiver
             android:name=".ActionReceiver"
             android:exported="false" />
+
+        <!-- The system installer's answer for an update (Updater.kt). -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
+
+        <!-- After an update: bring the background service back. Only the system sends this
+             protected broadcast. -->
+        <receiver
+            android:name=".PackageReplacedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Lazily serves images of remote clipboard offers; pasting apps get a per-URI grant. -->
         <provider

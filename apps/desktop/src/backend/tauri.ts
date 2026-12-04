@@ -9,6 +9,7 @@ import type {
   BackendEvents,
   ClipboardStatus,
   Device,
+  FeedbackDraft,
   ImeConfig,
   PendingShare,
   Platform,
@@ -17,6 +18,7 @@ import type {
   SystemTheme,
   Transfer,
   Unsubscribe,
+  UpdateStatus,
   VisibilityMode,
   VisibilityState,
 } from './types'
@@ -80,6 +82,14 @@ export class TauriBackend implements Backend {
   getClipboardStatus = () => invoke<ClipboardStatus>('get_clipboard_status')
 
   setUiLocale = (locale: string) => invoke<void>('set_ui_locale', { locale })
+
+  updateStatus = () => invoke<UpdateStatus>('update_status')
+  updateCheck = (manual: boolean) => invoke<UpdateStatus>('update_check', { manual })
+  updateDownload = () => invoke<UpdateStatus>('update_download')
+  updateInstall = () => invoke<string>('update_install')
+  updateSkip = (version: string | null) => invoke<UpdateStatus>('update_skip', { version })
+  feedbackDraft = () => invoke<FeedbackDraft>('feedback_draft')
+  openLink = (url: string) => invoke<void>('open_link', { url })
 
   async pickFiles(): Promise<string[]> {
     const res = await open({ multiple: true, directory: false })

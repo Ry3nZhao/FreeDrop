@@ -104,6 +104,16 @@ object Native {
       "wifi.host" -> WifiLink.host(payload)
       "wifi.join" -> WifiLink.join(payload)
       "wifi.release" -> WifiLink.release()
+      "update.device" -> Updater.device(app)
+      "update.fetch" -> Updater.fetch(app, payload)
+      "update.download" -> Updater.download(app, payload)
+      "update.inspect" -> Updater.inspect(app, payload)
+      "update.install" -> Updater.install(app, payload)
+      "update.discard" -> Updater.discard(app, payload).let { "" }
+      "update.notify" -> Updater.notify(app, payload).let { "" }
+      "open_url" -> Updater.openUrl(app, payload).let { "" }
+      "diag.device" -> Updater.deviceLine()
+      "diag.log" -> Updater.recentLog()
       "ui.status" -> Ui.status(app).toString()
       "ui.action" -> Ui.action(payload).let { "" }
       "ui.take_share" -> ShareInbox.take()

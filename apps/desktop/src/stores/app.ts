@@ -10,6 +10,7 @@ import type {
   SafeInsets,
   Settings,
   Transfer,
+  UpdateStatus,
   VisibilityMode,
   VisibilityState,
 } from '../backend'
@@ -58,6 +59,8 @@ function createApp(backend: Backend) {
   const androidStatus = ref<AndroidStatus | null>(null)
   /** Android: a page the app was opened for ('ime': the keyboard's settings), until shown. */
   const openPage = ref<string | null>(null)
+  /** The updater (docs/UPDATER-DESIGN.md). */
+  const update = ref<UpdateStatus | null>(null)
 
   /** Incoming requests that still need a decision, oldest first. */
   const incomingQueue = ref<string[]>([])
@@ -262,6 +265,61 @@ function createApp(backend: Backend) {
     await Promise.all([refreshAndroid(), takeShare(), takeOpen()])
   }
 
+  // ---------------------------------------------------------------- updates
+
+  /** A newer version the user has not chosen to skip: badge on the settings tab. */
+  const updateBadge = computed(() => {
+    const u = update.value
+    return !!u?.available && u.skipped !== u.available.version
+  })
+
+  async function refreshUpdate() {
+    try {
+      update.value = await backend.updateStatus()
+    } catch {
+      /* informational */
+    }
+  }
+
+  async function checkUpdate() {
+    const s = await guarded(() => backend.updateCheck(true))
+    if (s) update.value = s
+  }
+
+  async function downloadUpdate() {
+    const s = await guarded(() => backend.updateDownload())
+    if (s) update.value = s
+  }
+
+  async function installUpdate() {
+    const answer = await guarded(() => backend.updateInstall())
+    if (answer === 'needs_permission') notify(i18n.global.t('update.needsPermission'))
+  }
+
+  async function skipUpdate(version: string | null) {
+    const s = await guarded(() => backend.updateSkip(version))
+    if (s) update.value = s
+  }
+
+  /** First-start question: check for updates or not. */
+  async function answerUpdateAsk(check: boolean) {
+    await updateSettings({ updateCheck: check })
+    await refreshUpdate()
+  }
+
+  async function initUpdates() {
+    backend.on('update_status', (s) => (update.value = s))
+    await refreshUpdate()
+    // Android checks when the app comes to the front (desktop checks on its own schedule).
+    if (isAndroid.value) {
+      const maybeCheck = () => void backend.updateCheck(false).then((s) => (update.value = s)).catch(() => {})
+      maybeCheck()
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') maybeCheck()
+      })
+    }
+  }
+
   // ---------------------------------------------------------------- lifecycle
 
   async function init() {
@@ -291,6 +349,7 @@ function createApp(backend: Backend) {
     applyLanguage(st.language)
     void backend.setUiLocale(resolveLocale(st.language)).catch(() => {})
     ready.value = true
+    void initUpdates()
 
     // No file drag & drop on a phone.
     if (!isAndroid.value) installFileDrop({
@@ -306,7 +365,7 @@ function createApp(backend: Backend) {
     backend,
     // state
     self, devices, myDevices, transfers, visibility, settings, pairing, ready, now,
-    platform, isAndroid, share, androidStatus, openPage,
+    platform, isAndroid, share, androidStatus, openPage, update, updateBadge,
     incomingQueue, receiveToasts, infoToasts, drag,
     // derived
     nearbyMine, nearbyOthers, currentIncoming, incomingBacklog,
@@ -317,6 +376,7 @@ function createApp(backend: Backend) {
     setVisibility, updateSettings,
     pairingStart, pairingJoin, pairingCancel, removeDevice,
     refreshAndroid, androidAction, sendShare,
+    refreshUpdate, checkUpdate, downloadUpdate, installUpdate, skipUpdate, answerUpdateAsk,
   }
 }
 
