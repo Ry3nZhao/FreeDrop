@@ -1,6 +1,6 @@
 [package]
 name = "freedrop-desktop"
-version = "1.0.0"
+version = "1.1.0"
 description = "FreeDrop app shell (Tauri 2): Windows, macOS, Linux and Android"
 edition = "2021"
 publish = false
