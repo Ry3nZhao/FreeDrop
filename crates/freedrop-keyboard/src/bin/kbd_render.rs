@@ -227,7 +227,7 @@ fn render(
     let font = fontdue::Font::from_bytes(font, fontdue::FontSettings::default()).expect("font");
     let mut pm = Pixmap::new(win.width as u32, win.height as u32).unwrap();
     // The app behind the keyboard.
-    pm.fill(color(if win.night { 0xFF2A2A28 } else { 0xFFE9E7E1 }));
+    pm.fill(color(if win.night { 0xFF0B0B0C } else { 0xFFF4F4F6 }));
     let oy = if layout.full_window {
         layout.y
     } else {
@@ -240,7 +240,7 @@ fn render(
         oy,
     };
     let pal = &frame.palette;
-    let (bg, ink, faint, stroke, acc) = (pal[0], pal[4], pal[5], pal[6], pal[7]);
+    let (bg, ink, faint, key, bar_bg) = (pal[0], pal[4], pal[5], pal[1], pal[9]);
     let d = win.density;
     if let Some(p) = round_rect(
         [0.0, 0.0, layout.width, layout.height],
@@ -248,15 +248,12 @@ fn render(
     ) {
         c.fill_path(&p, bg);
     }
-    // The candidate bar, as the shell draws it.
+    // The candidate bar, as the shell draws it: its own background, no rules.
     let bar_h = layout.bar_height;
-    c.op(&Op::Line {
-        x1: 0.0,
-        y1: bar_h - 0.5 * d,
-        x2: layout.width,
-        y2: bar_h - 0.5 * d,
-        width: d,
-        color: stroke,
+    c.op(&Op::FillRect {
+        r: [0.0, 0.0, layout.width, bar_h],
+        radius: 0.0,
+        color: bar_bg,
     });
     let (span_l, span_r) = layout
         .bar_spans
@@ -293,37 +290,24 @@ fn render(
             if x + w > span_r - 44.0 * d {
                 break;
             }
-            c.text(x + w / 2.0, bar_h / 2.0, 18.0 * d, 0.0, ink, false, s);
             if i == 0 && bar.mode == frame::BAR_CANDIDATES {
-                let cx = x + w / 2.0;
+                // The first candidate (what Space types) sits on a key-coloured pill.
                 c.op(&Op::FillRect {
-                    r: [
-                        cx - tw / 2.0,
-                        bar_h - 7.0 * d,
-                        cx + tw / 2.0,
-                        bar_h - 5.0 * d,
-                    ],
-                    radius: d,
-                    color: acc,
+                    r: [x + 2.0 * d, 6.0 * d, x + w - 2.0 * d, bar_h - 6.0 * d],
+                    radius: 6.0 * d,
+                    color: key,
                 });
                 if bar.corrected {
                     c.op(&Op::Circle {
-                        cx: cx + tw / 2.0 + 5.0 * d,
-                        cy: 9.0 * d,
-                        r: 2.5 * d,
+                        cx: x + w - 9.0 * d,
+                        cy: 11.0 * d,
+                        r: 2.0 * d,
                         width: 0.0,
-                        color: acc,
+                        color: faint,
                     });
                 }
             }
-            c.op(&Op::Line {
-                x1: x + w,
-                y1: bar_h * 0.3,
-                x2: x + w,
-                y2: bar_h * 0.7,
-                width: d,
-                color: stroke,
-            });
+            c.text(x + w / 2.0, bar_h / 2.0, 18.0 * d, 0.0, ink, false, s);
             x += w;
         }
     }

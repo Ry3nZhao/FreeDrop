@@ -1,51 +1,64 @@
 //! What the key area looks like, as a draw list for the shell (docs/IME-BRIDGE.md, 4.5).
 //!
-//! Look: the FreeDrop paper-and-teal palette, 1 dp strokes, no shadows or gradients; function keys
-//! are drawn shapes rather than words. The candidate bar is drawn by the shell with the same palette.
+//! Look (docs/IME-DESIGN.md, section 10): a plain grey board, solid rounded keys with a faint bottom
+//! shadow and no outlines; letter keys light, function keys a step darker; one accent colour, used
+//! only for an active state (Shift locked, Enter showing an action). Function keys are drawn shapes
+//! rather than words. The candidate bar is drawn by the shell with the same palette, set apart from
+//! the keys only by its own background colour.
 
 use crate::frame::Op;
 use crate::layout::{Form, Key, KeyKind, Page, Plan, Rect};
 use crate::strings::Lang;
 
-/// Colours in the order of the frame's palette.
+/// The keyboard theme: colours in the order of the frame's palette (docs/IME-BRIDGE.md, 4.5).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
+    /// The board behind the keys.
     pub bg: u32,
+    /// Letter, digit, symbol and space keys.
     pub key: u32,
+    /// Function keys (Shift, Delete, 123, language, Enter without an action).
     pub func: u32,
+    /// A pressed letter key (a pressed function key turns `key`).
     pub pressed: u32,
     pub ink: u32,
     pub faint: u32,
-    pub stroke: u32,
+    /// The thin shadow under each key.
+    pub shadow: u32,
+    /// The one accent colour, for an active state only.
     pub acc: u32,
     pub acc_fg: u32,
+    /// The candidate bar's background.
+    pub bar: u32,
 }
 
 impl Palette {
     pub fn new(night: bool) -> Palette {
         if night {
             Palette {
-                bg: 0xFF141413,
-                key: 0xFF22211F,
-                func: 0xFF1B1A18,
-                pressed: 0xFF2E2D2A,
-                ink: 0xFFEEECE6,
-                faint: 0x99EEECE6,
-                stroke: 0x33EEECE6,
-                acc: 0xFF2DD4BF,
-                acc_fg: 0xFF0B1F1D,
+                bg: 0xFF1F1F21,
+                key: 0xFF5C5C60,
+                func: 0xFF3D3D40,
+                pressed: 0xFF7A7A7F,
+                ink: 0xFFFFFFFF,
+                faint: 0x99FFFFFF,
+                shadow: 0x99000000,
+                acc: 0xFF2E7CF6,
+                acc_fg: 0xFFFFFFFF,
+                bar: 0xFF2A2A2D,
             }
         } else {
             Palette {
-                bg: 0xFFFBFAF7,
-                key: 0xFFFFFFFF,
-                func: 0xFFF3F1EB,
-                pressed: 0xFFE6E3DA,
-                ink: 0xFF1C1B18,
-                faint: 0x991C1B18,
-                stroke: 0x261C1B18,
-                acc: 0xFF0F766E,
+                bg: 0xFFD2D5DB,
+                key: 0xFFFEFEFE,
+                func: 0xFFABB0BA,
+                pressed: 0xFFBCC0C8,
+                ink: 0xFF111113,
+                faint: 0x8C111113,
+                shadow: 0x59585A60,
+                acc: 0xFF1F6FEB,
                 acc_fg: 0xFFFFFFFF,
+                bar: 0xFFDEE0E5,
             }
         }
     }
@@ -58,9 +71,10 @@ impl Palette {
             self.pressed,
             self.ink,
             self.faint,
-            self.stroke,
+            self.shadow,
             self.acc,
             self.acc_fg,
+            self.bar,
         ]
     }
 }
@@ -127,13 +141,10 @@ impl Pen {
             color,
         });
     }
-    fn stroke(&mut self, r: Rect, radius: f32, width: f32, color: u32) {
-        self.ops.push(Op::StrokeRect {
-            r: r4(&r),
-            radius,
-            width,
-            color,
-        });
+    /// A solid key face with its thin shadow `drop` px below it.
+    fn key(&mut self, r: Rect, radius: f32, drop: f32, face: u32, shadow: u32) {
+        self.fill(Rect::new(r.l, r.t + drop, r.r, r.b + drop), radius, shadow);
+        self.fill(r, radius, face);
     }
     #[allow(clippy::too_many_arguments)]
     fn text(
@@ -217,19 +228,6 @@ pub fn draw(s: &Scene) -> Vec<Op> {
     let mut p = Pen { ops: Vec::new() };
     let d = s.dp;
     let plan = s.plan;
-    if matches!(plan.form, Form::Floating | Form::Centered) {
-        p.stroke(
-            Rect::new(
-                0.5 * d,
-                0.5 * d,
-                plan.width - 0.5 * d,
-                plan.height - 0.5 * d,
-            ),
-            10.0 * d,
-            d,
-            s.pal.stroke,
-        );
-    }
     if let Some(c) = &s.clip {
         draw_clip(&mut p, s, c);
     } else if !s.expanded {
@@ -267,7 +265,10 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
     let pal = &s.pal;
     let b = k.rect;
     let enter_action = *k.kind() == KeyKind::Enter && s.enter_label.is_some();
-    let fill = if s.pressed == Some(i) {
+    let pressed = s.pressed == Some(i);
+    let fill = if pressed && is_func(k) {
+        pal.key
+    } else if pressed {
         pal.pressed
     } else if enter_action {
         pal.acc
@@ -278,13 +279,7 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
     } else {
         pal.key
     };
-    p.fill(b, 5.0 * d, fill);
-    p.stroke(
-        b,
-        5.0 * d,
-        d,
-        if enter_action { pal.acc } else { pal.stroke },
-    );
+    p.key(b, 5.0 * d, d, fill, pal.shadow);
     if s.cursor_mode {
         return;
     }
@@ -303,9 +298,9 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
         KeyKind::Space => p.text(
             b.cx(),
             b.cy(),
-            13.0 * s.sp,
+            14.0 * s.sp,
             max_w,
-            pal.faint,
+            ink,
             false,
             s.lang.space(s.chinese),
         ),
@@ -360,10 +355,11 @@ fn draw_shift(p: &mut Pen, s: &Scene, b: &Rect) {
         (cx - z * 0.45, cy),
         (cx - z, cy),
     ];
-    if s.shift != Shift::Off {
-        p.path(s.pal.acc, 0.0, &pts, true);
-    } else {
-        p.path(s.pal.ink, glyph_width(s), &pts, true);
+    // Off: an outline. Once: filled. Locked: filled in the accent colour, underlined.
+    match s.shift {
+        Shift::Off => p.path(s.pal.ink, glyph_width(s), &pts, true),
+        Shift::Once => p.path(s.pal.ink, 0.0, &pts, true),
+        Shift::Lock => p.path(s.pal.acc, 0.0, &pts, true),
     }
     if s.shift == Shift::Lock {
         p.line(
@@ -460,8 +456,7 @@ fn draw_clip(p: &mut Pen, s: &Scene, c: &ClipScene) {
         } else {
             pal.key
         };
-        p.fill(r.rect, 8.0 * d, fill);
-        p.stroke(r.rect, 8.0 * d, d, pal.stroke);
+        p.key(r.rect, 8.0 * d, d, fill, pal.shadow);
         if r.button {
             p.text(
                 r.rect.cx(),
@@ -508,8 +503,7 @@ fn draw_preview(p: &mut Pen, s: &Scene, k: &Key, text: &str, accent: bool) {
     let bottom = b.t - 4.0 * d;
     let l = (b.cx() - w / 2.0).clamp(2.0 * d, (s.plan.width - w - 2.0 * d).max(2.0 * d));
     let r = Rect::new(l, bottom - h, l + w, bottom);
-    p.fill(r, 8.0 * d, s.pal.key);
-    p.stroke(r, 8.0 * d, d, s.pal.stroke);
+    p.key(r, 8.0 * d, d, s.pal.key, s.pal.shadow);
     p.text(
         r.cx(),
         r.cy(),

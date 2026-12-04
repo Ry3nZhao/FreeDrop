@@ -41,7 +41,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
       field = v
       invalidate()
     }
-  private var palette = IntArray(9) { if (it == 0) 0xFFFBFAF7.toInt() else 0xFF1C1B18.toInt() }
+  private var palette = IntArray(10) { if (it == 0 || it == 9) 0xFFD2D5DB.toInt() else 0xFF111113.toInt() }
   private var ops: ByteBuffer? = null
 
   fun setDrawList(p: IntArray, list: ByteBuffer) {
@@ -53,7 +53,9 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
   private val bg get() = palette[0]
   private val ink get() = palette[4]
   private val faint get() = palette[5]
-  private val stroke get() = palette[6]
+  private val keyColor get() = palette[1]
+  /** The candidate bar's own background (palette entry 9). */
+  private val barBg get() = palette.getOrElse(9) { bg }
   private val accent get() = palette[7]
 
   private val d = resources.displayMetrics.density
@@ -195,12 +197,10 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     val top = l.barTop
     val h = l.barHeight
     val bottom = top + h
-    // The core's draw list leaves the bar empty; paint its background and bottom rule.
-    fill.color = bg
+    // The core's draw list leaves the bar empty; paint its background (no rules or separators:
+    // the bar and the keys differ only in their background colour).
+    fill.color = barBg
     canvas.drawRect(0f, top, l.width, bottom, fill)
-    line.strokeWidth = d
-    line.color = stroke
-    canvas.drawLine(0f, bottom - 0.5f * d, l.width, bottom - 0.5f * d, line)
     val b = bar ?: return
     val spans = barSpans(l)
     if (b.mode == Bar.IDLE || b.items.isEmpty()) {
@@ -233,18 +233,19 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         if (x + w > gapL && x < gapR) x = gapR + 4 * d
       }
       if (x <= right && x + w >= spanL) {
+        if (i == 0 && b.mode == Bar.CANDIDATES) {
+          // What Space types sits on a key-coloured pill; a correction gets a small faint dot.
+          fill.color = keyColor
+          rect.set(x + 2 * d, top + 6 * d, x + w - 2 * d, bottom - 6 * d)
+          canvas.drawRoundRect(rect, 6 * d, 6 * d, fill)
+          if (b.corrected) {
+            fill.color = faint
+            canvas.drawCircle(x + w - 9 * d, top + 11 * d, 2f * d, fill)
+          }
+        }
         text.color = ink
         canvas.drawText(s, x + w / 2, ty, text)
-        if (i == 0 && b.mode == Bar.CANDIDATES) {
-          fill.color = accent
-          val tw = text.measureText(s)
-          rect.set(x + w / 2 - tw / 2, bottom - 7 * d, x + w / 2 + tw / 2, bottom - 5 * d)
-          canvas.drawRoundRect(rect, d, d, fill)
-          if (b.corrected) canvas.drawCircle(x + w / 2 + tw / 2 + 5 * d, top + 9 * d, 2.5f * d, fill)
-        }
         barHits += RectF(x, top, x + w, bottom) to i
-        line.color = stroke
-        canvas.drawLine(x + w, top + h * 0.3f, x + w, top + h * 0.7f, line)
       }
       x += w
     }
@@ -253,8 +254,6 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     if (b.expandable) {
       val r = RectF(right, top, spanR, bottom)
       expandHit = r
-      line.color = stroke
-      canvas.drawLine(right, top + h * 0.25f, right, top + h * 0.75f, line)
       chevron(canvas, r.centerX(), r.centerY(), b.expanded)
     }
   }
@@ -344,15 +343,12 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
       }
       w = min(w, maxX - x)
       if (y + cellH >= top && y <= bottom) {
-        line.color = stroke
-        canvas.drawLine(x + w, y + cellH * 0.3f, x + w, y + cellH * 0.7f, line)
-        canvas.drawText(s, x + w / 2, y + cellH / 2 - (text.descent() + text.ascent()) / 2, text)
         if (i == 0) {
-          fill.color = accent
-          val tw = text.measureText(s)
-          rect.set(x + w / 2 - tw / 2, y + cellH - 8 * d, x + w / 2 + tw / 2, y + cellH - 6 * d)
-          canvas.drawRoundRect(rect, d, d, fill)
+          fill.color = keyColor
+          rect.set(x + 2 * d, y + 5 * d, x + w - 2 * d, y + cellH - 5 * d)
+          canvas.drawRoundRect(rect, 6 * d, 6 * d, fill)
         }
+        canvas.drawText(s, x + w / 2, y + cellH / 2 - (text.descent() + text.ascent()) / 2, text)
         panelHits += RectF(x, y, x + w, y + cellH) to i
       }
       x += w

@@ -3,7 +3,7 @@
 //! reads it back ([`Frame::parse`]).
 
 /// Contract version (`ImeCore.version()`).
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 const MAGIC: u32 = 0x424B_4446; // "FDKB"
 
 pub const F_REDRAW: u16 = 1;

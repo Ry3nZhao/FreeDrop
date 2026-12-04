@@ -233,7 +233,7 @@ fn frames_encode_and_parse() {
     let back = Frame::parse(&f.encode()).unwrap();
     assert_eq!(back.actions, f.actions);
     assert!(!back.ops.is_empty());
-    assert_eq!(back.palette.len(), 9);
+    assert_eq!(back.palette.len(), 10);
 }
 
 #[test]

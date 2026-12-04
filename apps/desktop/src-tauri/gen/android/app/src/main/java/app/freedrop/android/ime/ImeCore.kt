@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * copies what has to outlive it.
  */
 object ImeCore {
-  const val VERSION = 2
+  const val VERSION = 3
 
   const val TOUCH_DOWN = 0
   const val TOUCH_MOVE = 1
