@@ -41,6 +41,8 @@ node -e "const fs=require('fs');const p='apps/desktop/src-tauri/tauri.conf.json'
 
 然后用 `git diff` 确认只改了 `pubkey` 这一行，再提交。
 
+也可以交给维护者代为写入和提交：把 `freedrop-updater.key.pub` 的位置告诉维护者即可。只交公钥文件，私钥 `freedrop-updater.key` 和密码不交给任何人。
+
 公钥写进去以后，本地构建的版本也能检查更新。没有公钥的构建（例如 fork）在设置里显示“这个版本没有内置更新密钥”，其余功能不受影响。
 
 ### 1.3 生成 Android 正式 keystore
@@ -78,6 +80,8 @@ PKCS12，RSA 4096，有效期 100 年。会提示设置密码（PKCS12 下钥匙
 ```powershell
 Copy-Item freedrop.lineage <仓库路径>\apps\desktop\src-tauri\gen\android\signing\freedrop.lineage
 ```
+
+也可以交给维护者代为复制和提交：把 `freedrop.lineage` 的位置告诉维护者即可，维护者提交前会用上面的 `lineage --print-certs` 核对第一张证书。只交 `freedrop.lineage`，`freedrop-release.jks`、`debug.keystore` 和密码不交给任何人。
 
 ### 1.5 写入 GitHub Secrets
 
