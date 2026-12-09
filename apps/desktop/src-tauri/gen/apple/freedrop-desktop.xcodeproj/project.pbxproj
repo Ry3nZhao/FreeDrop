@@ -8,7 +8,11 @@
 
 /* Begin PBXBuildFile section */
 		0481C7ECB3B80399A7EF6A7C /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DA4EF32E2DA807D78442FD7F /* WebKit.framework */; };
+		18122BDA28B815806A875AC7 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29E13492BEA46DB1793C1331 /* ShareViewController.swift */; };
 		18272342269D98FF90946182 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7A77F93815FB5C0967596EE0 /* UIKit.framework */; };
+		251A8E342DF8B66D93A49225 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6DBC81C0A4E3B231B1B660CE /* UserNotifications.framework */; };
+		2B04B2741011EB57FEE83377 /* IosHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF9CE9137C28F3B22C173727 /* IosHost.swift */; };
+		2F07EF86F2571E8A34A9C64C /* FreeDropShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0940F71DEC9F45A85CB45381 /* FreeDropShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		36F6A4FB0A1676FFBA05C88A /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0774181694950CB8F7791165 /* Metal.framework */; };
 		49CB9552BACF2A71C30FC9AD /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 47971A54656A80E01C8C3C62 /* MetalKit.framework */; };
 		4D96BDDC6339E2D698850033 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6C6C42A3A662F1FC251E3BFB /* Assets.xcassets */; };
@@ -17,18 +21,48 @@
 		9AB3F40B8ED259499D328C3B /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = EAA2352DFAB1C0E78E292627 /* LaunchScreen.storyboard */; };
 		AA568A9D3FFC15CD225BDD81 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 54A481553F85E0132DF2CB96 /* CoreGraphics.framework */; };
 		AB82EF89192E44BB133BF3DB /* assets in Resources */ = {isa = PBXBuildFile; fileRef = F2DD0E11C7843AB29E840148 /* assets */; };
+		AF6EE06AE0C8DDB158E116FF /* CoreBluetooth.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0938533CD216F3E3D3B60CE0 /* CoreBluetooth.framework */; };
 		CD79E6F8125F891DBB824F70 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FC6DD1E8799C77DE02D46665 /* QuartzCore.framework */; };
+		E211C007CC0F71C9338EB5D0 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 13422BBD82C9B97CDBF64336 /* NetworkExtension.framework */; };
 		E82BC27C86B66333DB6F5784 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 4835B69E873ABA45BAB9DE7D /* libapp.a */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		67F4A40BDA92FD5F0CCEA86C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FF11338FB7BB4CCD70B27FCA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 83037193B9A1F9B4FE3C59D0;
+			remoteInfo = FreeDropShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		11420B54B3D0FF881A8BF74D /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				2F07EF86F2571E8A34A9C64C /* FreeDropShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		00737A5F9D9A7C0A9103C6BF /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
 		0325D0EA632E1FFE4E5A2112 /* commands.rs */ = {isa = PBXFileReference; path = commands.rs; sourceTree = "<group>"; };
 		0774181694950CB8F7791165 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		0938533CD216F3E3D3B60CE0 /* CoreBluetooth.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreBluetooth.framework; path = System/Library/Frameworks/CoreBluetooth.framework; sourceTree = SDKROOT; };
+		0940F71DEC9F45A85CB45381 /* FreeDropShare.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = FreeDropShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		0DFDC3B5986E4B055AE9120C /* events.rs */ = {isa = PBXFileReference; path = events.rs; sourceTree = "<group>"; };
+		13422BBD82C9B97CDBF64336 /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; };
 		1C5C3E001C7BFCF2F40F1887 /* android.rs */ = {isa = PBXFileReference; path = android.rs; sourceTree = "<group>"; };
 		1EBCBCE5D4BB8ED6F1BB7979 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
 		26721CBA3C72711232042530 /* android_ime.rs */ = {isa = PBXFileReference; path = android_ime.rs; sourceTree = "<group>"; };
+		29E13492BEA46DB1793C1331 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		2B0A7773912AE3310EE5A8C9 /* freedrop-desktop_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "freedrop-desktop_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		307DCA891354F96E441F66EE /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
 		47971A54656A80E01C8C3C62 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
@@ -38,11 +72,15 @@
 		54A481553F85E0132DF2CB96 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
 		55869AAA8C3AED896388B7F5 /* tray.rs */ = {isa = PBXFileReference; path = tray.rs; sourceTree = "<group>"; };
 		5DDF5F2EEAE7FF6F2F2BC8CA /* linux_desktop.rs */ = {isa = PBXFileReference; path = linux_desktop.rs; sourceTree = "<group>"; };
+		68C70AC0A20DD5ECDE2FA3A0 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		6935EA02AA85CE3A279C0771 /* freedrop-bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "freedrop-bridge.h"; sourceTree = "<group>"; };
 		6C6C42A3A662F1FC251E3BFB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		6DBC81C0A4E3B231B1B660CE /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		7476B9771854910BC84F662C /* freedrop-desktop_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "freedrop-desktop_iOS.entitlements"; sourceTree = "<group>"; };
 		772811B707EEDD50B9D460A1 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		7A77F93815FB5C0967596EE0 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		AD7F10104BC78B2874B26675 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		BF16AA248283D9F9D4A0A0DA /* FreeDropShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FreeDropShare.entitlements; sourceTree = "<group>"; };
 		C31AE6B6E75A0F9BCD07855E /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
 		D4FA42FE052FAAEA3EB71382 /* ios.rs */ = {isa = PBXFileReference; path = ios.rs; sourceTree = "<group>"; };
 		DA4EF32E2DA807D78442FD7F /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
@@ -52,6 +90,7 @@
 		F3225302AA84A7EE1C85FAE3 /* win_theme.rs */ = {isa = PBXFileReference; path = win_theme.rs; sourceTree = "<group>"; };
 		FAEC60BCE273A1E5485A63D3 /* ble.rs */ = {isa = PBXFileReference; path = ble.rs; sourceTree = "<group>"; };
 		FC6DD1E8799C77DE02D46665 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		FF9CE9137C28F3B22C173727 /* IosHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosHost.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -60,6 +99,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				E82BC27C86B66333DB6F5784 /* libapp.a in Frameworks */,
+				AF6EE06AE0C8DDB158E116FF /* CoreBluetooth.framework in Frameworks */,
+				E211C007CC0F71C9338EB5D0 /* NetworkExtension.framework in Frameworks */,
+				251A8E342DF8B66D93A49225 /* UserNotifications.framework in Frameworks */,
 				AA568A9D3FFC15CD225BDD81 /* CoreGraphics.framework in Frameworks */,
 				36F6A4FB0A1676FFBA05C88A /* Metal.framework in Frameworks */,
 				49CB9552BACF2A71C30FC9AD /* MetalKit.framework in Frameworks */,
@@ -81,6 +123,7 @@
 				EAA2352DFAB1C0E78E292627 /* LaunchScreen.storyboard */,
 				B040EEF25C7D571E08453D8C /* Externals */,
 				29E678006DAC1C1770958ABA /* freedrop-desktop_iOS */,
+				985B74A63C539CE645290D93 /* ShareExtension */,
 				3D3069A9E1ED68CD521AE309 /* Sources */,
 				4B4A512F04FD3EE768D03956 /* src */,
 				3E45ECE15083D73F6C34AD4B /* Frameworks */,
@@ -108,13 +151,16 @@
 		3E45ECE15083D73F6C34AD4B /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				0938533CD216F3E3D3B60CE0 /* CoreBluetooth.framework */,
 				54A481553F85E0132DF2CB96 /* CoreGraphics.framework */,
 				4835B69E873ABA45BAB9DE7D /* libapp.a */,
 				0774181694950CB8F7791165 /* Metal.framework */,
 				47971A54656A80E01C8C3C62 /* MetalKit.framework */,
+				13422BBD82C9B97CDBF64336 /* NetworkExtension.framework */,
 				FC6DD1E8799C77DE02D46665 /* QuartzCore.framework */,
 				772811B707EEDD50B9D460A1 /* Security.framework */,
 				7A77F93815FB5C0967596EE0 /* UIKit.framework */,
+				6DBC81C0A4E3B231B1B660CE /* UserNotifications.framework */,
 				DA4EF32E2DA807D78442FD7F /* WebKit.framework */,
 			);
 			name = Frameworks;
@@ -154,8 +200,19 @@
 			isa = PBXGroup;
 			children = (
 				2B0A7773912AE3310EE5A8C9 /* freedrop-desktop_iOS.app */,
+				0940F71DEC9F45A85CB45381 /* FreeDropShare.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		985B74A63C539CE645290D93 /* ShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				BF16AA248283D9F9D4A0A0DA /* FreeDropShare.entitlements */,
+				68C70AC0A20DD5ECDE2FA3A0 /* Info.plist */,
+				29E13492BEA46DB1793C1331 /* ShareViewController.swift */,
+			);
+			path = ShareExtension;
 			sourceTree = "<group>";
 		};
 		B040EEF25C7D571E08453D8C /* Externals */ = {
@@ -168,6 +225,8 @@
 		E15472B69B8549B8D38595FE /* freedrop-desktop */ = {
 			isa = PBXGroup;
 			children = (
+				6935EA02AA85CE3A279C0771 /* freedrop-bridge.h */,
+				FF9CE9137C28F3B22C173727 /* IosHost.swift */,
 				307DCA891354F96E441F66EE /* main.mm */,
 				482C2C0C7EA49561F2727701 /* bindings */,
 			);
@@ -177,6 +236,23 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		83037193B9A1F9B4FE3C59D0 /* FreeDropShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EC8C52E3B3128421D6B4FFB0 /* Build configuration list for PBXNativeTarget "FreeDropShare" */;
+			buildPhases = (
+				ABE698A3AB5BBD0EC45445C8 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FreeDropShare;
+			packageProductDependencies = (
+			);
+			productName = FreeDropShare;
+			productReference = 0940F71DEC9F45A85CB45381 /* FreeDropShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		91604CD576C064B6C04CA7E1 /* freedrop-desktop_iOS */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = FF62FEF5B0DD5C0C1DA3C4D9 /* Build configuration list for PBXNativeTarget "freedrop-desktop_iOS" */;
@@ -185,10 +261,12 @@
 				1858492E011E7793A4DEB7F6 /* Sources */,
 				F7BDFA35BE9720F23AFE2AD5 /* Resources */,
 				5B87E4203DB3D703CEE7063D /* Frameworks */,
+				11420B54B3D0FF881A8BF74D /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				3FCC66E5B5DEA021EBAC200E /* PBXTargetDependency */,
 			);
 			name = "freedrop-desktop_iOS";
 			packageProductDependencies = (
@@ -223,6 +301,7 @@
 			projectRoot = "";
 			targets = (
 				91604CD576C064B6C04CA7E1 /* freedrop-desktop_iOS */,
+				83037193B9A1F9B4FE3C59D0 /* FreeDropShare */,
 			);
 		};
 /* End PBXProject section */
@@ -269,11 +348,28 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2B04B2741011EB57FEE83377 /* IosHost.swift in Sources */,
 				5ED9EA2E02411156D1D73539 /* main.mm in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		ABE698A3AB5BBD0EC45445C8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				18122BDA28B815806A875AC7 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3FCC66E5B5DEA021EBAC200E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 83037193B9A1F9B4FE3C59D0 /* FreeDropShare */;
+			targetProxy = 67F4A40BDA92FD5F0CCEA86C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		030FF5688E353262361D7305 /* debug */ = {
@@ -302,6 +398,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.freedrop.ios;
 				PRODUCT_NAME = FreeDrop;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "Sources/freedrop-desktop/freedrop-bridge.h";
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
 			};
@@ -360,6 +458,26 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
+			};
+			name = release;
+		};
+		8CEEEAA0E2DB7FA290745F6B /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ShareExtension/FreeDropShare.entitlements;
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.freedrop.ios.share;
+				PRODUCT_NAME = FreeDropShare;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = release;
 		};
@@ -426,6 +544,26 @@
 			};
 			name = debug;
 		};
+		A9E40707959562336855108C /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ShareExtension/FreeDropShare.entitlements;
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.freedrop.ios.share;
+				PRODUCT_NAME = FreeDropShare;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = debug;
+		};
 		BB8940E32EF6E0431DC7239A /* release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -452,6 +590,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = app.freedrop.ios;
 				PRODUCT_NAME = FreeDrop;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "Sources/freedrop-desktop/freedrop-bridge.h";
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
 			};
@@ -460,6 +600,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		EC8C52E3B3128421D6B4FFB0 /* Build configuration list for PBXNativeTarget "FreeDropShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A9E40707959562336855108C /* debug */,
+				8CEEEAA0E2DB7FA290745F6B /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
 		F9988837BD9D0032B9E0E4DB /* Build configuration list for PBXProject "freedrop-desktop" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
