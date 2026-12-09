@@ -110,6 +110,15 @@ impl Lang {
     pub fn menu_floating(self) -> &'static str {
         self.pick("悬浮键盘", "Floating keyboard")
     }
+    pub fn menu_left(self) -> &'static str {
+        self.pick("单手键盘（左）", "One-handed (left)")
+    }
+    pub fn menu_right(self) -> &'static str {
+        self.pick("单手键盘（右）", "One-handed (right)")
+    }
+    pub fn one_hand_expand(self) -> &'static str {
+        self.pick("恢复全宽键盘", "Full-width keyboard")
+    }
     pub fn menu_settings(self) -> &'static str {
         self.pick("设置", "Settings")
     }

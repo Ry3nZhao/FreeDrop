@@ -541,6 +541,13 @@ fn main() {
         ),
         ("phone-idle", window(1080.0, 2400.0, 3.0), "", "", idle),
         (
+            "phone-one-hand",
+            window(1080.0, 2400.0, 3.0),
+            "",
+            r#"{"forms":{"phone":"left"}}"#,
+            typing,
+        ),
+        (
             "phone-variants",
             window(1080.0, 2400.0, 3.0),
             "",

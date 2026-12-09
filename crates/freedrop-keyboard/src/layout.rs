@@ -64,6 +64,8 @@ pub enum KeyKind {
     ImeSwitch,
     /// Voice input (function strip).
     Voice,
+    /// One-handed keyboard: back to full width. Its text is the side the keys are on.
+    OneHand,
 }
 
 /// What a key is: `text` is what it types (letters and other characters).
@@ -190,6 +192,20 @@ pub enum Choice {
     Whole,
     Split,
     Floating,
+    /// One-handed (phones): the keys narrowed toward the left or right edge.
+    Left,
+    Right,
+}
+
+/// Width of the one-handed keyboard's free column, as a share of the usable width, and its
+/// bounds in dp.
+const ONE_HAND_SHARE: f32 = 0.14;
+const ONE_HAND_MIN_DP: f32 = 48.0;
+const ONE_HAND_MAX_DP: f32 = 72.0;
+
+/// Whether a one-handed keyboard is offered here (where one piece spans the width).
+pub fn one_hand_available(input: &PlanInput) -> bool {
+    whole(input) == Form::Standard
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -558,7 +574,41 @@ pub fn plan(input: &PlanInput) -> Plan {
     };
     match form {
         Form::Standard | Form::Centered | Form::Floating => {
+            let hand = match input.choice {
+                Some(Choice::Left) if form == Form::Standard => Some(true),
+                Some(Choice::Right) if form == Form::Standard => Some(false),
+                _ => None,
+            };
             let (width, x0, u) = match form {
+                Form::Standard if hand.is_some() => {
+                    let avail = input.width - side_l - side_r;
+                    let col = (avail * ONE_HAND_SHARE)
+                        .clamp(ONE_HAND_MIN_DP * d, ONE_HAND_MAX_DP * d)
+                        .round();
+                    let u = (avail - col) / 10.0;
+                    let x0 = if hand == Some(true) {
+                        side_l
+                    } else {
+                        side_l + col
+                    };
+                    // The free column holds the button back to full width, level with the
+                    // middle row.
+                    let (l, r) = if hand == Some(true) {
+                        (side_l + 10.0 * u, input.width - side_r)
+                    } else {
+                        (side_l, side_l + col)
+                    };
+                    plan.keys.push(Key {
+                        spec: KeySpec::new(
+                            KeyKind::OneHand,
+                            if hand == Some(true) { "left" } else { "right" },
+                            1.0,
+                        ),
+                        rect: face(l, r, row_top(1), key_h, gap),
+                        ghost: None,
+                    });
+                    (input.width, x0, u)
+                }
                 // Keys avoid side insets only when the keyboard spans the whole width.
                 Form::Standard => (input.width, side_l, (input.width - side_l - side_r) / 10.0),
                 Form::Centered => {
@@ -1068,5 +1118,51 @@ mod tests {
         let n = plan(&nav);
         assert_eq!(n.height, a.height + 48.0 * D);
         assert_eq!(bottom(&n), bottom(&a));
+    }
+
+    #[test]
+    fn one_handed_narrows_the_keys_toward_a_side() {
+        let mut i = PlanInput::new(1080.0, 2400.0, 3.0);
+        i.choice = Some(Choice::Left);
+        let p = plan(&i);
+        assert_eq!(p.form, Form::Standard);
+        let btn = p
+            .keys
+            .iter()
+            .find(|k| *k.kind() == KeyKind::OneHand)
+            .unwrap();
+        assert_eq!(btn.text(), "left");
+        let letters_r = p
+            .keys
+            .iter()
+            .filter(|k| k.is_letter())
+            .map(|k| k.rect.r)
+            .fold(0.0, f32::max);
+        assert!(letters_r < btn.rect.l);
+        assert!(btn.rect.w() >= 40.0 * 3.0);
+        i.choice = Some(Choice::Right);
+        let p = plan(&i);
+        let btn = p
+            .keys
+            .iter()
+            .find(|k| *k.kind() == KeyKind::OneHand)
+            .unwrap();
+        let letters_l = p
+            .keys
+            .iter()
+            .filter(|k| k.is_letter())
+            .map(|k| k.rect.l)
+            .fold(f32::MAX, f32::min);
+        assert!(btn.rect.r < letters_l);
+        // Not on large screens: one piece is centred there.
+        let mut big = PlanInput::new(2560.0, 1600.0, 2.0);
+        big.choice = Some(Choice::Left);
+        assert!(!one_hand_available(&big));
+        assert!(
+            !plan(&big)
+                .keys
+                .iter()
+                .any(|k| *k.kind() == KeyKind::OneHand)
+        );
     }
 }

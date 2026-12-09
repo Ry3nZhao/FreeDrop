@@ -117,15 +117,27 @@ struct Pointer {
 
 #[derive(Debug, Clone)]
 enum Pending {
-    Undo { typed: String, presses: Vec<Press> },
-    DoubleSpace { now: i64 },
+    Undo {
+        typed: String,
+        presses: Vec<Press>,
+    },
+    DoubleSpace {
+        now: i64,
+    },
     Caps,
     Clipboard,
     DeleteWord,
     /// A text replacement: `code` is checked before the cursor, then becomes `phrase`.
-    Replace { code: String, phrase: String, space: bool },
+    Replace {
+        code: String,
+        phrase: String,
+        space: bool,
+    },
     /// Delete right after a replacement: `typed` back to `original`.
-    Revert { typed: String, original: String },
+    Revert {
+        typed: String,
+        original: String,
+    },
 }
 
 const QUERY_CLIPBOARD: u8 = 4;
@@ -809,6 +821,13 @@ impl Keyboard {
             v.push(MenuItem::Form(Choice::Split));
         }
         v.push(MenuItem::Form(Choice::Floating));
+        if self
+            .base_input()
+            .is_some_and(|i| layout::one_hand_available(&i))
+        {
+            v.push(MenuItem::Form(Choice::Left));
+            v.push(MenuItem::Form(Choice::Right));
+        }
         v.push(MenuItem::Settings);
         v
     }
@@ -835,9 +854,17 @@ impl Keyboard {
     }
 
     fn current_choice(&self) -> Choice {
-        match self.plan.as_ref().map(|p| p.form) {
-            Some(Form::Split) => Choice::Split,
-            Some(Form::Floating) => Choice::Floating,
+        let one_hand = self.plan.as_ref().and_then(|p| {
+            p.keys
+                .iter()
+                .find(|k| *k.kind() == KeyKind::OneHand)
+                .map(|k| k.text() == "left")
+        });
+        match (self.plan.as_ref().map(|p| p.form), one_hand) {
+            (_, Some(true)) => Choice::Left,
+            (_, Some(false)) => Choice::Right,
+            (Some(Form::Split), _) => Choice::Split,
+            (Some(Form::Floating), _) => Choice::Floating,
             _ => Choice::Whole,
         }
     }
@@ -855,6 +882,8 @@ impl Keyboard {
                     MenuItem::Form(Choice::Whole) => l.menu_whole(),
                     MenuItem::Form(Choice::Split) => l.menu_split(),
                     MenuItem::Form(Choice::Floating) => l.menu_floating(),
+                    MenuItem::Form(Choice::Left) => l.menu_left(),
+                    MenuItem::Form(Choice::Right) => l.menu_right(),
                     MenuItem::Settings => l.menu_settings(),
                 }
                 .to_string(),
@@ -1305,6 +1334,7 @@ impl Keyboard {
                         KeyKind::Emoji => l.emoji().into(),
                         KeyKind::ImeSwitch => l.ime_switch().into(),
                         KeyKind::Voice => l.voice(self.voice).into(),
+                        KeyKind::OneHand => l.one_hand_expand().into(),
                         KeyKind::Page(Page::Symbols) => l.symbols().into(),
                         KeyKind::Page(Page::More) => l.more_symbols().into(),
                         KeyKind::Page(Page::Letters) => l.letters().into(),
@@ -1742,7 +1772,9 @@ impl Keyboard {
             && p.flick
             && !cancel
             && !p.long_fired
-            && let Some(k) = p.key.and_then(|k| self.plan.as_ref().map(|pl| pl.keys[k].clone()))
+            && let Some(k) = p
+                .key
+                .and_then(|k| self.plan.as_ref().map(|pl| pl.keys[k].clone()))
             && let Some(fc) = variants::flick(&k, self.chinese)
         {
             self.commit_variant(out, fc);
@@ -1836,7 +1868,10 @@ impl Keyboard {
                 return false;
             };
             let slot = k.ghost.unwrap_or(k.rect);
-            if slot.outset(plan.gap_x / 2.0, plan.gap_y / 2.0).contains(x, y) {
+            if slot
+                .outset(plan.gap_x / 2.0, plan.gap_y / 2.0)
+                .contains(x, y)
+            {
                 return true;
             }
         }
@@ -2392,6 +2427,16 @@ impl Keyboard {
                 out.all();
             }
             KeyKind::ImeSwitch => out.act(Action::ImePicker),
+            KeyKind::OneHand => {
+                if self.composing() {
+                    self.commit_letters(out);
+                }
+                let class = self.class().to_string();
+                self.state.forms.insert(class, Choice::Whole);
+                self.replan();
+                out.act(Action::Save);
+                out.all();
+            }
             KeyKind::Voice => {
                 if self.voice {
                     out.act(Action::VoiceStop);

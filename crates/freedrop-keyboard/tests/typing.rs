@@ -222,14 +222,23 @@ fn the_menu_switches_to_floating_and_remembers_it() {
     );
     let f = t.kb.bar(2, frame::TOOL_MORE as i32);
     assert!(f.bar.unwrap().menu);
-    // A phone has no room to split: one piece, floating, settings.
+    // A phone has no room to split: one piece, floating, one-handed, settings.
     let labels: Vec<String> =
         t.kb.nodes()
             .iter()
-            .take(3)
+            .take(5)
             .map(|n| n.label.clone())
             .collect();
-    assert_eq!(labels, ["一体键盘", "悬浮键盘", "设置"]);
+    assert_eq!(
+        labels,
+        [
+            "一体键盘",
+            "悬浮键盘",
+            "单手键盘（左）",
+            "单手键盘（右）",
+            "设置"
+        ]
+    );
     let (x, y) = t.centre("悬浮键盘");
     t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 5000);
     let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, 5050);
@@ -408,7 +417,9 @@ impl T {
     }
     fn up(&mut self, id: i32, (x, y): (f32, f32)) -> Vec<Action> {
         self.time += 60;
-        self.kb.touch_event(TOUCH_UP, id, x, y, x, y, self.time).actions
+        self.kb
+            .touch_event(TOUCH_UP, id, x, y, x, y, self.time)
+            .actions
     }
     fn english(&mut self) {
         self.start(TEXT, 0);
@@ -454,7 +465,12 @@ fn a_long_press_row_follows_the_finger() {
 fn held_shift_capitalises_until_released() {
     let mut t = T::new("shift");
     t.english();
-    let (sh, a, b, c) = (t.centre("大写"), t.centre("a"), t.centre("b"), t.centre("c"));
+    let (sh, a, b, c) = (
+        t.centre("大写"),
+        t.centre("a"),
+        t.centre("b"),
+        t.centre("c"),
+    );
     t.down(1, sh);
     let mut acts = t.down(0, a);
     acts.extend(t.up(0, a));
@@ -534,23 +550,31 @@ fn held_delete_goes_word_by_word() {
     let mut t = T::new("delword");
     t.start(TEXT, 0);
     let del = t.centre("删除");
-    let f = t
-        .kb
-        .touch_event(TOUCH_DOWN, 0, del.0, del.1, del.0, del.1, 10_000);
+    let f =
+        t.kb.touch_event(TOUCH_DOWN, 0, del.0, del.1, del.0, del.1, 10_000);
     let mut wake = f.wake_at;
     let (mut chars, mut word_at) = (0, None);
     for _ in 0..60 {
         let f = t.kb.tick(wake);
-        if f.actions.contains(&Action::QueryTextBefore { id: 5, n: 64 }) {
+        if f.actions
+            .contains(&Action::QueryTextBefore { id: 5, n: 64 })
+        {
             word_at = Some(wake);
             break;
         }
-        chars += f.actions.iter().filter(|a| **a == Action::Backspace).count();
+        chars += f
+            .actions
+            .iter()
+            .filter(|a| **a == Action::Backspace)
+            .count();
         wake = f.wake_at;
     }
     // About 1.8 s of single characters first.
     let at = word_at.expect("no word-wise delete");
-    assert!(chars >= 20 && (1700..2000).contains(&(at - 10_000)), "{chars} {at}");
+    assert!(
+        chars >= 20 && (1700..2000).contains(&(at - 10_000)),
+        "{chars} {at}"
+    );
     let f = t.kb.answer(5, Some("see you tomorrow"), false);
     assert_eq!(f.actions, vec![Action::DeleteBefore(8)]);
 }
@@ -667,4 +691,26 @@ fn flick_down_types_the_symbol_above_on_large_screens_only() {
     t.move_to(0, (e.0, e.1 + 0.6 * h));
     t.move_to(0, e);
     assert_eq!(commits(&t.up(0, e)), vec!["e"]);
+}
+
+#[test]
+fn one_handed_from_the_menu_and_back() {
+    let mut t = T::new("onehand");
+    t.start(TEXT, 0);
+    t.kb.bar(2, frame::TOOL_MORE as i32);
+    let (x, y) = t.centre("单手键盘（右）");
+    t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 5000);
+    t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, 5050);
+    let q = t.centre("q");
+    let expand = t.centre("恢复全宽键盘");
+    assert!(expand.0 < q.0);
+    // Typing works as usual.
+    assert_eq!(
+        t.type_letters("ni").last(),
+        Some(&Action::Composing("ni".into()))
+    );
+    t.tap("空格");
+    t.tap("恢复全宽键盘");
+    assert!(!t.kb.nodes().iter().any(|n| n.label == "恢复全宽键盘"));
+    assert!(t.centre("q").0 < q.0);
 }

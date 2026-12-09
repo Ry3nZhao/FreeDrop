@@ -8,7 +8,10 @@ fn main() {
     let mut engine = freedrop_ime::Engine::open(std::path::Path::new(&args[0]), None).unwrap();
     // FUZZY="z-zh,in-ing" turns on fuzzy pinyin pairs.
     if let Ok(f) = std::env::var("FUZZY") {
-        let rules: Vec<_> = f.split(',').filter_map(freedrop_ime::Rule::from_name).collect();
+        let rules: Vec<_> = f
+            .split(',')
+            .filter_map(freedrop_ime::Rule::from_name)
+            .collect();
         engine.set_fuzzy(&rules);
     }
     println!("open {:.1?}", t.elapsed());

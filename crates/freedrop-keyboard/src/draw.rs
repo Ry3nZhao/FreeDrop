@@ -325,6 +325,12 @@ pub fn draw(s: &Scene) -> Vec<Op> {
             if k.in_strip() {
                 continue;
             }
+            if *k.kind() == KeyKind::OneHand {
+                if !s.cursor_mode {
+                    draw_one_hand(&mut p, s, i, k);
+                }
+                continue;
+            }
             let from = p.ops.len();
             draw_key(&mut p, s, i, k);
             if k.ghost.is_some() {
@@ -434,7 +440,29 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
         KeyKind::Globe => draw_globe(p, s, &b, ink),
         KeyKind::ImeSwitch => draw_ime_switch(p, s, &b, ink),
         KeyKind::Voice => draw_voice(p, s, &b, ink),
+        KeyKind::OneHand => {}
     }
+}
+
+/// The one-handed keyboard's button back to full width: a chevron pointing away from the keys.
+fn draw_one_hand(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
+    let d = s.dp;
+    let b = k.rect;
+    if s.pressed == Some(i) {
+        p.fill(b.inset(4.0 * d, 0.0), 8.0 * d, s.pal.func);
+    }
+    let (cx, cy, w, h) = (b.cx(), b.cy(), 5.0 * d, 9.0 * d);
+    let dir = if k.text() == "left" { 1.0 } else { -1.0 };
+    p.path(
+        s.pal.ink,
+        glyph_width(s),
+        &[
+            (cx - dir * w / 2.0, cy - h),
+            (cx + dir * w / 2.0, cy),
+            (cx - dir * w / 2.0, cy + h),
+        ],
+        false,
+    );
 }
 
 /// A button of the function strip: no face, a pill while pressed.
@@ -738,6 +766,14 @@ fn draw_popup(p: &mut Pen, s: &Scene, pop: &Popup) {
         } else {
             t.clone()
         };
-        p.text(cell.cx(), cell.cy(), 24.0 * s.sp, pop.cell - 4.0 * d, ink, false, &t);
+        p.text(
+            cell.cx(),
+            cell.cy(),
+            24.0 * s.sp,
+            pop.cell - 4.0 * d,
+            ink,
+            false,
+            &t,
+        );
     }
 }
