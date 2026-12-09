@@ -82,6 +82,7 @@ function loadSettings(): Settings {
     deviceName: 'Studio-PC',
     downloadDir: 'C:\\Users\\you\\Downloads\\FreeDrop',
     clipboardSync: true,
+    allowLegacyPeers: false,
     language: 'auto',
     autostart: false,
     ble: 'off',

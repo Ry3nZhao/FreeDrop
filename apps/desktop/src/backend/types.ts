@@ -86,7 +86,7 @@ export interface Settings {
   clipboardSync: boolean
   /**
    * optional extension: still talk to FreeDrop 1.1 and older over Bluetooth, whose introduction is
-   * not encrypted (docs/SECURITY-TRANSPORT.md). No switch in the UI yet; on by default.
+   * not encrypted (docs/SECURITY-TRANSPORT.md). Off by default.
    */
   allowLegacyPeers?: boolean
   language: LanguageSetting

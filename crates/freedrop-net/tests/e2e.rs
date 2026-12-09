@@ -1260,8 +1260,13 @@ async fn devices_found_without_an_address_are_asked_for_one() {
         }
     }
 
-    // Visible to everyone, Alice (the first participant) tells where she is.
+    // Visible to everyone, Alice (the first participant) tells where she is,
+    // but not in the clear (as FreeDrop 1.1 asks) unless she allows that.
     alice.node.set_visibility(Visibility::Everyone);
+    assert_eq!(ask("1", None).await, Response::Refused);
+    let mut settings = alice.node.get_settings();
+    settings.allow_legacy_peers = true;
+    alice.node.set_settings(settings).unwrap();
     assert_eq!(ask("1", None).await, Response::Reachable(vec![alice.addr]));
     assert_eq!(ask("2", None).await, Response::Refused);
 }
@@ -1924,6 +1929,12 @@ mod side_channel_security {
         }
     }
 
+    fn allow_legacy(peer: &Peer, allow: bool) {
+        let mut settings = peer.node.get_settings();
+        settings.allow_legacy_peers = allow;
+        peer.node.set_settings(settings).unwrap();
+    }
+
     async fn failed_send(from: &mut Peer, to: &Peer) -> String {
         let id = from
             .node
@@ -1999,6 +2010,9 @@ mod side_channel_security {
         let alice = Peer::start(&hub, "Alice").await;
         let mut bob = Peer::start(&hub, "Bob").await;
         alice.node.set_visibility(Visibility::Everyone);
+        // Alice still answers older devices, so the stripped request below
+        // gets a plain answer instead of a refusal.
+        allow_legacy(&alice, true);
         bob.sees(&alice, Trust::Stranger).await;
         // Drops the sealing key, so Alice answers in the clear (as she
         // would to an older device), and passes that on.
@@ -2058,7 +2072,15 @@ mod side_channel_security {
         ));
         hub.tap(rewriter);
 
-        // Allowed by default, for compatibility.
+        // Refused by default: the asker says why, before sending anything.
+        let asked = hub.introductions();
+        let error = failed_send(&mut bob, &alice).await;
+        assert!(error.contains("older FreeDrop"), "{error}");
+        assert_eq!(hub.introductions(), asked, "nothing should have been sent");
+
+        // Allowed on both sides when the user wants it.
+        allow_legacy(&alice, true);
+        allow_legacy(&bob, true);
         let id = bob
             .node
             .send_text(alice.id(), "from an old friend".into())
@@ -2073,17 +2095,8 @@ mod side_channel_security {
         alice.node.respond_incoming(id, true).unwrap();
         assert_eq!(bob.finished(id).await.state, TransferState::Done);
 
-        // The asker can refuse them, and says why.
-        let mut settings = bob.node.get_settings();
-        settings.allow_legacy_peers = false;
-        bob.node.set_settings(settings).unwrap();
-        let error = failed_send(&mut bob, &alice).await;
-        assert!(error.contains("older FreeDrop"), "{error}");
-
-        // So can the asked device: a plain request gets nothing.
-        let mut settings = alice.node.get_settings();
-        settings.allow_legacy_peers = false;
-        alice.node.set_settings(settings).unwrap();
+        // The asked device refuses plain requests unless allowed.
+        allow_legacy(&alice, false);
         let stranger = hub.discovery().introducer();
         let addr = freedrop_core::backend::PeerAddr::Other {
             transport: "memory".into(),
@@ -2103,6 +2116,8 @@ mod side_channel_security {
         hub.announce_proto(1);
         let mut alice = Peer::start(&hub, "Alice").await;
         let mut bob = Peer::start(&hub, "Bob").await;
+        allow_legacy(&alice, true);
+        allow_legacy(&bob, true);
         pair(&mut alice, &mut bob).await;
         let recorder = Arc::new(Recorder::default());
         hub.tap(recorder.clone());
@@ -2118,9 +2133,7 @@ mod side_channel_security {
         }
 
         // Refused up front when the user wants nothing to do with them.
-        let mut settings = bob.node.get_settings();
-        settings.allow_legacy_peers = false;
-        bob.node.set_settings(settings).unwrap();
+        allow_legacy(&bob, false);
         let asked = hub.introductions();
         let error = failed_send(&mut bob, &alice).await;
         assert!(error.contains("older FreeDrop"), "{error}");

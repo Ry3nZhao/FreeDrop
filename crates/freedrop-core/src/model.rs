@@ -233,12 +233,9 @@ pub struct Settings {
     /// sealed nor signed. Connections themselves are always encrypted and
     /// mutually authenticated; this only concerns the Bluetooth introduction
     /// and the Wi-Fi Direct hand-over (`docs/SECURITY-TRANSPORT.md`).
-    #[serde(default = "default_true")]
+    /// Off by default, also for settings saved by older versions.
+    #[serde(default)]
     pub allow_legacy_peers: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Progress of the pairing flow.

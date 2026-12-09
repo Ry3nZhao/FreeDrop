@@ -24,7 +24,12 @@ const LINGER: Duration = Duration::from_secs(3);
 const INTRODUCTION_TIMEOUT: Duration = Duration::from_secs(15);
 /// Why a device from before protocol version 2 is not reached over a side
 /// channel. Shown to the user as the reason a send failed.
-pub(crate) const LEGACY_REFUSED: &str = "this device runs an older FreeDrop (1.1 or earlier) whose     Bluetooth introduction is not encrypted; refused by the security setting.     Update FreeDrop on that device, or allow older devices in the settings";
+/// The UI recognises it by "older FreeDrop" and shows its own translation.
+pub(crate) const LEGACY_REFUSED: &str = concat!(
+    "this device runs an older FreeDrop (1.1 or earlier), ",
+    "whose Bluetooth introduction is not encrypted, so it was refused. ",
+    "Update FreeDrop on that device, or allow older devices in the settings"
+);
 
 /// One way to reach a device.
 #[derive(Clone, Debug)]

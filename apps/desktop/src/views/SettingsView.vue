@@ -201,6 +201,17 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
             <option :value="0">{{ t('settings.bleExpiryNever') }}</option>
           </select>
         </div>
+        <div class="item">
+          <div class="grow">
+            <span class="label">{{ t('settings.legacy') }}</span>
+            <span class="hint faint">{{ t('settings.legacyHint') }}</span>
+          </div>
+          <Toggle
+            :model-value="!!app.settings.value.allowLegacyPeers"
+            :label="t('settings.legacy')"
+            @update:model-value="app.updateSettings({ allowLegacyPeers: $event })"
+          />
+        </div>
       </section>
     </template>
 
