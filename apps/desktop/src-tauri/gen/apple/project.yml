@@ -92,6 +92,10 @@ targets:
       - target: FreeDropShare
       - framework: libapp.a
         embed: false
+      # The Rust static library's own framework needs are not passed on to Xcode: list them here.
+      - sdk: CoreBluetooth.framework
+      - sdk: NetworkExtension.framework
+      - sdk: UserNotifications.framework
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
