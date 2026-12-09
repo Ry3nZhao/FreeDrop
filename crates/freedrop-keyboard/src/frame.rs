@@ -3,7 +3,7 @@
 //! reads it back ([`Frame::parse`]).
 
 /// Contract version (`ImeCore.version()`).
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 const MAGIC: u32 = 0x424B_4446; // "FDKB"
 
 pub const F_REDRAW: u16 = 1;
@@ -42,7 +42,17 @@ pub enum Action {
     /// Start listening for voice input; the shell reports back through `ImeCore.voice`.
     VoiceStart,
     VoiceStop,
+    /// A key pressed with shift held (shift down, key, shift up): arrows extend the selection.
+    KeyShift(u16),
+    /// The system's key click: [`SOUND_STANDARD`], [`SOUND_DELETE`], [`SOUND_SPACE`],
+    /// [`SOUND_RETURN`].
+    Sound(u8),
 }
+
+pub const SOUND_STANDARD: u8 = 0;
+pub const SOUND_DELETE: u8 = 1;
+pub const SOUND_SPACE: u8 = 2;
+pub const SOUND_RETURN: u8 = 3;
 
 /// Android key codes the core sends.
 pub mod keycode {
@@ -291,6 +301,14 @@ impl Frame {
                 }
                 Action::VoiceStart => w.u8(23),
                 Action::VoiceStop => w.u8(24),
+                Action::KeyShift(k) => {
+                    w.u8(25);
+                    w.u16(*k)
+                }
+                Action::Sound(k) => {
+                    w.u8(26);
+                    w.u8(*k)
+                }
             }
         }
         if let Some(l) = &self.layout {
@@ -519,6 +537,8 @@ impl Frame {
                 22 => Action::QueryClipboard { id: r.u8()? },
                 23 => Action::VoiceStart,
                 24 => Action::VoiceStop,
+                25 => Action::KeyShift(r.u16()?),
+                26 => Action::Sound(r.u8()?),
                 _ => return None,
             };
             f.actions.push(a);
@@ -654,6 +674,8 @@ mod tests {
                 Action::QueryTextBefore { id: 1, n: 2 },
                 Action::VoiceStart,
                 Action::VoiceStop,
+                Action::KeyShift(21),
+                Action::Sound(2),
             ],
             layout: Some(Layout {
                 form: 1,

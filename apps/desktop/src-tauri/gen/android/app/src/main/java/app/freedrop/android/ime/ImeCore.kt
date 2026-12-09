@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * copies what has to outlive it.
  */
 object ImeCore {
-  const val VERSION = 4
+  const val VERSION = 5
 
   const val TOUCH_DOWN = 0
   const val TOUCH_MOVE = 1
@@ -81,6 +81,10 @@ sealed class Action {
   data class QueryClipboard(val id: Int) : Action()
   object VoiceStart : Action()
   object VoiceStop : Action()
+  /** [code] pressed with shift held: arrows extend the selection. */
+  data class KeyShift(val code: Int) : Action()
+  /** A key click: 0 standard, 1 delete, 2 space, 3 return. */
+  data class Sound(val kind: Int) : Action()
 }
 
 /** Layout section (4.3). Coordinates in pixels. */
@@ -184,6 +188,8 @@ class Frame(
           22 -> Action.QueryClipboard(b.u8())
           23 -> Action.VoiceStart
           24 -> Action.VoiceStop
+          25 -> Action.KeyShift(b.u16())
+          26 -> Action.Sound(b.u8())
           else -> error("unknown action $op")
         }
       }

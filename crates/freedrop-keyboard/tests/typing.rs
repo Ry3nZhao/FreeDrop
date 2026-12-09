@@ -494,3 +494,63 @@ fn hold_123_slide_to_a_symbol_and_come_back() {
     t.tap("'");
     assert!(t.kb.nodes().iter().any(|n| n.label == "q"));
 }
+
+#[test]
+fn trackpad_selects_with_a_second_finger_or_by_holding_still() {
+    let mut t = T::new("trackpad");
+    t.start(TEXT, 0);
+    let sp = t.centre("空格");
+    t.down(0, sp);
+    t.time += 400;
+    t.kb.tick(t.time);
+    // 40 dp right: the cursor moves (10 dp a step).
+    let acts = t.move_to(0, (sp.0 + 120.0, sp.1));
+    assert!(acts.contains(&Action::Key(22)));
+    assert!(!acts.iter().any(|a| matches!(a, Action::KeyShift(_))));
+    // A second finger: moves now select.
+    let q = t.centre("q");
+    t.down(1, q);
+    let acts = t.move_to(0, (sp.0 + 60.0, sp.1));
+    assert!(acts.contains(&Action::KeyShift(21)));
+    t.up(1, q);
+    t.up(0, (sp.0 + 60.0, sp.1));
+    // Nothing was typed by either finger.
+    assert!(t.kb.nodes().iter().any(|n| n.label == "q"));
+
+    // Holding still after the trackpad starts also selects.
+    t.down(0, sp);
+    t.time += 400;
+    t.kb.tick(t.time);
+    t.time += 400;
+    t.kb.tick(t.time);
+    let acts = t.move_to(0, (sp.0 - 60.0, sp.1));
+    assert!(acts.contains(&Action::KeyShift(21)));
+    let acts = t.up(0, (sp.0 - 60.0, sp.1));
+    assert!(commits(&acts).is_empty());
+}
+
+#[test]
+fn held_delete_goes_word_by_word() {
+    let mut t = T::new("delword");
+    t.start(TEXT, 0);
+    let del = t.centre("删除");
+    let f = t
+        .kb
+        .touch_event(TOUCH_DOWN, 0, del.0, del.1, del.0, del.1, 10_000);
+    let mut wake = f.wake_at;
+    let (mut chars, mut word_at) = (0, None);
+    for _ in 0..60 {
+        let f = t.kb.tick(wake);
+        if f.actions.contains(&Action::QueryTextBefore { id: 5, n: 64 }) {
+            word_at = Some(wake);
+            break;
+        }
+        chars += f.actions.iter().filter(|a| **a == Action::Backspace).count();
+        wake = f.wake_at;
+    }
+    // About 1.8 s of single characters first.
+    let at = word_at.expect("no word-wise delete");
+    assert!(chars >= 20 && (1700..2000).contains(&(at - 10_000)), "{chars} {at}");
+    let f = t.kb.answer(5, Some("see you tomorrow"), false);
+    assert_eq!(f.actions, vec![Action::DeleteBefore(8)]);
+}

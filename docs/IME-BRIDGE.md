@@ -76,7 +76,7 @@ Kotlin 要立刻读完，不能保存。
 
 ```
 u32  magic 0x424B4446 ("FDKB")
-u16  VERSION (3)
+u16  VERSION (5)
 u16  flags      位 0 REDRAW（重画），位 1 LAYOUT（窗口布局变了），位 2 BAR（候选栏内容变了），
                 位 3 NODES（无障碍节点变了），位 4 DEGRADED
 i64  wakeAt     下次要调用 tick 的时刻（uptimeMillis），-1 表示不需要
@@ -108,6 +108,9 @@ Kotlin 按顺序执行。每个动作是 `u8` 操作码加参数。
 | 20 | 查询前文 | `u8 id`、`u16 n` | 立刻调用 `answer(id, getTextBeforeCursor(n, 0), false)` |
 | 21 | 查询大写 | `u8 id` | 立刻调用 `answer(id, null, getCursorCapsMode(inputType) != 0)` |
 | 22 | 查询剪贴板 | `u8 id` | 立刻调用 `answer(id, 第一项的 coerceToText, 描述里的 IS_SENSITIVE)`；读不到时 `text` 为 null。只在用户打开剪贴板面板时发出 |
+| 23、24 | 语音输入开始、停止 | — | 见第 9 节 |
+| 25 | 带 Shift 的按键 | `u16 keyCode` | 见第 10 节 |
+| 26 | 按键音 | `u8 kind` | 见第 10 节 |
 
 查询动作总是一帧里的最后一个动作；回答得到的新帧照常处理（可能再带查询）。
 
@@ -218,4 +221,13 @@ n × (u32 id, f32 l t r b, 字符串 朗读文字)
 - 布局段的 `keysBottom` 是功能条的上沿，不再是视图底边：面板（剪贴板、表情、菜单）只盖住键，盖不住功能条。
 - 绘制清单多了功能条的三个按钮（中/英、切换输入法、语音），分体时还有空隙里的透出键（0.9 倍、42% 不透明度）。
   “⋯”菜单和剪贴板面板一样由 Rust 画在键区里；它的无障碍节点 id 从 2000 开始。
+
+## 10. 版本 5 的改动
+
+与 iOS 键盘交互对齐（docs/IME-IOS-PARITY.md）带来的改动：
+
+- 新动作 25“带 Shift 的按键”，参数 `u16 keyCode`。Kotlin 依次发送 `SHIFT_LEFT` 按下、`keyCode` 按下和抬起（带 `META_SHIFT_ON`）、`SHIFT_LEFT` 抬起，最后调用 `clearMetaKeyStates(META_SHIFT_MASK)`，免得编辑器留下粘滞的 Shift。触控板选字时用它扩大选区。
+- 新动作 26“按键音”，参数 `u8 kind`：0 普通，1 删除，2 空格，3 回车。Kotlin 调用 `AudioManager.playSoundEffect(FX_KEYPRESS_*, -1)`，用的是系统自带的音效；手机处于静音或振动模式时不出声。只在用户打开了键盘的“按键音”设置时才会发出。
+- 长按出变体的那一排、123 按住滑选，都只改绘制清单，不涉及新的帧字段。
+- 长按删除久了，会改为一个词一个词地删。做法是“查询前文”（id 5，64 个字符），回答后发出“删除前文”。
 

@@ -47,6 +47,9 @@ const REPEAT_START: i64 = 400;
 const REPEAT_SLOW: i64 = 70;
 const REPEAT_FAST: i64 = 35;
 const REPEAT_FAST_AFTER: u32 = 15;
+/// Held this many repeats (about 1.8 s), delete takes a word at a time, every `REPEAT_WORD` ms.
+const DELETE_WORD_AFTER: u32 = 25;
+const REPEAT_WORD: i64 = 120;
 const DOUBLE_SPACE: i64 = 450;
 const DOUBLE_SHIFT: i64 = 350;
 /// Most predictions offered after a word, and how many are looked at to find them.
@@ -116,9 +119,11 @@ enum Pending {
     DoubleSpace { now: i64 },
     Caps,
     Clipboard,
+    DeleteWord,
 }
 
 const QUERY_CLIPBOARD: u8 = 4;
+const Q_DELETE_WORD: u8 = 5;
 /// Accessibility ids of the clipboard panel's and the menu's rows start here (keys are 1..).
 const CLIP_NODE_BASE: u32 = 1000;
 const MENU_NODE_BASE: u32 = 2000;
@@ -211,6 +216,10 @@ pub struct Keyboard {
     repeat_at: Option<i64>,
     delete_repeats: u32,
     cursor_mode: bool,
+    /// In the trackpad, the cursor moves extend a selection (another finger, or holding still).
+    selecting: bool,
+    /// The trackpad moved the cursor since it started.
+    cursor_moved: bool,
     cursor_acc: (f32, f32),
     drag: Option<(f32, f32)>,
     pressed: Option<usize>,
@@ -298,6 +307,8 @@ impl Keyboard {
             repeat_at: None,
             delete_repeats: 0,
             cursor_mode: false,
+            selecting: false,
+            cursor_moved: false,
             cursor_acc: (0.0, 0.0),
             drag: None,
             pressed: None,
@@ -1053,8 +1064,15 @@ impl Keyboard {
         if self.repeat_at.is_some_and(|t| t <= time) {
             self.delete_repeats += 1;
             let n = self.delete_repeats;
-            self.on_delete(&mut out, n);
-            let step = if n > REPEAT_FAST_AFTER {
+            let word = n > DELETE_WORD_AFTER && !self.composing();
+            if word {
+                self.delete_word(&mut out);
+            } else {
+                self.on_delete(&mut out, n);
+            }
+            let step = if word {
+                REPEAT_WORD
+            } else if n > REPEAT_FAST_AFTER {
                 REPEAT_FAST
             } else {
                 REPEAT_SLOW
@@ -1121,6 +1139,15 @@ impl Keyboard {
                 self.clips.set_current(text, flag, self.clock);
                 out.all();
             }
+            Pending::DeleteWord => match text {
+                Some(t) => {
+                    let n = word_before(t);
+                    if n > 0 {
+                        out.act(Action::DeleteBefore(n));
+                    }
+                }
+                None => out.act(Action::Backspace),
+            },
             Pending::Caps => {
                 if self.shift != Shift::Lock {
                     self.shift = if flag { Shift::Once } else { Shift::Off };
@@ -1310,6 +1337,28 @@ impl Keyboard {
             }
             return;
         }
+        if self.cursor_mode {
+            // In the trackpad another finger starts a selection (docs/IME-IOS-PARITY.md, 4).
+            if !self.selecting {
+                self.selecting = true;
+                out.act(Action::Haptic(1));
+            }
+            self.pointers.push(Pointer {
+                id,
+                x,
+                y,
+                key: None,
+                alts: Vec::new(),
+                long_fired: true,
+                last_x: x,
+                last_y: y,
+                moved: false,
+                slid: false,
+                page_from: None,
+            });
+            out.redraw = true;
+            return;
+        }
         // Rollover: a new finger completes the key still held by the previous one.
         let held: Vec<Pointer> = self.pointers.clone();
         for other in held {
@@ -1451,13 +1500,21 @@ impl Keyboard {
             let dx = (self.cursor_acc.0 / step_x) as i32;
             let dy = (self.cursor_acc.1 / step_y) as i32;
             if !composing {
+                let selecting = self.selecting;
+                let press = |code: u16| {
+                    if selecting {
+                        Action::KeyShift(code)
+                    } else {
+                        Action::Key(code)
+                    }
+                };
                 let h = if dx > 0 {
                     keycode::DPAD_RIGHT
                 } else {
                     keycode::DPAD_LEFT
                 };
                 for _ in 0..dx.unsigned_abs() {
-                    out.act(Action::Key(h));
+                    out.act(press(h));
                 }
                 let v = if dy > 0 {
                     keycode::DPAD_DOWN
@@ -1465,7 +1522,12 @@ impl Keyboard {
                     keycode::DPAD_UP
                 };
                 for _ in 0..dy.unsigned_abs() {
-                    out.act(Action::Key(v));
+                    out.act(press(v));
+                }
+                if dx != 0 || dy != 0 {
+                    self.cursor_moved = true;
+                    // Holding still no longer starts a selection.
+                    self.long_at = None;
                 }
             }
             self.cursor_acc.0 -= dx as f32 * step_x;
@@ -1561,6 +1623,7 @@ impl Keyboard {
             .unwrap_or(false);
         if was_space && self.cursor_mode {
             self.cursor_mode = false;
+            self.selecting = false;
         }
         if self.pointers.is_empty() || cancel {
             self.cancel_touches();
@@ -1575,6 +1638,7 @@ impl Keyboard {
         self.pressed = None;
         self.preview = None;
         self.cursor_mode = false;
+        self.selecting = false;
         self.drag = None;
         self.popup = None;
         self.popup_owner = None;
@@ -1746,10 +1810,21 @@ impl Keyboard {
             return;
         };
         match key.kind() {
+            KeyKind::Space if self.cursor_mode => {
+                // Held still in the trackpad: start selecting.
+                if !self.selecting && !self.cursor_moved {
+                    self.selecting = true;
+                    out.act(Action::Haptic(1));
+                    out.redraw = true;
+                }
+            }
             KeyKind::Space => {
                 self.pointers[i].long_fired = true;
                 self.cursor_mode = true;
+                self.selecting = false;
+                self.cursor_moved = false;
                 self.cursor_acc = (0.0, 0.0);
+                self.long_at = Some(self.clock + LONG_PRESS);
                 out.act(Action::Haptic(1));
                 out.redraw = true;
             }
@@ -2261,6 +2336,24 @@ impl Keyboard {
         self.plain_delete(out, repeat);
     }
 
+    /// Held long, delete takes the word before the cursor (read first, then deleted).
+    fn delete_word(&mut self, out: &mut Out) {
+        self.pending_touch = None;
+        self.undo = None;
+        self.predictions.clear();
+        if self.bar_mode == BarMode::Predictions {
+            self.show_idle(out);
+        }
+        out.query = Some((
+            Q_DELETE_WORD,
+            Pending::DeleteWord,
+            Action::QueryTextBefore {
+                id: Q_DELETE_WORD,
+                n: 64,
+            },
+        ));
+    }
+
     fn plain_delete(&mut self, out: &mut Out, repeat: u32) {
         self.undo = None;
         self.predictions.clear();
@@ -2374,4 +2467,67 @@ impl Keyboard {
 
 fn utf16_len(s: &str) -> u16 {
     s.encode_utf16().count().min(u16::MAX as usize) as u16
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F)
+}
+
+/// Parts of an emoji sequence that never stand alone (joiner, variation selector, skin tone, tag).
+fn is_emoji_part(c: char) -> bool {
+    matches!(c as u32, 0x200D | 0xFE0E | 0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F)
+}
+
+/// How many UTF-16 units a word-wise delete takes from the end of `text`: the spaces before the
+/// cursor, then a run of letters and digits, or up to two Chinese characters, or one other
+/// character (a whole emoji sequence).
+fn word_before(text: &str) -> u16 {
+    let c: Vec<char> = text.chars().collect();
+    let mut i = c.len();
+    while i > 0 && c[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    if i > 0 {
+        let last = c[i - 1];
+        if is_cjk(last) {
+            let stop = i.saturating_sub(2);
+            while i > stop && is_cjk(c[i - 1]) {
+                i -= 1;
+            }
+        } else if last.is_alphanumeric() {
+            while i > 0 && c[i - 1].is_alphanumeric() && !is_cjk(c[i - 1]) {
+                i -= 1;
+            }
+        } else {
+            while i > 0 && is_emoji_part(c[i - 1]) {
+                i -= 1;
+            }
+            i = i.saturating_sub(1);
+            while i > 0 && c[i - 1] == '\u{200D}' {
+                i -= 1;
+                while i > 0 && is_emoji_part(c[i - 1]) {
+                    i -= 1;
+                }
+                i = i.saturating_sub(1);
+            }
+        }
+    }
+    c[i..].iter().map(|ch| ch.len_utf16()).sum::<usize>() as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_before;
+
+    #[test]
+    fn words_before_the_cursor() {
+        assert_eq!(word_before("hello world  "), 7);
+        assert_eq!(word_before("hello"), 5);
+        assert_eq!(word_before("我们今天去"), 2);
+        assert_eq!(word_before("ok, "), 2);
+        assert_eq!(word_before("hi 👍🏽"), 4);
+        assert_eq!(word_before("a 👩\u{200D}💻"), 5);
+        assert_eq!(word_before(""), 0);
+        assert_eq!(word_before("   "), 3);
+    }
 }
