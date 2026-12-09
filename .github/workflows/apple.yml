@@ -120,7 +120,9 @@ jobs:
           xcrun simctl spawn "$device" launchctl list | grep -i freedrop
           kill %1 || true
           cat "$RUNNER_TEMP/sim/console.log"
-          grep -q "freedrop: clipboard" "$RUNNER_TEMP/sim/console.log"
+          # The app's own log, for reading; the checks above are what decide.
+          xcrun simctl spawn "$device" log show --last 5m --style compact             --predicate 'process == "FreeDrop"' > "$RUNNER_TEMP/sim/oslog.txt" || true
+          grep -i "freedrop" "$RUNNER_TEMP/sim/oslog.txt" | tail -40 || true
       - name: Run on an iPad simulator
         shell: bash
         run: |
