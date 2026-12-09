@@ -80,6 +80,51 @@ pub fn variants(key: &Key) -> Vec<String> {
     out
 }
 
+/// What flicking `key` down types on large screens (docs/IME-IOS-PARITY.md, section 6): the
+/// digit or symbol iPad-style keyboards print above the letter.
+pub fn flick(key: &Key, chinese: bool) -> Option<&'static str> {
+    let t = key.text();
+    let s = match (t, chinese) {
+        ("q", _) => "1",
+        ("w", _) => "2",
+        ("e", _) => "3",
+        ("r", _) => "4",
+        ("t", _) => "5",
+        ("y", _) => "6",
+        ("u", _) => "7",
+        ("i", _) => "8",
+        ("o", _) => "9",
+        ("p", _) => "0",
+        ("a", _) => "@",
+        ("s", _) => "#",
+        ("d", false) => "$",
+        ("d", true) => "¥",
+        ("f", _) => "&",
+        ("g", _) => "*",
+        ("h", false) => "(",
+        ("h", true) => "（",
+        ("j", false) => ")",
+        ("j", true) => "）",
+        ("k", false) => "'",
+        ("k", true) => "‘",
+        ("l", false) => "\"",
+        ("l", true) => "“",
+        ("z", _) => "%",
+        ("x", _) => "-",
+        ("c", _) => "+",
+        ("v", _) => "=",
+        ("b", _) => "/",
+        ("n", false) => ";",
+        ("n", true) => "；",
+        ("m", false) => ":",
+        ("m", true) => "：",
+        (",", _) => "!",
+        ("，", _) => "！",
+        _ => return None,
+    };
+    Some(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,5 +161,13 @@ mod tests {
         let dash = variants(&key(Page::Symbols, false, "-"));
         assert_eq!(dash, vec!["-", "–", "—", "•"]);
         assert!(variants(&key(Page::Symbols, false, "@")).is_empty());
+    }
+
+    #[test]
+    fn flicks_type_the_symbol_above() {
+        assert_eq!(flick(&key(Page::Letters, false, "q"), false), Some("1"));
+        assert_eq!(flick(&key(Page::Letters, true, "m"), true), Some("："));
+        assert_eq!(flick(&key(Page::Letters, false, ","), false), Some("!"));
+        assert_eq!(flick(&key(Page::Symbols, false, "@"), false), None);
     }
 }

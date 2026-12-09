@@ -637,3 +637,34 @@ fn sound_and_haptics_follow_the_settings() {
     assert!(acts.contains(&Action::Sound(2)));
     assert!(!acts.iter().any(|a| matches!(a, Action::Haptic(_))));
 }
+
+#[test]
+fn flick_down_types_the_symbol_above_on_large_screens_only() {
+    let mut t = T::new("flick");
+    t.english();
+    // Phone: moving down from e reaches d (sliding to the next key).
+    let (e, d) = (t.centre("e"), t.centre("d"));
+    t.down(0, e);
+    t.move_to(0, d);
+    assert_eq!(commits(&t.up(0, d)), vec!["d"]);
+    // Unfolded (split): a short flick down on e types 3.
+    t.kb.window(Window {
+        width: 2190.0,
+        height: 2469.0,
+        ..phone()
+    });
+    let e = t.centre("e");
+    let h = {
+        let n = t.kb.nodes();
+        let r = n.iter().find(|n| n.label == "e").unwrap().rect;
+        r[3] - r[1]
+    };
+    t.down(0, e);
+    t.move_to(0, (e.0 + 5.0, e.1 + 0.6 * h));
+    assert_eq!(commits(&t.up(0, (e.0 + 5.0, e.1 + 0.6 * h))), vec!["3"]);
+    // Back up before release: the letter.
+    t.down(0, e);
+    t.move_to(0, (e.0, e.1 + 0.6 * h));
+    t.move_to(0, e);
+    assert_eq!(commits(&t.up(0, e)), vec!["e"]);
+}

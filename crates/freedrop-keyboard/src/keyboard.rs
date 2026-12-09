@@ -111,6 +111,8 @@ struct Pointer {
     /// Pressed a page key: the page it came from. The page changed at touch down; the finger may
     /// slide to a key of the new page and type it on release, then the page goes back.
     page_from: Option<Page>,
+    /// Flicked down (large screens): release types the key's flick character.
+    flick: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1473,6 +1475,7 @@ impl Keyboard {
                 moved: false,
                 slid: false,
                 page_from: None,
+                flick: false,
             });
             out.redraw = true;
             return;
@@ -1530,6 +1533,7 @@ impl Keyboard {
             moved: false,
             slid: false,
             page_from: None,
+            flick: false,
         };
         self.pressed = ptr.key;
         if let Some(k) = ptr.key {
@@ -1735,6 +1739,14 @@ impl Keyboard {
             }
         }
         if let Some(p) = &ptr
+            && p.flick
+            && !cancel
+            && !p.long_fired
+            && let Some(k) = p.key.and_then(|k| self.plan.as_ref().map(|pl| pl.keys[k].clone()))
+            && let Some(fc) = variants::flick(&k, self.chinese)
+        {
+            self.commit_variant(out, fc);
+        } else if let Some(p) = &ptr
             && !cancel
             && !p.long_fired
         {
@@ -1793,6 +1805,36 @@ impl Keyboard {
             if !typing(k) {
                 return false;
             }
+            // Large screens: flicking a key down types the character above its letter.
+            if matches!(plan.form, Form::Centered | Form::Split)
+                && let Some(fc) = variants::flick(k, self.chinese)
+            {
+                let (dx, dy) = (x - ptr.x, y - ptr.y);
+                let armed = dy > 0.45 * k.rect.h() && dx.abs() < 0.7 * k.rect.w();
+                if armed != ptr.flick {
+                    let ki = ptr.key.unwrap_or_default();
+                    let own = if k.is_letter() && self.shift != Shift::Off {
+                        k.text().to_uppercase()
+                    } else {
+                        k.text().to_string()
+                    };
+                    self.preview = Some(if armed {
+                        (ki, fc.to_string(), true)
+                    } else {
+                        (ki, own, false)
+                    });
+                    self.long_at = (!armed).then_some(self.clock + LONG_PRESS);
+                    self.pointers[i].flick = armed;
+                    out.redraw = true;
+                }
+                if armed {
+                    return true;
+                }
+            }
+            let ptr = &self.pointers[i];
+            let Some(k) = ptr.key.map(|k| &plan.keys[k]) else {
+                return false;
+            };
             let slot = k.ghost.unwrap_or(k.rect);
             if slot.outset(plan.gap_x / 2.0, plan.gap_y / 2.0).contains(x, y) {
                 return true;
