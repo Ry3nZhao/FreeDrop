@@ -9,7 +9,7 @@
 //! | `v`  | highest protocol version spoken                                 |
 //! | `id` | device ID (only when visible to everyone)                       |
 //! | `n`  | device name (only when visible to everyone)                     |
-//! | `k`  | device kind: `windows`, `linux`, `android`                      |
+//! | `k`  | device kind: `windows`, `linux`, `android`, `macos`, `ios`      |
 //! | `b`  | base32 beacon (only when visible to paired devices)             |
 //! | `p`  | `1` while the device shows a pairing code                       |
 //!
@@ -146,7 +146,7 @@ fn discovery_error(err: impl std::fmt::Display) -> Error {
     Error::Discovery(err.to_string())
 }
 
-fn random_label() -> String {
+pub(crate) fn random_label() -> String {
     let mut raw = [0u8; 8];
     getrandom::fill(&mut raw).expect("operating system RNG is unavailable");
     data_encoding::BASE32_NOPAD
@@ -155,7 +155,7 @@ fn random_label() -> String {
 }
 
 /// TXT properties for an announcement.
-fn txt_properties(announcement: &Announcement) -> Vec<(&'static str, String)> {
+pub(crate) fn txt_properties(announcement: &Announcement) -> Vec<(&'static str, String)> {
     let mut props = vec![("v", announcement.proto.to_string())];
     match &announcement.identity {
         AdIdentity::Public { id, name, kind } => {
@@ -180,7 +180,7 @@ fn txt_properties(announcement: &Announcement) -> Vec<(&'static str, String)> {
 }
 
 /// Interpret the TXT properties of a resolved service.
-fn parse_identity(get: impl Fn(&str) -> Option<String>) -> (AdIdentity, bool, u16) {
+pub(crate) fn parse_identity(get: impl Fn(&str) -> Option<String>) -> (AdIdentity, bool, u16) {
     let proto = get("v").and_then(|v| v.parse().ok()).unwrap_or(0);
     let pairing = get("p").as_deref() == Some("1");
     let identity = if let Some(id) = get("id").and_then(|id| id.parse::<DeviceId>().ok()) {

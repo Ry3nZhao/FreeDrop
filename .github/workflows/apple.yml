@@ -1,0 +1,162 @@
+# iOS / iPadOS builds that need no Apple account (docs/IOS.md):
+#
+#   - clippy of the app shell for the iOS target;
+#   - a debug build for the iOS Simulator, installed and launched on a simulator, with a screenshot;
+#   - an unsigned release build for devices (.ipa), which has to be signed before it can be installed.
+#
+# Signed builds (TestFlight / App Store / ad hoc) need the Apple secrets listed in docs/IOS.md and
+# are not set up yet.
+name: Apple
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/apple-platforms-*']
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'crates/**'
+      - '.github/workflows/apple.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ios:
+    name: iOS (simulator and unsigned device build)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: ios
+      - name: Tools
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -i ios
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      # The Rust side embeds the built frontend.
+      - name: Build frontend
+        run: pnpm build
+      - name: Clippy (iOS)
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --target aarch64-apple-ios --lib -- -D warnings
+      # gen/apple is generated once and then maintained in the repository (like gen/android).
+      # Only when it is missing (a fresh checkout before it was committed) is it generated here.
+      - name: Generate the Xcode project
+        id: init
+        run: |
+          if [[ -f src-tauri/gen/apple/project.yml ]]; then
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            pnpm tauri ios init --ci --skip-targets-install
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload the generated project
+        if: steps.init.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-gen-apple
+          include-hidden-files: true
+          path: |
+            apps/desktop/src-tauri/gen/apple
+            !apps/desktop/src-tauri/gen/apple/build
+            !apps/desktop/src-tauri/gen/apple/Externals
+      - name: Simulator build
+        run: pnpm tauri ios build --target aarch64-sim --debug --no-sign --ci
+      - name: Run on a simulator
+        shell: bash
+        run: |
+          set -x
+          app=$(find src-tauri/gen/apple/build -path '*arm64-sim*' -name '*.app' -maxdepth 4 | head -1)
+          test -n "$app"
+          mkdir -p "$RUNNER_TEMP/sim"
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, items in sorted(devices.items(), reverse=True):
+              if "iOS" in runtime:
+                  for d in items:
+                      if d["name"].startswith("iPhone"):
+                          print(d["udid"]); sys.exit()
+          ')
+          test -n "$device"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch --console-pty "$device" app.freedrop.ios > "$RUNNER_TEMP/sim/console.log" 2>&1 &
+          sleep 40
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/sim/iphone.png"
+          # Still running? A crash ends the launch command.
+          xcrun simctl spawn "$device" launchctl list | grep -i freedrop
+          kill %1 || true
+          cat "$RUNNER_TEMP/sim/console.log"
+          grep -q "freedrop: clipboard" "$RUNNER_TEMP/sim/console.log"
+      - name: Run on an iPad simulator
+        shell: bash
+        run: |
+          app=$(find src-tauri/gen/apple/build -path '*arm64-sim*' -name '*.app' -maxdepth 4 | head -1)
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, items in sorted(devices.items(), reverse=True):
+              if "iOS" in runtime:
+                  for d in items:
+                      if d["name"].startswith("iPad"):
+                          print(d["udid"]); sys.exit()
+          ')
+          if [[ -z "$device" ]]; then echo "no iPad simulator"; exit 0; fi
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch "$device" app.freedrop.ios
+          sleep 30
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/sim/ipad.png"
+          xcrun simctl spawn "$device" launchctl list | grep -i freedrop
+      - name: Upload simulator results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-run
+          path: ${{ runner.temp }}/sim
+          if-no-files-found: ignore
+      - name: Unsigned device build
+        run: pnpm tauri ios build --no-sign --ci
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          find src-tauri/gen/apple/build -name '*.ipa' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          ls -l "$GITHUB_WORKSPACE/out"
+          test -n "$(ls "$GITHUB_WORKSPACE/out"/*.ipa)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeDrop-ios-unsigned
+          path: out/*.ipa
+          if-no-files-found: error

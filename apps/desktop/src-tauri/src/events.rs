@@ -63,11 +63,23 @@ fn handle(app: &AppHandle, event: Event) {
 }
 
 // Android raises its notifications on the Kotlin side (they must work without a window).
-#[cfg(not(desktop))]
+#[cfg(target_os = "android")]
 fn notify_request(_app: &AppHandle, _t: &Transfer) {}
 
-#[cfg(not(desktop))]
+#[cfg(target_os = "android")]
 fn notify_received(_app: &AppHandle, _t: &Transfer) {}
+
+// iOS: Swift posts them (only while the app is not in front) and holds a background task while
+// transfers run.
+#[cfg(target_os = "ios")]
+fn notify_request(app: &AppHandle, t: &Transfer) {
+    crate::ios::incoming_request(app, t);
+}
+
+#[cfg(target_os = "ios")]
+fn notify_received(app: &AppHandle, t: &Transfer) {
+    crate::ios::transfer_updated(app, t);
+}
 
 #[cfg(desktop)]
 fn window_in_front(app: &AppHandle) -> bool {

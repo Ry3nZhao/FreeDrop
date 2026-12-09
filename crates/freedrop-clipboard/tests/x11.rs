@@ -7,7 +7,7 @@
 //!
 //! The tests use the real `CLIPBOARD` selection, so they overwrite whatever
 //! the user copied, and they run one at a time.
-#![cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+#![cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))]
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};

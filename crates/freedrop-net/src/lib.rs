@@ -1,6 +1,9 @@
 //! Network backends for FreeDrop.
 //!
 //! * [`MdnsDiscovery`] - finds devices on the local network with mDNS/DNS-SD.
+//! * `dnssd::DnsSdDiscovery` (Apple platforms) - the same through the
+//!   system's DNS-SD service; used on iOS, where applications may not send
+//!   multicast themselves.
 //! * [`QuicTransport`] - QUIC (TLS 1.3) connections authenticated with the
 //!   devices' long-term keys.
 //!
@@ -12,6 +15,9 @@
 //! (Bluetooth LE discovery, Wi-Fi Direct transport, ...) implement the same
 //! traits and are handed to the node next to these.
 
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+pub mod dnssd;
 pub mod mdns;
 pub mod quic;
 
@@ -88,6 +94,11 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
     let transport = QuicTransport::bind(profile.identity(), SocketAddr::new(net.bind, net.port))?;
     let mut discoveries: Vec<Arc<dyn Discovery>> = Vec::new();
     if net.mdns {
+        // iOS only lets applications with a special entitlement use
+        // multicast sockets; the system's DNS-SD service needs none.
+        #[cfg(target_os = "ios")]
+        discoveries.push(Arc::new(dnssd::DnsSdDiscovery::new()?));
+        #[cfg(not(target_os = "ios"))]
         discoveries.push(Arc::new(MdnsDiscovery::new()?));
     }
     let mut introducers = Vec::new();

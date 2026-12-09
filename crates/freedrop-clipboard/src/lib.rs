@@ -8,7 +8,7 @@
 //! | `MacClipboard` | macOS | promised data (`NSPasteboardItemDataProvider`) |
 //! | `X11Clipboard` | Linux/BSD under X11 | selection ownership (`SelectionRequest`) |
 //! | `WaylandClipboard` | Wayland compositors with `ext-data-control-v1` or `wlr-data-control-unstable-v1` | data source `send` |
-//! | `AndroidClipboard` | Android (the app shell supplies the system calls) | images only; text is fetched when announced |
+//! | `AndroidClipboard` | Android and iOS (the app shell supplies the system calls) | images only; text is fetched when announced |
 //! | `FileClipboard` | anywhere | a directory stands in for the clipboard (testing) |
 //!
 //! [`system_backend`] picks the right one for the running session and
@@ -40,13 +40,13 @@ pub mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MacClipboard;
 
-#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))]
 pub mod wayland;
-#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))]
 pub mod x11;
-#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))]
 pub use wayland::WaylandClipboard;
-#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))]
 pub use x11::X11Clipboard;
 
 /// Why a clipboard backend could not be set up.
@@ -143,7 +143,7 @@ mod platform {
     }
 }
 
-#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))]
 mod platform {
     use super::*;
 
@@ -170,7 +170,7 @@ mod platform {
 #[cfg(not(any(
     windows,
     target_os = "macos",
-    all(unix, not(target_os = "android"), not(target_os = "macos"))
+    all(unix, not(any(target_os = "android", target_vendor = "apple")))
 )))]
 mod platform {
     use super::*;

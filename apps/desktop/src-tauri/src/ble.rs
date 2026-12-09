@@ -4,7 +4,8 @@
 //!
 //!   "off"     the radio is left alone (default)
 //!   "window"  on while the FreeDrop window is open
-//!   "always"  on for as long as FreeDrop runs (tray / background service)
+//!   "always"  on for as long as FreeDrop runs (tray / background service); not offered on iOS,
+//!             which suspends the app soon after it leaves the screen
 //!
 //! plus the time after which a device that went silent is dropped from the list.
 //!
@@ -35,7 +36,7 @@ pub fn valid_expiry(seconds: u32) -> bool {
 
 /// Is there a Bluetooth backend for this platform at all?
 pub fn supported() -> bool {
-    cfg!(any(windows, target_os = "android", target_os = "linux", target_os = "macos"))
+    cfg!(any(windows, target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios"))
 }
 
 struct Policy {

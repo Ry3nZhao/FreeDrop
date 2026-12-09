@@ -1,4 +1,4 @@
-#![cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+#![cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))]
 
 //! Tests of the Wayland data-control clipboard backend.
 //!

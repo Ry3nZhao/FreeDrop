@@ -132,8 +132,29 @@ pub async fn reveal_transfer(transfer_id: String) -> CmdResult<()> {
     Ok(())
 }
 
+/// iOS: open the Files app on the folder holding the received items (the app's Documents).
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn reveal_transfer(state: State<'_, AppState>, transfer_id: String) -> CmdResult<()> {
+    let transfer: Transfer = state
+        .node
+        .get_transfer(&self::transfer_id(&transfer_id)?)
+        .ok_or_else(|| CmdError::from(Error::TransferNotFound))?;
+    let folder = transfer
+        .saved_paths
+        .first()
+        .and_then(|path| path.parent().map(PathBuf::from))
+        .unwrap_or_else(|| state.node.get_settings().download_dir);
+    let folder = folder.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || crate::ios::call("ui.open_received", &folder))
+        .await
+        .map_err(|e| CmdError::new("io", e.to_string()))?
+        .map_err(|e| CmdError::new("io", e))?;
+    Ok(())
+}
+
 /// Open the file manager with the first received item selected (or the download folder).
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 #[tauri::command]
 pub fn reveal_transfer(app: AppHandle, state: State<'_, AppState>, transfer_id: String) -> CmdResult<()> {
     let transfer: Transfer = state
@@ -250,7 +271,10 @@ fn merged_settings(app: &AppHandle, state: &AppState) -> UiSettings {
         // Android: the core's directory is only a staging area; the user sees the shared collections.
         #[cfg(target_os = "android")]
         download_dir: "Download/FreeDrop".into(),
-        #[cfg(not(target_os = "android"))]
+        // iOS: the app's Documents folder, as the Files app names it.
+        #[cfg(target_os = "ios")]
+        download_dir: "FreeDrop".into(),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         download_dir: core.download_dir.to_string_lossy().into_owned(),
         clipboard_sync: core.clipboard_sync,
         language: state.prefs.lock().unwrap().language.clone(),
@@ -276,7 +300,7 @@ pub async fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: Val
     if let Some(name) = patch.get("deviceName").and_then(Value::as_str) {
         next.device_name = name.to_owned();
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(dir) = patch.get("downloadDir").and_then(Value::as_str) {
         next.download_dir = PathBuf::from(dir);
     }
@@ -380,7 +404,7 @@ pub fn set_ui_locale(app: AppHandle, state: State<'_, AppState>, locale: String)
     let _ = crate::android::call("locale", &locale);
 }
 
-/// "android" | "windows" | "linux" | "macos": lets the UI hide what a platform does not have.
+/// "android" | "ios" | "windows" | "linux" | "macos": lets the UI hide what a platform does not have.
 #[tauri::command]
 pub fn get_platform() -> &'static str {
     std::env::consts::OS
@@ -396,8 +420,9 @@ pub fn get_system_theme() -> Value {
     serde_json::json!({ "mica": false, "accent": null })
 }
 
-/// Android only: UI requests handled by the Kotlin side (`Native.fromCore`), e.g. permission
-/// status and prompts, the pending share, Shizuku. Only `ui.*` kinds are let through.
+/// Android: UI requests handled by the Kotlin side (`Native.fromCore`), e.g. permission
+/// status and prompts, the pending share, Shizuku. iOS: the same for the Swift side (only the
+/// pending share, `ui.take_share`, so far). Only `ui.*` kinds are let through.
 #[tauri::command]
 pub async fn android_call(kind: String, payload: Option<String>) -> CmdResult<String> {
     if !kind.starts_with("ui.") {
@@ -410,10 +435,17 @@ pub async fn android_call(kind: String, payload: Option<String>) -> CmdResult<St
             .map_err(|e| CmdError::new("io", e.to_string()))?
             .map_err(|e| CmdError::new("io", e))
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        tauri::async_runtime::spawn_blocking(move || crate::ios::call(&kind, payload.as_deref().unwrap_or("")))
+            .await
+            .map_err(|e| CmdError::new("io", e.to_string()))?
+            .map_err(|e| CmdError::new("io", e))
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = payload;
-        Err(CmdError::new("invalid_state", "only available on Android"))
+        Err(CmdError::new("invalid_state", "only available on Android and iOS"))
     }
 }
 

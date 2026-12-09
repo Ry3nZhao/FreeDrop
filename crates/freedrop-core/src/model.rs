@@ -19,6 +19,9 @@ pub enum DeviceKind {
     Android,
     #[serde(rename = "macos")]
     MacOs,
+    /// iPhone and iPad.
+    #[serde(rename = "ios")]
+    Ios,
     /// A platform this build does not know about yet.
     #[serde(other)]
     Unknown,
@@ -32,6 +35,7 @@ impl DeviceKind {
             DeviceKind::Linux => "linux",
             DeviceKind::Android => "android",
             DeviceKind::MacOs => "macos",
+            DeviceKind::Ios => "ios",
             DeviceKind::Unknown => "unknown",
         }
     }
@@ -43,6 +47,7 @@ impl DeviceKind {
             "linux" => DeviceKind::Linux,
             "android" => DeviceKind::Android,
             "macos" => DeviceKind::MacOs,
+            "ios" => DeviceKind::Ios,
             _ => DeviceKind::Unknown,
         }
     }
@@ -57,6 +62,8 @@ impl DeviceKind {
             DeviceKind::Linux
         } else if cfg!(target_os = "macos") {
             DeviceKind::MacOs
+        } else if cfg!(target_os = "ios") {
+            DeviceKind::Ios
         } else {
             DeviceKind::Unknown
         }
@@ -305,6 +312,7 @@ mod tests {
             DeviceKind::Linux,
             DeviceKind::Android,
             DeviceKind::MacOs,
+            DeviceKind::Ios,
             DeviceKind::Unknown,
         ] {
             let json = serde_json::to_value(kind).unwrap();

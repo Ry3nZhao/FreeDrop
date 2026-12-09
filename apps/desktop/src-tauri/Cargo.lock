@@ -1673,6 +1673,7 @@ version = "1.1.0"
 dependencies = [
  "async-trait",
  "data-encoding",
+ "dispatch2",
  "freedrop-ble",
  "freedrop-core",
  "getrandom 0.4.3",

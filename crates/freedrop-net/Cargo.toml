@@ -6,8 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lints]
-workspace = true
+# The DNS-SD backend for Apple platforms (src/dnssd.rs) calls the system's C
+# API; it is the only module of the crate that may use `unsafe`.
+[lints.rust]
+unsafe_code = "deny"
 
 [dependencies]
 async-trait = "0.1"
@@ -24,6 +26,9 @@ socket2 = "0.6"
 thiserror = "2"
 tokio = { version = "1.54", features = ["rt", "sync", "time", "net", "macros"] }
 tracing = "0.1"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+dispatch2 = "0.3"
 
 [dev-dependencies]
 blake3 = "1.8"

@@ -15,8 +15,8 @@
 //!   shared by all platforms.
 //! * [`BleDiscovery`] - the platform backend: WinRT on Windows, BlueZ on
 //!   Linux; on Android the [`bridge`] driven by the application's own radio
-//!   (see [`install_radio`]); on macOS the [`bridge`] driven by
-//!   CoreBluetooth. Other platforms report that they are unsupported.
+//!   (see [`install_radio`]); on macOS and iOS the [`bridge`] driven
+//!   by CoreBluetooth. Other platforms report that they are unsupported.
 //! * [`bridge`] - the backend for a radio that lives outside this crate.
 //!   Compiled everywhere so that its logic is tested on any machine.
 //! * [`control`] - switching a backend on and off and changing its expiry
@@ -52,24 +52,26 @@ pub use bluez::BleDiscovery;
 
 // CoreBluetooth is reached through Objective-C bindings, all of them
 // `unsafe`; this is the only module of the crate that may use `unsafe`.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(unsafe_code)]
 mod corebluetooth;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use corebluetooth::BleDiscovery;
 
 #[cfg(not(any(
     windows,
     target_os = "android",
     target_os = "linux",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "ios"
 )))]
 mod unsupported;
 #[cfg(not(any(
     windows,
     target_os = "android",
     target_os = "linux",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "ios"
 )))]
 pub use unsupported::BleDiscovery;
 

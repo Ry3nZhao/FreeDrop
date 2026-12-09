@@ -28,7 +28,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))'.dependencies]
+[target.'cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))'.dependencies]
 x11rb = { version = "0.14", features = ["xfixes"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
@@ -56,5 +56,5 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time"] }
 image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 
 # The Wayland tests bring their own in-process mock compositor.
-[target.'cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))'.dev-dependencies]
+[target.'cfg(all(unix, not(any(target_os = "android", target_vendor = "apple"))))'.dev-dependencies]
 wayland-backend = "0.3"
