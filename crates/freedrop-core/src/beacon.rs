@@ -12,6 +12,12 @@
 //!   announced a beacon, *before* that device reveals its certificate (and
 //!   thereby its stable public key). It proves knowledge of the group secret
 //!   and is bound to the beacon's nonce so it expires with it.
+//!
+//! A knock can additionally be **bound** to some bytes of the request it
+//! travels with (protocol version 2, see [`make_bound_knock`]): the side
+//! channel introduction binds it to the asker's one-off X25519 key, so a
+//! device in the middle cannot take a member's knock and swap in its own key
+//! to get the answer (or the credentials of a direct link) sealed to itself.
 
 use crate::id::DeviceId;
 use crate::util::{ct_eq, hkdf32, hmac256, random_bytes};
@@ -100,17 +106,55 @@ impl Beacon {
     }
 }
 
+/// Separates bound knocks from plain ones; the MAC input of a plain knock
+/// is exactly 16 bytes, a bound one is always longer.
+const BIND_LABEL: &[u8] = b"freedrop/knock-bind/v2";
+
 fn knock_tag(
     secret: &[u8; 32],
     server: &DeviceId,
     server_nonce: &[u8; NONCE_LEN],
     client_nonce: &[u8; NONCE_LEN],
+    binding: Option<&[u8]>,
 ) -> [u8; TAG_LEN] {
     let key = hkdf32(secret, server.as_bytes(), b"freedrop/knock/v1");
-    let mac = hmac256(&key, &[server_nonce, client_nonce]);
+    let mac = match binding {
+        None => hmac256(&key, &[server_nonce, client_nonce]),
+        Some(binding) => hmac256(&key, &[server_nonce, client_nonce, BIND_LABEL, binding]),
+    };
     let mut tag = [0u8; TAG_LEN];
     tag.copy_from_slice(&mac[..TAG_LEN]);
     tag
+}
+
+fn build_knock(
+    secret: &[u8; 32],
+    server: &DeviceId,
+    server_nonce: &[u8; NONCE_LEN],
+    binding: Option<&[u8]>,
+) -> [u8; KNOCK_LEN] {
+    let client_nonce: [u8; NONCE_LEN] = random_bytes();
+    let tag = knock_tag(secret, server, server_nonce, &client_nonce, binding);
+    let mut out = [0u8; KNOCK_LEN];
+    out[..NONCE_LEN].copy_from_slice(&client_nonce);
+    out[NONCE_LEN..].copy_from_slice(&tag);
+    out
+}
+
+fn check_knock(
+    knock: &[u8],
+    secret: &[u8; 32],
+    server: &DeviceId,
+    server_nonce: &[u8; NONCE_LEN],
+    binding: Option<&[u8]>,
+) -> Option<[u8; NONCE_LEN]> {
+    if knock.len() != KNOCK_LEN {
+        return None;
+    }
+    let mut client_nonce = [0u8; NONCE_LEN];
+    client_nonce.copy_from_slice(&knock[..NONCE_LEN]);
+    let expected = knock_tag(secret, server, server_nonce, &client_nonce, binding);
+    ct_eq(&expected, &knock[NONCE_LEN..]).then_some(client_nonce)
 }
 
 /// Build a knock for connecting to `server`, whose current beacon carries
@@ -120,12 +164,19 @@ pub fn make_knock(
     server: &DeviceId,
     server_nonce: &[u8; NONCE_LEN],
 ) -> [u8; KNOCK_LEN] {
-    let client_nonce: [u8; NONCE_LEN] = random_bytes();
-    let tag = knock_tag(secret, server, server_nonce, &client_nonce);
-    let mut out = [0u8; KNOCK_LEN];
-    out[..NONCE_LEN].copy_from_slice(&client_nonce);
-    out[NONCE_LEN..].copy_from_slice(&tag);
-    out
+    build_knock(secret, server, server_nonce, None)
+}
+
+/// Like [`make_knock`], but the tag also covers `binding`: the knock is only
+/// good together with exactly these bytes. Same size and layout as a plain
+/// knock; a bound knock never verifies as a plain one and vice versa.
+pub fn make_bound_knock(
+    secret: &[u8; 32],
+    server: &DeviceId,
+    server_nonce: &[u8; NONCE_LEN],
+    binding: &[u8],
+) -> [u8; KNOCK_LEN] {
+    build_knock(secret, server, server_nonce, Some(binding))
 }
 
 /// Server side check. On success returns the client nonce so the caller can
@@ -136,13 +187,18 @@ pub fn verify_knock(
     server: &DeviceId,
     server_nonce: &[u8; NONCE_LEN],
 ) -> Option<[u8; NONCE_LEN]> {
-    if knock.len() != KNOCK_LEN {
-        return None;
-    }
-    let mut client_nonce = [0u8; NONCE_LEN];
-    client_nonce.copy_from_slice(&knock[..NONCE_LEN]);
-    let expected = knock_tag(secret, server, server_nonce, &client_nonce);
-    ct_eq(&expected, &knock[NONCE_LEN..]).then_some(client_nonce)
+    check_knock(knock, secret, server, server_nonce, None)
+}
+
+/// Server side check of a [`make_bound_knock`] knock against `binding`.
+pub fn verify_bound_knock(
+    knock: &[u8],
+    secret: &[u8; 32],
+    server: &DeviceId,
+    server_nonce: &[u8; NONCE_LEN],
+    binding: &[u8],
+) -> Option<[u8; NONCE_LEN]> {
+    check_knock(knock, secret, server, server_nonce, Some(binding))
 }
 
 #[cfg(test)]
@@ -208,5 +264,21 @@ mod tests {
         assert!(verify_knock(&knock[1..], &secret, &id(1), &nonce).is_none());
         let other = make_knock(&secret, &id(1), &nonce);
         assert_ne!(knock, other, "client nonces must differ");
+    }
+
+    #[test]
+    fn bound_knocks_only_verify_with_their_binding() {
+        let secret = [9u8; 32];
+        let nonce = [5u8; NONCE_LEN];
+        let knock = make_bound_knock(&secret, &id(1), &nonce, b"key A");
+        assert!(verify_bound_knock(&knock, &secret, &id(1), &nonce, b"key A").is_some());
+        // Someone in the middle swapping in their own key.
+        assert!(verify_bound_knock(&knock, &secret, &id(1), &nonce, b"key B").is_none());
+        // Stripping the binding (downgrade to a plain knock) does not work.
+        assert!(verify_knock(&knock, &secret, &id(1), &nonce).is_none());
+        // Nor does presenting a plain knock as a bound one.
+        let plain = make_knock(&secret, &id(1), &nonce);
+        assert!(verify_bound_knock(&plain, &secret, &id(1), &nonce, b"").is_none());
+        assert!(verify_bound_knock(&knock, &[8u8; 32], &id(1), &nonce, b"key A").is_none());
     }
 }

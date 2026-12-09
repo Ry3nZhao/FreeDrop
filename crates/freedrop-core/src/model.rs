@@ -228,6 +228,17 @@ pub struct Settings {
     /// Reserved for the clipboard feature; stored but not acted upon yet.
     #[serde(default)]
     pub clipboard_sync: bool,
+    /// Still talk to devices from before protocol version 2 (FreeDrop 1.1
+    /// and older) over side channels, whose introduction answers are neither
+    /// sealed nor signed. Connections themselves are always encrypted and
+    /// mutually authenticated; this only concerns the Bluetooth introduction
+    /// and the Wi-Fi Direct hand-over (`docs/SECURITY-TRANSPORT.md`).
+    #[serde(default = "default_true")]
+    pub allow_legacy_peers: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Progress of the pairing flow.

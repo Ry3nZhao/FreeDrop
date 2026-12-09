@@ -82,6 +82,8 @@ const en: typeof zh = {
     accept: 'Accept',
     decline: 'Decline',
     queue: '{count} more request waiting | {count} more requests waiting',
+    fingerprint: 'Fingerprint {fp}',
+    fingerprintHint: 'The sender sees the same fingerprint under the device name in its Settings; if it differs, this is not that device',
   },
   toast: {
     receiving: 'Receiving from {name}',
@@ -199,6 +201,8 @@ const en: typeof zh = {
     receiving: 'Receiving',
     discovery: 'Discovery',
     deviceName: 'Device name',
+    fingerprint: 'This device: fingerprint {fp}',
+    fingerprintHint: 'Others see this fingerprint when you send them something, so they can check it is you',
     downloadDir: 'Download folder',
     change: 'Change',
     clipboard: 'Shared clipboard',

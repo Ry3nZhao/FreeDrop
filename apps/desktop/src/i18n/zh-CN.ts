@@ -80,6 +80,8 @@ export default {
     accept: '接收',
     decline: '拒绝',
     queue: '还有 {count} 个请求',
+    fingerprint: '指纹 {fp}',
+    fingerprintHint: '对方在“设置”里设备名称下方看到的指纹应与此相同；不同就说明连到的不是它',
   },
   toast: {
     receiving: '正在从 {name} 接收',
@@ -197,6 +199,8 @@ export default {
     receiving: '接收',
     discovery: '发现',
     deviceName: '设备名称',
+    fingerprint: '本机指纹 {fp}',
+    fingerprintHint: '别人收到你发的内容时会看到这个指纹，可用来核对是不是你',
     downloadDir: '下载目录',
     change: '更改',
     clipboard: '共享剪贴板',

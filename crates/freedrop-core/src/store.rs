@@ -210,6 +210,7 @@ fn default_settings() -> Settings {
         device_name,
         download_dir,
         clipboard_sync: true,
+        allow_legacy_peers: true,
     }
 }
 

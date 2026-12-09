@@ -209,6 +209,8 @@ pub struct UiSettings {
     device_name: String,
     download_dir: String,
     clipboard_sync: bool,
+    /// talk to FreeDrop 1.1 and older over Bluetooth (their introduction is not encrypted)
+    allow_legacy_peers: bool,
     language: String,
     autostart: bool,
     /// Bluetooth LE discovery: "off" | "window" | "always"
@@ -253,6 +255,7 @@ fn merged_settings(app: &AppHandle, state: &AppState) -> UiSettings {
         #[cfg(not(target_os = "android"))]
         download_dir: core.download_dir.to_string_lossy().into_owned(),
         clipboard_sync: core.clipboard_sync,
+        allow_legacy_peers: core.allow_legacy_peers,
         language: state.prefs.lock().unwrap().language.clone(),
         autostart: autostart_enabled(app),
         ble: crate::ble::mode(),
@@ -282,6 +285,9 @@ pub async fn set_settings(app: AppHandle, state: State<'_, AppState>, patch: Val
     }
     if let Some(sync) = patch.get("clipboardSync").and_then(Value::as_bool) {
         next.clipboard_sync = sync;
+    }
+    if let Some(allow) = patch.get("allowLegacyPeers").and_then(Value::as_bool) {
+        next.allow_legacy_peers = allow;
     }
     if next != current {
         state.node.set_settings(next)?;

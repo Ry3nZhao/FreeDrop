@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Transfer } from '../backend'
 import { useApp } from '../stores/app'
-import { formatBytes } from '../utils/format'
+import { fingerprint, formatBytes } from '../utils/format'
 import BottomSheet from './BottomSheet.vue'
 import DeviceShape from './DeviceShape.vue'
 import Icon from './Icon.vue'
@@ -29,6 +29,10 @@ const isText = computed(() => items.value.length > 0 && items.value.every((i) =>
 const total = computed(() => items.value.reduce((n, i) => n + i.size, 0))
 const visibleItems = computed(() => items.value.slice(0, 3))
 const hasThumb = computed(() => !!shown.value?.thumbnail)
+// Not one of my devices: show who exactly is asking, so it can be checked.
+const peerFingerprint = computed(() =>
+  shown.value && (peer.value?.trust ?? 'stranger') !== 'mine' ? fingerprint(shown.value.peerId) : '',
+)
 
 function respond(accept: boolean) {
   const id = app.currentIncoming.value?.id
@@ -45,6 +49,9 @@ function respond(accept: boolean) {
           <h2 class="ellipsis">{{ t('incoming.title', { name: sender }) }}</h2>
           <p class="muted">
             {{ isText ? t('incoming.text') : t('incoming.summary', items.length) }}<template v-if="!isText"> · {{ formatBytes(total) }}</template>
+          </p>
+          <p v-if="peerFingerprint" class="fp faint" :title="t('incoming.fingerprintHint')">
+            {{ t('incoming.fingerprint', { fp: peerFingerprint }) }}
           </p>
         </div>
       </div>
@@ -84,6 +91,12 @@ function respond(accept: boolean) {
   align-items: center;
   gap: 14px;
   min-width: 0;
+}
+.fp {
+  margin-top: 2px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
 }
 .who-text {
   min-width: 0;

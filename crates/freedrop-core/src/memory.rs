@@ -37,6 +37,16 @@ struct HubState {
     handlers: HashMap<u64, Arc<dyn IntroductionHandler>>,
     /// Requests carried by the introducers, for tests to inspect.
     introductions: u64,
+    tap: Option<Arc<dyn IntroductionTap>>,
+    proto: Option<u16>,
+}
+
+/// Something sitting on the side channel between the asking and the asked
+/// device (for tests: an attacker in the middle). It sees each request and
+/// decides what the asker gets back; `forward` delivers any bytes to the
+/// device that was asked and returns its answer.
+pub trait IntroductionTap: Send + Sync {
+    fn relay(&self, request: &[u8], forward: &dyn Fn(&[u8]) -> Vec<u8>) -> Vec<u8>;
 }
 
 /// Shared medium connecting [`MemoryDiscovery`] instances.
@@ -62,6 +72,16 @@ impl MemoryHub {
         self.state.lock().unwrap().introductions
     }
 
+    /// Route every introduction through `tap` from now on.
+    pub fn tap(&self, tap: Arc<dyn IntroductionTap>) {
+        self.state.lock().unwrap().tap = Some(tap);
+    }
+
+    /// Report every device as announcing this protocol version, as if they
+    /// all were older (or newer) builds.
+    pub fn announce_proto(&self, proto: u16) {
+        self.state.lock().unwrap().proto = Some(proto);
+    }
     /// Create a participant.
     pub fn discovery(&self) -> MemoryDiscovery {
         let mut state = self.state.lock().unwrap();
@@ -88,6 +108,7 @@ fn sighting(
     serial: u64,
     announcement: &Announcement,
     without_addresses: bool,
+    proto: Option<u16>,
 ) -> Sighting {
     let addrs = if without_addresses {
         vec![PeerAddr::Other {
@@ -115,7 +136,7 @@ fn sighting(
         key: key(participant, serial),
         identity: announcement.identity.clone(),
         pairing: announcement.pairing,
-        proto: announcement.proto,
+        proto: proto.unwrap_or(announcement.proto),
         addrs,
     }
 }
@@ -157,20 +178,22 @@ impl Introducer for MemoryIntroducer {
     }
 
     async fn ask(&self, addr: &PeerAddr, request: &[u8]) -> Result<Vec<u8>> {
-        let handler = {
+        let (handler, tap) = {
             let mut state = self.hub.state.lock().unwrap();
             state.introductions += 1;
-            match addr {
+            let handler = match addr {
                 PeerAddr::Other { address, .. } => address
                     .parse()
                     .ok()
                     .and_then(|participant: u64| state.handlers.get(&participant).cloned()),
                 _ => None,
-            }
+            };
+            (handler, state.tap.clone())
         };
-        match handler {
-            Some(handler) => Ok(handler.answer(request)),
-            None => Err(Error::Transport("no such participant".into())),
+        match (handler, tap) {
+            (Some(handler), Some(tap)) => Ok(tap.relay(request, &|bytes| handler.answer(bytes))),
+            (Some(handler), None) => Ok(handler.answer(request)),
+            (None, _) => Err(Error::Transport("no such participant".into())),
         }
     }
 
@@ -201,6 +224,7 @@ impl Discovery for MemoryDiscovery {
                     *serial,
                     announcement,
                     state.without_addresses,
+                    state.proto,
                 )));
             }
         }
@@ -226,6 +250,7 @@ impl Discovery for MemoryDiscovery {
                     serial,
                     &announcement,
                     state.without_addresses,
+                    state.proto,
                 )),
             );
             state.announcements.insert(self.id, (serial, announcement));

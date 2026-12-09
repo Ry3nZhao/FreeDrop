@@ -1246,7 +1246,11 @@ async fn devices_found_without_an_address_are_asked_for_one() {
             transport: "memory".into(),
             address: participant.into(),
         };
-        let request = Request { knock, link: None };
+        let request = Request {
+            knock,
+            link: None,
+            seal: None,
+        };
         let response = stranger.ask(&addr, &request.encode()).await;
         Response::decode(&response.unwrap()).unwrap()
     };
@@ -1480,6 +1484,7 @@ mod direct_link {
                 can_host: false,
                 key: secret.public(),
             }),
+            seal: Some(secret.public()),
         };
         let addr = PeerAddr::Other {
             transport: "memory".into(),
@@ -1856,5 +1861,269 @@ mod clipboard_sync {
 
         alice.node.clipboard_stop();
         assert_eq!(alice.node.clipboard_status().state, ClipboardState::Stopped);
+    }
+}
+
+// ------------------------------------------------- side channel security
+
+/// The Bluetooth-style introduction with someone in the middle
+/// (`docs/SECURITY-TRANSPORT.md`): answers are sealed to the asker and signed
+/// by the device it expects; knocks are bound to the asker's key; plain
+/// answers are only taken from devices that predate protocol version 2.
+mod side_channel_security {
+    use std::sync::Mutex;
+
+    use freedrop_core::Identity;
+    use freedrop_core::intro::{self, Request, Response};
+    use freedrop_core::memory::IntroductionTap;
+
+    use super::*;
+
+    /// Status byte of a sealed answer.
+    const SEALED: u8 = 2;
+
+    /// Forwards everything as it is and keeps a copy.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<(Vec<u8>, Vec<u8>)>>);
+
+    impl IntroductionTap for Recorder {
+        fn relay(&self, request: &[u8], forward: &dyn Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+            let answer = forward(request);
+            self.0
+                .lock()
+                .unwrap()
+                .push((request.to_vec(), answer.clone()));
+            answer
+        }
+    }
+
+    /// Rewrites each request before forwarding it and reports what the
+    /// asked device answered to the rewritten one.
+    struct Rewriter<F>(F, Mutex<Vec<Vec<u8>>>);
+
+    impl<F: Fn(Request) -> Request + Send + Sync> IntroductionTap for Rewriter<F> {
+        fn relay(&self, request: &[u8], forward: &dyn Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+            let rewritten = (self.0)(Request::decode(request).unwrap());
+            let answer = forward(&rewritten.encode());
+            self.1.lock().unwrap().push(answer.clone());
+            answer
+        }
+    }
+
+    /// Answers by itself, never asking the real device.
+    struct Impostor(Identity, SocketAddr);
+
+    impl IntroductionTap for Impostor {
+        fn relay(&self, request: &[u8], _forward: &dyn Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+            let request = Request::decode(request).unwrap();
+            let answer = Response::Reachable(vec![self.1]);
+            match request.seal {
+                Some(key) => intro::seal_response(&answer, &key, &self.0).unwrap(),
+                None => answer.encode(),
+            }
+        }
+    }
+
+    async fn failed_send(from: &mut Peer, to: &Peer) -> String {
+        let id = from
+            .node
+            .send_text(to.id(), "should not arrive".into())
+            .await
+            .unwrap();
+        let transfer = from.finished(id).await;
+        assert_eq!(transfer.state, TransferState::Failed);
+        transfer.error.unwrap_or_default()
+    }
+
+    async fn pair_without_addresses() -> (MemoryHub, Peer, Peer) {
+        let hub = MemoryHub::without_addresses();
+        let mut alice = Peer::start(&hub, "Alice").await;
+        let mut bob = Peer::start(&hub, "Bob").await;
+        pair(&mut alice, &mut bob).await;
+        (hub, alice, bob)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answers_are_sealed_and_show_nothing_in_the_clear() {
+        let (hub, mut alice, mut bob) = pair_without_addresses().await;
+        let recorder = Arc::new(Recorder::default());
+        hub.tap(recorder.clone());
+
+        let id = bob
+            .node
+            .send_text(alice.id(), "through the tap".into())
+            .await
+            .unwrap();
+        assert_eq!(bob.finished(id).await.state, TransferState::Done);
+        assert_eq!(alice.finished(id).await.state, TransferState::Done);
+
+        let seen = recorder.0.lock().unwrap().clone();
+        assert!(!seen.is_empty());
+        let port = alice.addr.port().to_be_bytes();
+        let endpoint = [127, 0, 0, 1, port[0], port[1]];
+        for (request, answer) in &seen {
+            // Every request carries a sealing key, every answer is sealed.
+            assert!(Request::decode(request).unwrap().seal.is_some());
+            assert_eq!(answer[1], SEALED, "plain answer: {answer:?}");
+            assert!(!answer.windows(6).any(|w| w == endpoint));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_knock_cannot_be_moved_to_another_key() {
+        let (hub, alice, mut bob) = pair_without_addresses().await;
+        // Takes Bob's knock (good for Alice's group) and swaps in its own
+        // key, so that the answer would be sealed to it.
+        let mallory = freedrop_core::link::LinkSecret::new();
+        let mallory_key = mallory.public();
+        let rewriter = Arc::new(Rewriter(
+            move |mut request: Request| {
+                request.seal = Some(mallory_key);
+                request
+            },
+            Mutex::new(Vec::new()),
+        ));
+        hub.tap(rewriter.clone());
+
+        failed_send(&mut bob, &alice).await;
+        let answers = rewriter.1.lock().unwrap().clone();
+        assert!(!answers.is_empty());
+        for answer in answers {
+            assert_eq!(Response::decode(&answer).unwrap(), Response::Refused);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stripped_answer_from_a_current_device_is_refused() {
+        let hub = MemoryHub::without_addresses();
+        let alice = Peer::start(&hub, "Alice").await;
+        let mut bob = Peer::start(&hub, "Bob").await;
+        alice.node.set_visibility(Visibility::Everyone);
+        bob.sees(&alice, Trust::Stranger).await;
+        // Drops the sealing key, so Alice answers in the clear (as she
+        // would to an older device), and passes that on.
+        let rewriter = Arc::new(Rewriter(
+            |mut request: Request| {
+                request.seal = None;
+                request
+            },
+            Mutex::new(Vec::new()),
+        ));
+        hub.tap(rewriter.clone());
+
+        let error = failed_send(&mut bob, &alice).await;
+        assert!(error.contains("not sealed"), "{error}");
+        assert!(
+            rewriter
+                .1
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|answer| answer[1] != SEALED),
+            "Alice should have answered in the clear"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_impostor_cannot_answer_for_a_device() {
+        let hub = MemoryHub::without_addresses();
+        let alice = Peer::start(&hub, "Alice").await;
+        let mut bob = Peer::start(&hub, "Bob").await;
+        alice.node.set_visibility(Visibility::Everyone);
+        bob.sees(&alice, Trust::Stranger).await;
+        // A properly sealed, properly signed answer - by the wrong device.
+        hub.tap(Arc::new(Impostor(
+            Identity::generate(),
+            "127.0.0.1:9".parse().unwrap(),
+        )));
+        let error = failed_send(&mut bob, &alice).await;
+        assert!(error.contains("another device"), "{error}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn older_devices_work_unless_refused() {
+        // Everybody looks like FreeDrop 1.1: plain requests, plain answers.
+        let hub = MemoryHub::without_addresses();
+        hub.announce_proto(1);
+        let mut alice = Peer::start(&hub, "Alice").await;
+        let mut bob = Peer::start(&hub, "Bob").await;
+        alice.node.set_visibility(Visibility::Everyone);
+        bob.sees(&alice, Trust::Stranger).await;
+        let rewriter = Arc::new(Rewriter(
+            |mut request: Request| {
+                request.seal = None;
+                request
+            },
+            Mutex::new(Vec::new()),
+        ));
+        hub.tap(rewriter);
+
+        // Allowed by default, for compatibility.
+        let id = bob
+            .node
+            .send_text(alice.id(), "from an old friend".into())
+            .await
+            .unwrap();
+        alice
+            .event(|event| match event {
+                Event::IncomingRequest(request) => Some(request.transfer.id),
+                _ => None,
+            })
+            .await;
+        alice.node.respond_incoming(id, true).unwrap();
+        assert_eq!(bob.finished(id).await.state, TransferState::Done);
+
+        // The asker can refuse them, and says why.
+        let mut settings = bob.node.get_settings();
+        settings.allow_legacy_peers = false;
+        bob.node.set_settings(settings).unwrap();
+        let error = failed_send(&mut bob, &alice).await;
+        assert!(error.contains("older FreeDrop"), "{error}");
+
+        // So can the asked device: a plain request gets nothing.
+        let mut settings = alice.node.get_settings();
+        settings.allow_legacy_peers = false;
+        alice.node.set_settings(settings).unwrap();
+        let stranger = hub.discovery().introducer();
+        let addr = freedrop_core::backend::PeerAddr::Other {
+            transport: "memory".into(),
+            address: "1".into(),
+        };
+        use freedrop_core::backend::Introducer;
+        let plain = Request::default();
+        let answer = stranger.ask(&addr, &plain.encode()).await.unwrap();
+        assert_eq!(Response::decode(&answer).unwrap(), Response::Refused);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn older_paired_devices_are_still_introduced() {
+        // In `mine` mode a FreeDrop 1.1 device only verifies plain knocks;
+        // a route to it must not use a bound one.
+        let hub = MemoryHub::without_addresses();
+        hub.announce_proto(1);
+        let mut alice = Peer::start(&hub, "Alice").await;
+        let mut bob = Peer::start(&hub, "Bob").await;
+        pair(&mut alice, &mut bob).await;
+        let recorder = Arc::new(Recorder::default());
+        hub.tap(recorder.clone());
+        let id = bob
+            .node
+            .send_text(alice.id(), "the old way".into())
+            .await
+            .unwrap();
+        assert_eq!(bob.finished(id).await.state, TransferState::Done);
+        for (request, _) in recorder.0.lock().unwrap().iter() {
+            let request = Request::decode(request).unwrap();
+            assert!(request.seal.is_none() && request.knock.is_some());
+        }
+
+        // Refused up front when the user wants nothing to do with them.
+        let mut settings = bob.node.get_settings();
+        settings.allow_legacy_peers = false;
+        bob.node.set_settings(settings).unwrap();
+        let asked = hub.introductions();
+        let error = failed_send(&mut bob, &alice).await;
+        assert!(error.contains("older FreeDrop"), "{error}");
+        assert_eq!(hub.introductions(), asked, "nothing should have been sent");
     }
 }

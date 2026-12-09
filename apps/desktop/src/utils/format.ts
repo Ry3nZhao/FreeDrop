@@ -11,6 +11,17 @@ export function formatBytes(bytes: number): string {
   return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`
 }
 
+/**
+ * The part of a device ID people compare to make sure they reach the right device
+ * (docs/SECURITY-TRANSPORT.md): its first 10 characters (50 bits), as "ABCDE-FGHIJ".
+ * The ID is the hash of the key the connection is authenticated with, so a device in
+ * the middle cannot show the same fingerprint.
+ */
+export function fingerprint(id: string): string {
+  const head = id.replace(/[^a-z0-9]/gi, '').slice(0, 10).toUpperCase()
+  return head.length > 5 ? `${head.slice(0, 5)}-${head.slice(5)}` : head
+}
+
 /** mm:ss */
 export function formatCountdown(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000))
