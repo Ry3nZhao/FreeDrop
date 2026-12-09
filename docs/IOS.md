@@ -65,11 +65,11 @@ crates/freedrop-net/src/dnssd.rs   iOS 用的发现后端（系统 DNS-SD）
 | 功能 | 前台 | 后台 | 做法 / 条件 | 状态 |
 |------|------|------|------------|------|
 | 局域网发现（mDNS） | 能被发现，也能发现别人 | 不公告自己（避免别人看到一台连不上的设备）；回到前台立即重新公告 | 系统 DNS-SD（mDNSResponder），见 3.1。要“本地网络”权限；Info.plist 里有 `NSLocalNetworkUsageDescription` 和 `NSBonjourServices: _freedrop._udp` | macOS 上对真实 mDNSResponder 自动测试通过；iOS 未实测 |
-| 局域网 QUIC 收发 | 能 | 正在进行的传输还能跑约 30 秒（后台任务）；新连接进不来 | 与其他平台相同的 `freedrop-net` QUIC | 模拟器能启动；收发未实测 |
+| 局域网 QUIC 收发 | 能 | 正在进行的传输还能跑约 30 秒（后台任务）；新连接进不来 | 与其他平台相同的 `freedrop-net` QUIC | 模拟器（iPhone、iPad）能启动，界面、设备名、剪贴板后端正常；收发未实测 |
 | 配对（6 位码） | 能 | — | 与其他平台相同 | 未实测 |
 | 收到的文件 | 存进 App 的 Documents，在“文件” App 的“我的 iPhone › FreeDrop” | 后台任务内收完的照样落盘 | `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`；历史里“显示”打开“文件” App 的这个文件夹 | 未实测 |
 | 收到照片存进“照片” | 不自动 | — | 用户在“文件”里“存储图像”。自动入相册要 `NSPhotoLibraryAddUsageDescription`，以后可加 | 未做 |
-| 分享扩展（从别的 App 分享给 FreeDrop） | 扩展把内容放进 App Group，提示“打开 FreeDrop 选设备”，并发一条点了就打开 FreeDrop 的通知 | 同左（扩展本身随时可用） | 见 3.5。**要签名并开 App Group**，未签名包里扩展只会提示“没有 App Group” | 编译通过；未实测 |
+| 分享扩展（从别的 App 分享给 FreeDrop） | 扩展把内容放进 App Group，提示“打开 FreeDrop 选设备”，并发一条点了就打开 FreeDrop 的通知 | 同左（扩展本身随时可用） | 见 3.5。**要签名并开 App Group**，未签名包里扩展只会提示“没有 App Group” | 编译通过，已嵌进 App（CI 检查）；未实测 |
 | 剪贴板：别的设备 → iPhone | 对方复制后，FreeDrop 在前台时立即写进剪贴板（文字和图片），2 分钟后过期 | 挂起时收不到通知；回到前台后的下一次复制才会同步 | 复用 Android 的剪贴板逻辑（文字到达即取；图片也立即取，因为 App 挂起后无法按需提供） | 未实测 |
 | 剪贴板：iPhone → 别的设备 | 只有文字。FreeDrop 在前台时每秒看一次 `changeCount`；切回 FreeDrop 时也会查一次“离开期间复制的东西” | 不能（iOS 不允许后台读剪贴板） | 读剪贴板时 iOS 16+ 会弹“允许粘贴”，除非用户在“设置 › FreeDrop › 从其他 App 粘贴”选“允许”。只有打开“共享剪贴板”时才看剪贴板 | 未实测 |
 | 蓝牙 LE 发现 | iPhone 能扫描并看到别的设备，也能通过 GATT 问到它们的地址；GATT 服务端也在 | 不做（没有声明 `bluetooth-central/peripheral` 后台模式；设置里没有“始终”） | 与 macOS 同一个 CoreBluetooth 后端。**iOS 不允许应用在广播里放厂商数据**，只能广播服务 UUID，所以别的设备多半**看不到 iPhone**（只认厂商数据的扫描端看不到），见 3.3 | 编译通过；未实测 |
@@ -193,10 +193,12 @@ iOS 上需要 crypto 会话注意的地方：
 `.github/workflows/apple.yml`（推送 `claude/apple-platforms-*`、改动 `apps/`、`crates/` 的 PR、或手动运行）：
 
 1. 对 iOS 目标跑 clippy（`-D warnings`）；
-2. `pnpm tauri ios build --target aarch64-sim --debug --no-sign`：模拟器包；
-3. 在 iPhone 模拟器上安装、启动，40 秒后截图、确认进程还活着、确认核心启动（日志里有 `freedrop: clipboard ...`）；再在 iPad 模拟器上截一张；
+2. 用 XcodeGen 从 `project.yml` 重新生成 Xcode 工程（结果在 artifact `ios-gen-apple`）；
+3. `pnpm tauri ios build --target aarch64-sim --debug --no-sign`：模拟器包；
+4. 检查分享扩展已嵌进 App、Info.plist 里有 `_freedrop._udp`；在 iPhone 模拟器上安装、启动，40 秒后截图、确认进程还活着，
+   并保存系统日志（`oslog.txt`，核心启动时会写 `freedrop: clipboard Running backend=Some("ios")`）；再在 iPad 模拟器上截一张；
    截图和日志在 artifact `ios-simulator-run`；
-4. `pnpm tauri ios build --no-sign`：未签名的设备包 `FreeDrop-ios-unsigned`（`.ipa`）。**未签名的包装不到真机上**，要用自己的证书重签。
+5. `pnpm tauri ios build --no-sign`：未签名的设备包 `FreeDrop-ios-unsigned`（`.ipa`）。**未签名的包装不到真机上**，要用自己的证书重签。
 
 ### 7.2 在 Mac 上本地构建
 
