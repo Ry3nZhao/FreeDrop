@@ -66,6 +66,7 @@ export class TauriBackend implements Backend {
   cancelTransfer = (transferId: string) => invoke<void>('cancel_transfer', { transferId })
   resendTransfer = (transferId: string) => invoke<string>('resend_transfer', { transferId })
   revealTransfer = (transferId: string) => invoke<void>('reveal_transfer', { transferId })
+  openNetworkSettings = () => invoke<void>('open_network_settings')
 
   getVisibility = () => invoke<VisibilityState>('get_visibility')
   setVisibility = (mode: VisibilityMode) => invoke<VisibilityState>('set_visibility', { mode })

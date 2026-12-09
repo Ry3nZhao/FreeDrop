@@ -35,7 +35,8 @@ async function changeDir() {
 
 const version = '1.1.0'
 
-const bleModes: BleMode[] = ['off', 'window', 'always']
+// iOS suspends the app soon after it leaves the screen, so "always" cannot be kept there.
+const bleModes = computed<BleMode[]>(() => (app.isIos.value ? ['off', 'window'] : ['off', 'window', 'always']))
 const bleKey = { off: 'bleOff', window: 'bleWindow', always: 'bleAlways' } as const
 
 async function setBleMode(mode: BleMode) {
@@ -132,8 +133,9 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
           <span class="label">{{ t('settings.downloadDir') }}</span>
           <span class="hint faint ellipsis path" :title="app.settings.value.downloadDir">{{ app.settings.value.downloadDir }}</span>
           <span v-if="app.isAndroid.value" class="hint faint">{{ t('android.downloadHint') }}</span>
+          <span v-if="app.isIos.value" class="hint faint">{{ t('android.iosDownloadHint') }}</span>
         </div>
-        <button v-if="!app.isAndroid.value" class="btn" @click="changeDir"><Icon name="folder" :size="15" />{{ t('settings.change') }}</button>
+        <button v-if="!app.isMobile.value" class="btn" @click="changeDir"><Icon name="folder" :size="15" />{{ t('settings.change') }}</button>
       </div>
     </section>
 
@@ -165,8 +167,8 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
       <section class="card group rows">
         <div class="item col">
           <span id="ble-label" class="label">{{ t('settings.ble') }}</span>
-          <div class="seg" role="radiogroup" aria-labelledby="ble-label">
-            <span class="thumb" :style="{ transform: `translateX(${bleModes.indexOf(app.settings.value.ble) * 100}%)` }" :class="{ off: app.settings.value.ble === 'off' }" />
+          <div class="seg" role="radiogroup" aria-labelledby="ble-label" :style="{ '--n': bleModes.length }">
+            <span class="thumb" :style="{ transform: `translateX(${Math.max(0, bleModes.indexOf(app.settings.value.ble)) * 100}%)` }" :class="{ off: app.settings.value.ble === 'off' }" />
             <button
               v-for="m in bleModes"
               :key="m"
@@ -232,7 +234,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
     <h2 class="section-title">{{ t('settings.general') }}</h2>
     <section class="card group rows">
       <!-- Launch at login and the tray are desktop features. -->
-      <div v-if="!app.isAndroid.value" class="item">
+      <div v-if="!app.isMobile.value" class="item">
         <span class="label grow">{{ t('settings.autostart') }}</span>
         <Toggle
           :model-value="app.settings.value.autostart"
@@ -345,7 +347,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 .seg {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(var(--n, 3), 1fr);
   border: var(--stroke) solid var(--line-strong);
   border-radius: var(--r-m);
   background: var(--card);
@@ -354,7 +356,7 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 .seg .thumb {
   position: absolute;
   inset: 0 auto 0 0;
-  width: calc(100% / 3);
+  width: calc(100% / var(--n, 3));
   background: var(--acc);
   transition: transform 0.25s var(--ease), background 0.2s;
 }
@@ -375,7 +377,8 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 .seg:has(.thumb.off) button.on {
   color: var(--bg);
 }
-html[data-platform='android'] .seg button {
+html[data-platform='android'] .seg button,
+html[data-platform='ios'] .seg button {
   height: 38px;
 }
 .about {

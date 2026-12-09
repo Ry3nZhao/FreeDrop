@@ -175,6 +175,32 @@ pub fn reveal_transfer(app: AppHandle, state: State<'_, AppState>, transfer_id: 
     }
 }
 
+/// macOS 15 and iOS: the system settings where FreeDrop's "Local Network" access is switched
+/// (macOS: Privacy & Security > Local Network; iOS: FreeDrop's own page in Settings).
+#[tauri::command]
+pub async fn open_network_settings(app: AppHandle) -> CmdResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        app.opener()
+            .open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork", None::<&str>)
+            .map_err(|e| CmdError::new("io", e.to_string()))
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(|| crate::ios::call("ui.open_settings", ""))
+            .await
+            .map_err(|e| CmdError::new("io", e.to_string()))?
+            .map(drop)
+            .map_err(|e| CmdError::new("io", e))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = app;
+        Err(CmdError::new("invalid_state", "only available on macOS and iOS"))
+    }
+}
+
 // ---------------------------------------------------------------------------- visibility
 
 fn parse_mode(mode: &str) -> CmdResult<Visibility> {

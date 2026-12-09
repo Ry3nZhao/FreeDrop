@@ -17,12 +17,15 @@
 //! | `device.name` | | returns `UIDevice.current.name` |
 //! | `ui.take_share` | | returns what the share extension left (JSON `PendingShare`) or "" |
 //! | `ui.open_received` | folder | opens the Files app on that folder |
+//! | `ui.open_settings` | | opens FreeDrop's page in Settings (Local Network, Bluetooth, ...) |
 //! | `bg.begin` / `bg.end` | | holds / releases a background task while transfers run |
 //! | `notify` | JSON `{ title, body }` | posts a local notification, unless the app is in front |
 //! | `clip.watch` | `1` / `0` | starts / stops looking for copies made on this device |
 //! | `clip.set_text` | text | puts remote text on the pasteboard (marked as FreeDrop's) |
 //! | `clip.set_image` | offer token | fetches the image with `freedrop_ios_clipboard_image`, puts it on the pasteboard |
 //! | `clip.clear` | | removes FreeDrop's content from the pasteboard if it is still there |
+//! | `wifi.join` | JSON `{ ssid, passphrase }` | joins that Wi-Fi network (`NEHotspotConfiguration`) |
+//! | `wifi.release` | | forgets the network joined last |
 //!
 //! Kinds Swift sends: `foreground`, `background`, `share` (the share extension left something),
 //! `clip.text` (text the user copied).
@@ -97,8 +100,16 @@ pub unsafe extern "C" fn freedrop_ios_event(kind: *const c_char, payload: *const
     let payload = string(payload);
     match kind.as_str() {
         // Bluetooth discovery "while the window is open" follows the app being in front.
-        "foreground" => crate::ble::set_window_open(true),
-        "background" => crate::ble::set_window_open(false),
+        "foreground" => {
+            crate::ble::set_window_open(true);
+            freedrop_net::dnssd::set_suspended(false);
+        }
+        // iOS suspends the app shortly: stop announcing it, or others see a device that does
+        // not answer. Transfers already running keep their connections.
+        "background" => {
+            crate::ble::set_window_open(false);
+            freedrop_net::dnssd::set_suspended(true);
+        }
         "share" => {
             if let Some(app) = APP.get() {
                 // Same event (and `ui.take_share` request) as on Android; see stores/app.ts.
@@ -287,4 +298,53 @@ fn notify(title: &str, body: &str) {
     if let Err(err) = call("notify", &payload) {
         eprintln!("freedrop: could not show notification: {err}");
     }
+}
+
+// ---------------------------------------------------------------------------- direct links
+
+/// iOS has no Wi-Fi Direct, and apps cannot host a network. What an app can do is join a Wi-Fi
+/// network it was told about (`NEHotspotConfiguration`; iOS asks the user once per network).
+/// So for a device seen only over Bluetooth, the other side hosts (Windows: a Wi-Fi Direct
+/// group in legacy mode; Android: a Wi-Fi Direct group) and the iPhone joins it like any
+/// Wi-Fi network.
+struct IosLink;
+
+/// How long the joined network may take to hand out an address.
+const JOIN_ADDRESS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+impl freedrop_link::LinkDriver for IosLink {
+    fn can_host(&self) -> bool {
+        false
+    }
+
+    fn can_join(&self) -> bool {
+        true
+    }
+
+    fn host(&self, _ssid: &str, _passphrase: &str) -> Result<freedrop_core::backend::HostedLink, String> {
+        Err("iOS cannot host a network".into())
+    }
+
+    fn join(&self, credentials: &freedrop_core::link::LinkCredentials) -> Result<(), String> {
+        let request = serde_json::json!({ "ssid": credentials.ssid, "passphrase": credentials.passphrase });
+        call("wifi.join", &request.to_string())?;
+        // Joined: wait for an address next to the host's.
+        let host = *credentials.endpoint.ip();
+        let deadline = std::time::Instant::now() + JOIN_ADDRESS_WAIT;
+        while std::time::Instant::now() < deadline {
+            if freedrop_link::local_ipv4().iter().any(|(ip, prefix)| freedrop_link::in_subnet(host, *ip, *prefix)) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        Err(format!("joined {} but got no address on it", credentials.ssid))
+    }
+
+    fn release(&self) {
+        let _ = call("wifi.release", "");
+    }
+}
+
+pub fn link() -> Arc<dyn freedrop_core::backend::Link> {
+    Arc::new(freedrop_link::BridgedLink::new(Arc::new(IosLink)))
 }

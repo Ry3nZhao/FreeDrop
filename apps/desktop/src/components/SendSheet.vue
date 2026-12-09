@@ -60,13 +60,13 @@ async function sendText() {
       <span class="faint small">{{ t(`trust.${(device ?? lastDevice)!.trust}`) }}</span>
     </div>
 
-    <div class="actions" :class="{ single: app.isAndroid.value }">
+    <div class="actions" :class="{ single: app.isMobile.value }">
       <button class="act" @click="pickFiles">
         <Icon name="file" :size="22" />
         <span>{{ t('send.files') }}</span>
       </button>
-      <!-- Android's document picker hands out files, not folder paths. -->
-      <button v-if="!app.isAndroid.value" class="act" @click="pickFolder">
+      <!-- The Android and iOS document pickers hand out files, not folder paths. -->
+      <button v-if="!app.isMobile.value" class="act" @click="pickFolder">
         <Icon name="folder" :size="22" />
         <span>{{ t('send.folder') }}</span>
       </button>

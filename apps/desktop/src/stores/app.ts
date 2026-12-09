@@ -52,6 +52,9 @@ function createApp(backend: Backend) {
   const now = ref(Date.now())
   const platform = ref<Platform>('web')
   const isAndroid = computed(() => platform.value === 'android')
+  const isIos = computed(() => platform.value === 'ios')
+  /** Phones and tablets: no drag and drop, no folder picking, no tray or login item. */
+  const isMobile = computed(() => isAndroid.value || isIos.value)
   /** Android: shared into the app from another app, waiting for the user to pick a device. */
   const share = ref<PendingShare | null>(null)
   /** Android: permissions, background service, Shizuku. */
@@ -252,6 +255,12 @@ function createApp(backend: Backend) {
     }
   }
 
+  /** iOS: the share extension leaves items for the app; the Swift side says when (same event as Android). */
+  async function initIos() {
+    backend.on('android_share', () => void takeShare())
+    await takeShare()
+  }
+
   async function initAndroid() {
     enableBackHandling()
     backend.on('android_share', () => void takeShare())
@@ -274,6 +283,7 @@ function createApp(backend: Backend) {
     platform.value = await backend.getPlatform().catch(() => 'web' as Platform)
     document.documentElement.dataset.platform = platform.value
     if (isAndroid.value) await initAndroid()
+    if (isIos.value) await initIos()
 
     const [s, st, vis, tr] = await Promise.all([
       backend.getSelf(),
@@ -292,8 +302,8 @@ function createApp(backend: Backend) {
     void backend.setUiLocale(resolveLocale(st.language)).catch(() => {})
     ready.value = true
 
-    // No file drag & drop on a phone.
-    if (!isAndroid.value) installFileDrop({
+    // No file drag & drop on a phone or tablet.
+    if (!isMobile.value) installFileDrop({
       onHover: (active, overId) => {
         drag.active = active
         drag.overId = active ? overId : null
@@ -306,7 +316,7 @@ function createApp(backend: Backend) {
     backend,
     // state
     self, devices, myDevices, transfers, visibility, settings, pairing, ready, now,
-    platform, isAndroid, share, androidStatus, openPage,
+    platform, isAndroid, isIos, isMobile, share, androidStatus, openPage,
     incomingQueue, receiveToasts, infoToasts, drag,
     // derived
     nearbyMine, nearbyOthers, currentIncoming, incomingBacklog,

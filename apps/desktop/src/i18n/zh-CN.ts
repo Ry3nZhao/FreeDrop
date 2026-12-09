@@ -18,7 +18,7 @@ export default {
     receiveFailed: '从 {name} 接收失败：{detail}',
   },
   tabs: { nearby: '附近', history: '记录', devices: '我的设备', settings: '设置' },
-  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', unknown: '其他设备' },
+  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', ios: 'iPhone / iPad', unknown: '其他设备' },
   size: { unknown: '未知大小' },
   trust: { mine: '我的设备', known: '认识的设备', stranger: '陌生设备' },
   nearby: {
@@ -32,6 +32,8 @@ export default {
     dropHere: '松开以发送',
     tapToSend: '点击发送',
     tapHint: '点一下设备来发送',
+    localNetworkHint: '一直找不到设备？要在系统设置里允许 FreeDrop 使用「本地网络」。',
+    localNetworkOpen: '打开设置',
   },
   vis: {
     title: '谁可以向我发送',
@@ -260,6 +262,7 @@ export default {
     backgroundOn: '运行中',
     backgroundOff: '未运行',
     downloadHint: '图片和视频进相册，其他在「下载」。',
+    iosDownloadHint: '在「文件」App 的「我的 iPhone（或 iPad）› FreeDrop」里。',
     clipViaShizuku: '本机复制的文本经 Shizuku 自动同步。',
     clipForeground: '本机复制后，需打开 FreeDrop 或点通知上的「同步剪贴板」。',
     shizuku: 'Shizuku',

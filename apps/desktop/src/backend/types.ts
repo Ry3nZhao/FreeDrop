@@ -3,7 +3,7 @@
 // Fields marked "optional extension" are additions the UI can live without.
 
 /** 'unknown' is a platform this UI build has no icon for. */
-export type DeviceKind = 'windows' | 'linux' | 'android' | 'macos' | 'unknown'
+export type DeviceKind = 'windows' | 'linux' | 'android' | 'macos' | 'ios' | 'unknown'
 export type Trust = 'mine' | 'known' | 'stranger'
 
 export interface Device {
@@ -132,7 +132,7 @@ export interface PairingState {
 }
 
 /** Where the UI runs; 'web' is a plain browser (mock). */
-export type Platform = 'android' | 'windows' | 'linux' | 'macos' | 'web'
+export type Platform = 'android' | 'ios' | 'windows' | 'linux' | 'macos' | 'web'
 
 /** Windows: the accent palette Windows derives from the user's accent colour (`#rrggbb`). */
 export interface AccentPalette {

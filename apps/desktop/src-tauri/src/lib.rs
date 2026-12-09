@@ -75,7 +75,10 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
             ble_control,
             // Only used for devices seen over Bluetooth that share no network with this one, and
             // only hosts when such a device asks (and would be let in).
+            #[cfg(not(target_os = "ios"))]
             links: freedrop_link::platform_link().into_iter().collect(),
+            #[cfg(target_os = "ios")]
+            links: vec![ios::link()],
             ..NetConfig::default()
         },
     ))
@@ -171,6 +174,7 @@ pub fn run() {
             commands::cancel_transfer,
             commands::resend_transfer,
             commands::reveal_transfer,
+            commands::open_network_settings,
             commands::get_visibility,
             commands::set_visibility,
             commands::pairing_start,

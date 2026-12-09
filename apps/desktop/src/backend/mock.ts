@@ -130,7 +130,7 @@ export class MockBackend implements Backend {
     : null
 
   async getPlatform(): Promise<Platform> {
-    if (this.fakePlatform === 'android' || this.fakePlatform === 'windows') return this.fakePlatform
+    if (this.fakePlatform === 'android' || this.fakePlatform === 'ios' || this.fakePlatform === 'windows') return this.fakePlatform
     return 'web'
   }
 
@@ -454,6 +454,8 @@ export class MockBackend implements Backend {
     this.resumeAt.set(id, t.bytesDone)
     return id
   }
+
+  async openNetworkSettings() {}
 
   async revealTransfer(transferId: string) {
     // The real backend opens the file manager here.

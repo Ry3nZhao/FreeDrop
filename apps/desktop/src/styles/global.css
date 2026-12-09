@@ -143,13 +143,22 @@ p {
   margin: 0;
 }
 
-/* Phones: finger-sized controls, no text-size surprises in landscape. */
-html[data-platform='android'] {
+/* Phones and tablets: finger-sized controls, no text-size surprises in landscape. */
+html[data-platform='android'],
+html[data-platform='ios'] {
   -webkit-text-size-adjust: 100%;
   font-size: 15px;
 }
-html[data-platform='android'] .btn {
+html[data-platform='android'] .btn,
+html[data-platform='ios'] .btn {
   min-height: 44px;
+}
+/* iOS: no rubber-band scrolling of the whole page, no grey flash or callout menu on taps. */
+html[data-platform='ios'],
+html[data-platform='ios'] body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
 }
 
 /* ------------------------------------------------------------------ buttons */

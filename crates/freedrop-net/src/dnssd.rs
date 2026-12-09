@@ -38,7 +38,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use async_trait::async_trait;
 use dispatch2::{DispatchQueue, DispatchRetained};
@@ -238,6 +238,50 @@ struct State {
     last: Option<Announcement>,
     instances: HashMap<String, Instance>,
     closed: bool,
+    /// Announcing is paused ([`set_suspended`]); `last` is kept for later.
+    suspended: bool,
+}
+
+/// Every discovery created, for [`set_suspended`].
+static ALL: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
+
+/// Withdraw (`true`) or restore (`false`) the announcements of every DNS-SD
+/// discovery in this process, browsing goes on. For iOS, which suspends
+/// an application soon after it leaves the screen: the system responder
+/// would go on announcing it, and others would see a device that does not
+/// answer. Restoring announces under fresh names, with the addresses of
+/// the network the device is on by then.
+pub fn set_suspended(suspended: bool) {
+    let all: Vec<Arc<Shared>> = {
+        let mut all = ALL.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|weak| weak.strong_count() > 0);
+        all.iter().filter_map(Weak::upgrade).collect()
+    };
+    for shared in all {
+        let queued = shared.clone();
+        shared.queue.exec_async(move || {
+            let shared = &*queued;
+            let mut state = shared.lock();
+            if state.closed || state.suspended == suspended {
+                return;
+            }
+            state.suspended = suspended;
+            let old = state.registration.take();
+            let last = state.last.clone();
+            drop(state);
+            if !suspended && let Some(announcement) = last {
+                match register(shared, &announcement) {
+                    Ok((connection, name)) => {
+                        let mut state = shared.lock();
+                        state.own.insert(name.to_lowercase());
+                        state.registration = Some(connection);
+                    }
+                    Err(err) => warn!("cannot announce again: {err}"),
+                }
+            }
+            drop(old);
+        });
+    }
 }
 
 struct Shared {
@@ -751,12 +795,14 @@ pub struct DnsSdDiscovery {
 
 impl DnsSdDiscovery {
     pub fn new() -> Result<Self> {
-        Ok(DnsSdDiscovery {
-            shared: Arc::new(Shared {
-                queue: DispatchQueue::new("app.freedrop.dnssd", None),
-                state: Mutex::default(),
-            }),
-        })
+        let shared = Arc::new(Shared {
+            queue: DispatchQueue::new("app.freedrop.dnssd", None),
+            state: Mutex::default(),
+        });
+        ALL.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Arc::downgrade(&shared));
+        Ok(DnsSdDiscovery { shared })
     }
 
     /// Run `work` on the queue and wait for its result.
@@ -842,8 +888,9 @@ impl Discovery for DnsSdDiscovery {
             }
             state.last = announcement.clone();
             let old = state.registration.take();
+            let suspended = state.suspended;
             drop(state);
-            if let Some(announcement) = &announcement {
+            if !suspended && let Some(announcement) = &announcement {
                 let (connection, name) = register(shared, announcement)?;
                 let mut state = shared.lock();
                 state.own.insert(name.to_lowercase());
@@ -946,6 +993,22 @@ mod tests {
         );
     }
 
+    async fn wait_for(
+        rx: &mut mpsc::Receiver<DiscoveryEvent>,
+        mut wanted: impl FnMut(&DiscoveryEvent) -> bool,
+    ) -> bool {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while let Some(event) = rx.recv().await {
+                if wanted(&event) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// Two discoveries in one process see each other through the real
     /// responder: what one announces, the other finds with the same
     /// identity and port.
@@ -1007,19 +1070,41 @@ mod tests {
         );
         assert!(!found.addrs.is_empty());
 
+        // Suspended (iOS app in the background): withdrawn. Back: announced
+        // again under a new name.
+        set_suspended(true);
+        assert!(
+            wait_for(&mut rx, |event| *event
+                == DiscoveryEvent::Lost(found.key.clone()))
+            .await,
+            "the suspension was not noticed"
+        );
+        set_suspended(false);
+        let mut again = None;
+        assert!(
+            wait_for(&mut rx, |event| match event {
+                DiscoveryEvent::Found(sighting)
+                    if matches!(&sighting.identity, AdIdentity::Public { id: seen, .. } if *seen == id) =>
+                {
+                    again = Some(sighting.key.clone());
+                    true
+                }
+                _ => false,
+            })
+            .await,
+            "not announced again after the suspension"
+        );
+        let again = again.unwrap();
+        assert_ne!(again, found.key);
+
         // Withdrawing it is noticed, too.
         announcer.shutdown().await;
-        let lost = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            while let Some(event) = rx.recv().await {
-                if event == DiscoveryEvent::Lost(found.key.clone()) {
-                    return true;
-                }
-            }
-            false
-        })
-        .await
-        .unwrap_or(false);
-        assert!(lost, "the withdrawal was not noticed");
+        assert!(
+            wait_for(&mut rx, |event| *event
+                == DiscoveryEvent::Lost(again.clone()))
+            .await,
+            "the withdrawal was not noticed"
+        );
         browser.shutdown().await;
     }
 }

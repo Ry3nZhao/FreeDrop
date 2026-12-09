@@ -74,6 +74,8 @@ export interface Backend {
   resendTransfer(transferId: string): Promise<string>
   /** Show the received items of a transfer in the system file manager. */
   revealTransfer(transferId: string): Promise<void>
+  /** macOS / iOS: open the system settings where FreeDrop's "Local Network" access is switched. */
+  openNetworkSettings(): Promise<void>
 
   // --- visibility ------------------------------------------------------
   getVisibility(): Promise<VisibilityState>

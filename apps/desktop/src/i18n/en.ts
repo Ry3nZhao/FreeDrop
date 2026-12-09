@@ -20,7 +20,7 @@ const en: typeof zh = {
     receiveFailed: 'Receiving from {name} failed: {detail}',
   },
   tabs: { nearby: 'Nearby', history: 'History', devices: 'My devices', settings: 'Settings' },
-  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', unknown: 'Other device' },
+  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', ios: 'iPhone / iPad', unknown: 'Other device' },
   size: { unknown: 'Unknown size' },
   trust: { mine: 'My device', known: 'Known device', stranger: 'Stranger' },
   nearby: {
@@ -34,6 +34,8 @@ const en: typeof zh = {
     dropHere: 'Release to send',
     tapToSend: 'Tap to send',
     tapHint: 'Tap a device to send',
+    localNetworkHint: 'Nothing found for a while? FreeDrop needs "Local Network" access in the system settings.',
+    localNetworkOpen: 'Open settings',
   },
   vis: {
     title: 'Who can send to me',
@@ -262,6 +264,7 @@ const en: typeof zh = {
     backgroundOn: 'Running',
     backgroundOff: 'Not running',
     downloadHint: 'Pictures and videos go to the gallery, everything else to Downloads.',
+    iosDownloadHint: 'In the Files app under On My iPhone (or iPad) › FreeDrop.',
     clipViaShizuku: 'Text copied here syncs automatically through Shizuku.',
     clipForeground: 'After copying here, open FreeDrop or tap "Sync clipboard" on the notification.',
     shizuku: 'Shizuku',

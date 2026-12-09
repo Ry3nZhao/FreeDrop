@@ -220,6 +220,8 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
 @media (min-width: 760px) {
   .shell {
     flex-direction: row;
+    /* iPad: keep the pages clear of the home indicator. */
+    padding-bottom: max(var(--keyboard, 0px), var(--safe-bottom));
   }
   .tabbar {
     display: flex;
