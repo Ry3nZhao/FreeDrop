@@ -14,12 +14,13 @@ use freedrop_ime::{Decoded, Engine, Lexicon};
 
 use crate::clip;
 use crate::config::{self, ConfigFile, EdgeMargin, State, Tier};
-use crate::draw::{self, ClipRow, ClipScene, Palette, Scene, Shift};
+use crate::draw::{self, ClipRow, ClipScene, Palette, Popup, Scene, Shift};
 use crate::emoji;
 use crate::frame::{self, Action, Bar, Frame, Layout, Node, keycode};
 use crate::layout::{self, Choice, Form, HANDLE_DP, Hinge, KeyKind, Page, Plan, PlanInput, Rect};
 use crate::strings::Lang;
 use crate::touch::{self, TouchModel};
+use crate::variants;
 
 /// `EditorInfo` and `InputType` constants the keyboard reads.
 mod android {
@@ -102,6 +103,11 @@ struct Pointer {
     last_x: f32,
     last_y: f32,
     moved: bool,
+    /// Slid from the key first touched to another (no personal offset is learned from it).
+    slid: bool,
+    /// Pressed a page key: the page it came from. The page changed at touch down; the finger may
+    /// slide to a key of the new page and type it on release, then the page goes back.
+    page_from: Option<Page>,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +235,17 @@ pub struct Keyboard {
     voice_shown: bool,
     /// The emoji panel's items while it is open.
     emoji: Vec<String>,
+    /// A long press's row of variants, and the pointer holding it.
+    popup: Option<Popup>,
+    popup_owner: Option<i32>,
+    /// The pointer holding shift, and whether a letter was typed meanwhile (then shift ends with
+    /// the release).
+    shift_held: Option<i32>,
+    shift_used: bool,
+    /// The symbol page was opened by a tap on the letters page: a space after something typed
+    /// there goes back to the letters (an apostrophe at once).
+    symbols_return: bool,
+    symbols_typed: bool,
 }
 
 impl Keyboard {
@@ -296,6 +313,12 @@ impl Keyboard {
             voice: false,
             voice_shown: false,
             emoji: Vec::new(),
+            popup: None,
+            popup_owner: None,
+            shift_held: None,
+            shift_used: false,
+            symbols_return: false,
+            symbols_typed: false,
         }
     }
 
@@ -849,6 +872,7 @@ impl Keyboard {
                 cursor_mode: self.cursor_mode,
                 expanded: self.expanded || self.bar_mode == BarMode::Emoji,
                 voice: self.voice,
+                popup: self.popup.clone(),
                 zones: self.zones(),
                 clip: if self.clip_open {
                     self.clip_scene()
@@ -941,6 +965,8 @@ impl Keyboard {
         self.cancel_touches();
         self.expanded = false;
         self.shift = Shift::Off;
+        self.symbols_return = false;
+        self.symbols_typed = false;
         self.replan();
         self.show_idle(&mut out);
         self.update_auto_cap(&mut out);
@@ -1335,6 +1361,8 @@ impl Keyboard {
             last_x: x,
             last_y: y,
             moved: false,
+            slid: false,
+            page_from: None,
         };
         self.pressed = ptr.key;
         if let Some(k) = ptr.key {
@@ -1355,6 +1383,25 @@ impl Keyboard {
                     self.on_delete(out, 0);
                     self.repeat_at = Some(time + REPEAT_START);
                 }
+                KeyKind::Shift => {
+                    // Shift acts at touch down; held, it capitalises every letter typed meanwhile.
+                    ptr.long_fired = true;
+                    self.toggle_shift();
+                    self.shift_held = Some(id);
+                    self.shift_used = false;
+                }
+                KeyKind::Page(page) => {
+                    // The page changes at once (docs/IME-IOS-PARITY.md, section 2).
+                    ptr.long_fired = true;
+                    ptr.page_from = Some(self.page);
+                    ptr.key = None;
+                    ptr.alts.clear();
+                    self.pressed = None;
+                    self.set_page(out, *page);
+                    self.pointers.push(ptr);
+                    out.redraw = true;
+                    return;
+                }
                 _ => {}
             }
             self.long_at = Some(time + LONG_PRESS);
@@ -1371,6 +1418,19 @@ impl Keyboard {
                 out.layout = true;
             }
             self.drag = Some((raw_x, raw_y));
+            return;
+        }
+        if self.popup_owner == Some(id) {
+            if let Some(pop) = &mut self.popup {
+                let before = pop.sel;
+                pop.select(x);
+                if pop.sel != before {
+                    out.redraw = true;
+                }
+            }
+            return;
+        }
+        if self.slide(out, id, x, y) {
             return;
         }
         let d = self.window.as_ref().map_or(1.0, |w| w.density);
@@ -1452,6 +1512,39 @@ impl Keyboard {
             .iter()
             .position(|p| p.id == id)
             .map(|i| self.pointers.remove(i));
+        if self.popup_owner == Some(id) {
+            self.popup_owner = None;
+            if let Some(pop) = self.popup.take()
+                && !cancel
+                && let Some(t) = pop.items.get(pop.sel).cloned()
+            {
+                self.commit_variant(out, &t);
+            }
+        }
+        if self.shift_held == Some(id) {
+            self.shift_held = None;
+            if self.shift_used && self.shift != Shift::Lock {
+                self.shift = Shift::Off;
+            }
+        }
+        if let Some(p) = &ptr
+            && let Some(from) = p.page_from
+        {
+            match p.key {
+                Some(k) if !cancel => {
+                    // Slid to a key of the new page: type it, then back to where it started.
+                    self.on_key(out, k, p.alts.clone(), p.last_x, p.last_y);
+                    self.pending_touch = None;
+                    if self.page != from {
+                        self.set_page(out, from);
+                    }
+                }
+                _ => {
+                    // A tap: the new page stays.
+                    self.symbols_return = from == Page::Letters && self.page != Page::Letters;
+                }
+            }
+        }
         if let Some(p) = &ptr
             && !cancel
             && !p.long_fired
@@ -1483,6 +1576,151 @@ impl Keyboard {
         self.preview = None;
         self.cursor_mode = false;
         self.drag = None;
+        self.popup = None;
+        self.popup_owner = None;
+        self.shift_held = None;
+    }
+
+    /// A finger moved on a typing key or after a page key: the key under it now is the one typed
+    /// on release, and the preview follows it (docs/IME-IOS-PARITY.md, section 1). True when the
+    /// move was handled here.
+    fn slide(&mut self, out: &mut Out, id: i32, x: f32, y: f32) -> bool {
+        let Some(i) = self.pointers.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let Some(plan) = &self.plan else { return false };
+        let typing = |k: &layout::Key| matches!(k.kind(), KeyKind::Letter | KeyKind::Char);
+        let ptr = &self.pointers[i];
+        let page_slide = ptr.page_from.is_some();
+        if !page_slide {
+            if ptr.long_fired || self.cursor_mode {
+                return false;
+            }
+            let Some(k) = ptr.key.map(|k| &plan.keys[k]) else {
+                return false;
+            };
+            if !typing(k) {
+                return false;
+            }
+            let slot = k.ghost.unwrap_or(k.rect);
+            if slot.outset(plan.gap_x / 2.0, plan.gap_y / 2.0).contains(x, y) {
+                return true;
+            }
+        }
+        let letters = self.letters_for_touch();
+        let r = match plan.ghost_at(x, y) {
+            Some(g) => Some(touch::Resolved {
+                key: g,
+                alts: plan.keys[g]
+                    .letter()
+                    .map(|c| vec![(c, 0.0)])
+                    .unwrap_or_default(),
+                core: true,
+            }),
+            None => self.touch.resolve(
+                x,
+                y,
+                plan.real_keys(),
+                letters.as_ref(),
+                plan.gap_x,
+                plan.gap_y,
+            ),
+        }
+        .filter(|r| typing(&plan.keys[r.key]));
+        let shift = self.shift != Shift::Off;
+        let ptr = &mut self.pointers[i];
+        ptr.last_x = x;
+        ptr.last_y = y;
+        match r {
+            Some(r) if Some(r.key) != ptr.key => {
+                let key = &plan.keys[r.key];
+                let t = if key.is_letter() && shift {
+                    key.text().to_uppercase()
+                } else {
+                    key.text().to_string()
+                };
+                ptr.key = Some(r.key);
+                ptr.alts = r.alts;
+                ptr.x = x;
+                ptr.y = y;
+                ptr.slid = true;
+                self.pressed = Some(r.key);
+                self.preview = Some((r.key, t, false));
+                self.long_at = (!page_slide).then_some(self.clock + LONG_PRESS);
+                out.redraw = true;
+            }
+            Some(_) => {}
+            None if page_slide && ptr.key.is_some() => {
+                ptr.key = None;
+                self.pressed = None;
+                self.preview = None;
+                out.redraw = true;
+            }
+            // Off every typing key: the key last under the finger stays.
+            None => {}
+        }
+        true
+    }
+
+    fn toggle_shift(&mut self) {
+        let now = self.now_hint();
+        self.shift = match self.shift {
+            Shift::Once if now - self.last_shift_at < DOUBLE_SHIFT => Shift::Lock,
+            Shift::Off => Shift::Once,
+            _ => Shift::Off,
+        };
+        self.last_shift_at = now;
+    }
+
+    fn set_page(&mut self, out: &mut Out, page: Page) {
+        self.page = page;
+        self.symbols_return = false;
+        self.symbols_typed = false;
+        self.replan();
+        self.show_idle(out);
+        out.layout = true;
+        if page == Page::Letters && out.query.is_none() {
+            self.update_auto_cap(out);
+        }
+    }
+
+    /// After a character was typed on a symbol page opened by a tap.
+    fn typed_on_symbols(&mut self, out: &mut Out, text: &str) {
+        if self.page == Page::Letters || !self.symbols_return {
+            return;
+        }
+        if text == "'" {
+            self.set_page(out, Page::Letters);
+        } else {
+            self.symbols_typed = true;
+        }
+    }
+
+    /// Types a variant chosen from a long press's row.
+    fn commit_variant(&mut self, out: &mut Out, text: &str) {
+        self.pending_touch = None;
+        self.undo = None;
+        if self.composing() {
+            self.take_first(out);
+        }
+        self.predictions.clear();
+        let t = if self.shift != Shift::Off {
+            text.to_uppercase()
+        } else {
+            text.to_string()
+        };
+        out.act(Action::Commit(t));
+        if self.shift_held.is_some() {
+            self.shift_used = true;
+        } else if self.shift == Shift::Once {
+            self.shift = Shift::Off;
+        }
+        self.show_idle(out);
+        self.typed_on_symbols(out, text);
+        if out.query.is_none() {
+            self.update_auto_cap(out);
+        }
+        out.redraw = true;
     }
 
     fn fire(&mut self, out: &mut Out, p: &Pointer) {
@@ -1492,6 +1730,9 @@ impl Keyboard {
             return;
         }
         self.on_key(out, k, p.alts.clone(), p.x, p.y);
+        if p.slid {
+            self.pending_touch = None;
+        }
     }
 
     fn on_long_press(&mut self, out: &mut Out) {
@@ -1517,18 +1758,18 @@ impl Keyboard {
                 out.act(Action::ImePicker);
             }
             KeyKind::Letter | KeyKind::Char => {
-                let Some(alt) = key.spec.alt.clone() else {
+                let items = variants::variants(&key);
+                let (Some(plan), Some(w)) = (&self.plan, &self.window) else {
                     return;
                 };
-                self.pointers[i].long_fired = true;
-                self.preview = Some((k, alt.clone(), true));
-                out.act(Action::Haptic(1));
-                self.pending_touch = None;
-                self.undo = None;
-                if self.composing() {
-                    self.take_first(out);
+                if items.is_empty() || self.pointers[i].page_from.is_some() {
+                    return;
                 }
-                out.act(Action::Commit(alt));
+                self.pointers[i].long_fired = true;
+                self.popup = Some(Popup::new(k, &key.rect, items, plan.width, w.density));
+                self.popup_owner = Some(self.pointers[i].id);
+                self.preview = None;
+                out.act(Action::Haptic(1));
                 out.redraw = true;
             }
             _ => {}
@@ -1791,7 +2032,9 @@ impl Keyboard {
                         key.text().to_string()
                     };
                     out.act(Action::Commit(s));
-                    if self.shift == Shift::Once {
+                    if self.shift_held.is_some() {
+                        self.shift_used = true;
+                    } else if self.shift == Shift::Once {
                         self.shift = Shift::Off;
                     }
                     self.show_idle(out);
@@ -1810,12 +2053,19 @@ impl Keyboard {
                     self.take_first(out);
                 }
                 self.predictions.clear();
-                self.predictions.clear();
                 out.act(Action::Commit(key.text().to_string()));
                 self.show_idle(out);
-                self.update_auto_cap(out);
+                self.typed_on_symbols(out, key.text());
+                if out.query.is_none() {
+                    self.update_auto_cap(out);
+                }
             }
-            KeyKind::Space => self.on_space(out),
+            KeyKind::Space => {
+                self.on_space(out);
+                if self.page != Page::Letters && self.symbols_return && self.symbols_typed {
+                    self.set_page(out, Page::Letters);
+                }
+            }
             KeyKind::Enter => {
                 if self.composing() {
                     self.commit_letters(out);
@@ -1829,20 +2079,11 @@ impl Keyboard {
                     out.act(Action::Key(keycode::ENTER));
                 }
             }
-            KeyKind::Shift => {
-                let now = self.now_hint();
-                self.shift = match self.shift {
-                    Shift::Once if now - self.last_shift_at < DOUBLE_SHIFT => Shift::Lock,
-                    Shift::Off => Shift::Once,
-                    _ => Shift::Off,
-                };
-                self.last_shift_at = now;
-            }
+            KeyKind::Shift => self.toggle_shift(),
             KeyKind::Page(p) => {
-                self.page = *p;
-                self.replan();
-                self.show_idle(out);
-                out.layout = true;
+                let from = self.page;
+                self.set_page(out, *p);
+                self.symbols_return = from == Page::Letters && *p != Page::Letters;
             }
             KeyKind::Globe => {
                 if self.plain_only {

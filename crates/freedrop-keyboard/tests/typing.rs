@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use freedrop_keyboard::frame::{self, Action, Frame};
-use freedrop_keyboard::keyboard::{TOUCH_DOWN, TOUCH_UP};
+use freedrop_keyboard::keyboard::{TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP};
 use freedrop_keyboard::{Keyboard, Window};
 
 const CHARS: &str = "---\nname: c\n...\n你\tni\t100\n好\thao\t90\n号\thao\t50\n中\tzhong\t80\n国\tguo\t70\n我\two\t95\n们\tmen\t60\n";
@@ -185,10 +185,11 @@ fn long_press_types_the_digit_and_delete_repeats() {
     let (x, y) = t.centre("q");
     let f = t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 5000);
     assert_eq!(f.wake_at, 5000 + 380);
+    // The row of variants opens; the digit is chosen and typed on release.
     let f = t.kb.tick(5380);
-    assert_eq!(commits(&f.actions), vec!["1"]);
-    let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, 5400);
     assert!(commits(&f.actions).is_empty());
+    let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, 5400);
+    assert_eq!(commits(&f.actions), vec!["1"]);
 
     let (x, y) = t.centre("删除");
     let f = t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 6000);
@@ -390,4 +391,106 @@ fn touches_in_the_edge_margin_reach_the_edge_key() {
             .iter()
             .any(|a| matches!(a, Action::Composing(s) if s == "q"))
     );
+}
+
+impl T {
+    fn down(&mut self, id: i32, (x, y): (f32, f32)) -> Vec<Action> {
+        self.time += 60;
+        self.kb
+            .touch_event(TOUCH_DOWN, id, x, y, x, y, self.time)
+            .actions
+    }
+    fn move_to(&mut self, id: i32, (x, y): (f32, f32)) -> Vec<Action> {
+        self.time += 30;
+        self.kb
+            .touch_event(TOUCH_MOVE, id, x, y, x, y, self.time)
+            .actions
+    }
+    fn up(&mut self, id: i32, (x, y): (f32, f32)) -> Vec<Action> {
+        self.time += 60;
+        self.kb.touch_event(TOUCH_UP, id, x, y, x, y, self.time).actions
+    }
+    fn english(&mut self) {
+        self.start(TEXT, 0);
+        self.tap("切换到英文");
+    }
+}
+
+#[test]
+fn sliding_to_the_next_key_types_that_key() {
+    let mut t = T::new("slide");
+    t.english();
+    let (q, w) = (t.centre("q"), t.centre("w"));
+    t.down(0, q);
+    t.move_to(0, ((q.0 + w.0) / 2.0, q.1));
+    t.move_to(0, w);
+    let acts = t.up(0, w);
+    assert_eq!(commits(&acts), vec!["w"]);
+}
+
+#[test]
+fn a_long_press_row_follows_the_finger() {
+    let mut t = T::new("variants");
+    t.english();
+    let e = t.centre("e");
+    t.down(0, e);
+    t.time += 400;
+    t.kb.tick(t.time);
+    // Variants of e: 3, è, é, ...; one key width to the right is è, two is é.
+    let w = t.centre("r").0 - e.0;
+    t.move_to(0, (e.0 + 2.0 * w, e.1 - 100.0));
+    let acts = t.up(0, (e.0 + 2.0 * w, e.1 - 100.0));
+    assert_eq!(commits(&acts), vec!["é"]);
+    // In Chinese the comma key's row starts with its full stop.
+    t.tap("切换到中文");
+    let c = t.centre("，");
+    t.down(0, c);
+    t.time += 400;
+    t.kb.tick(t.time);
+    assert_eq!(commits(&t.up(0, c)), vec!["。"]);
+}
+
+#[test]
+fn held_shift_capitalises_until_released() {
+    let mut t = T::new("shift");
+    t.english();
+    let (sh, a, b, c) = (t.centre("大写"), t.centre("a"), t.centre("b"), t.centre("c"));
+    t.down(1, sh);
+    let mut acts = t.down(0, a);
+    acts.extend(t.up(0, a));
+    acts.extend(t.down(0, b));
+    acts.extend(t.up(0, b));
+    t.up(1, sh);
+    assert_eq!(commits(&acts), vec!["A", "B"]);
+    let acts = t.tap("c");
+    assert_eq!(commits(&acts), vec!["c"]);
+    let _ = c;
+    // A plain tap still capitalises one letter.
+    t.tap("大写");
+    assert_eq!(commits(&t.tap("A")), vec!["A"]);
+    assert_eq!(commits(&t.tap("b")), vec!["b"]);
+}
+
+#[test]
+fn hold_123_slide_to_a_symbol_and_come_back() {
+    let mut t = T::new("slide123");
+    t.english();
+    let page = t.centre("数字和符号");
+    t.down(0, page);
+    // The symbol page is up while the finger is still down.
+    let one = t.centre("1");
+    t.move_to(0, one);
+    let acts = t.up(0, one);
+    assert_eq!(commits(&acts), vec!["1"]);
+    assert!(t.kb.nodes().iter().any(|n| n.label == "q"));
+    // A tap opens the page and it stays; a space after a symbol goes back.
+    t.tap("数字和符号");
+    assert_eq!(commits(&t.tap("-")), vec!["-"]);
+    assert!(t.kb.nodes().iter().any(|n| n.label == "1"));
+    t.tap("空格");
+    assert!(t.kb.nodes().iter().any(|n| n.label == "q"));
+    // An apostrophe goes back at once.
+    t.tap("数字和符号");
+    t.tap("'");
+    assert!(t.kb.nodes().iter().any(|n| n.label == "q"));
 }

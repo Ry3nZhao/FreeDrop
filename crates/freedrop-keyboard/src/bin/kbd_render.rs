@@ -462,6 +462,23 @@ fn main() {
         kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 1000)
     };
     let idle: Setup = |kb, _| kb.start_input(1, 0, false);
+    // Long press on e (English), the finger on the third variant.
+    let variants: Setup = |kb, _| {
+        kb.start_input(1, 0, false);
+        let n = kb.nodes();
+        let g = n.iter().find(|n| n.label.contains("英文")).unwrap().id;
+        kb.node_click(g as i32);
+        let n = kb.nodes();
+        let c = |l: &str| {
+            let r = n.iter().find(|n| n.label == l).unwrap().rect;
+            ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+        };
+        let ((x, y), (rx, _)) = (c("e"), c("r"));
+        kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 1000);
+        kb.tick(1400);
+        let x2 = x + 2.0 * (rx - x);
+        kb.touch_event(1, 0, x2, y - 90.0, x2, y - 90.0, 1450)
+    };
     let menu: Setup = |kb, _| {
         kb.start_input(1, 0, false);
         kb.bar(2, frame::TOOL_MORE as i32)
@@ -523,6 +540,13 @@ fn main() {
             clipboard,
         ),
         ("phone-idle", window(1080.0, 2400.0, 3.0), "", "", idle),
+        (
+            "phone-variants",
+            window(1080.0, 2400.0, 3.0),
+            "",
+            "",
+            variants,
+        ),
         ("phone-menu", window(1080.0, 2400.0, 3.0), "", "", menu),
         ("phone-emoji", window(1080.0, 2400.0, 3.0), "", "", emoji),
         ("phone-emoji-night", night.clone(), "", "", emoji),

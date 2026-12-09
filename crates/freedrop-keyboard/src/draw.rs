@@ -112,6 +112,58 @@ pub struct Scene<'a> {
     pub zones: Vec<(usize, f32, f32)>,
     /// The clipboard panel, drawn instead of the keys.
     pub clip: Option<ClipScene>,
+    /// The row of variants a long press shows.
+    pub popup: Option<Popup>,
+}
+
+/// A long press's row of variants (docs/IME-IOS-PARITY.md, section 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Popup {
+    /// The key held.
+    pub key: usize,
+    pub items: Vec<String>,
+    /// The item the finger is on.
+    pub sel: usize,
+    /// The whole row; item `i` is the `i`-th cell from the left, each `cell` wide.
+    pub rect: Rect,
+    pub cell: f32,
+}
+
+impl Popup {
+    /// The row over `key`: the first cell above the key, the others to its right (to its left
+    /// when the right edge is near, the first one still nearest the finger).
+    pub fn new(key: usize, k: &Rect, items: Vec<String>, width: f32, dp: f32) -> Popup {
+        let cell = k.w().max(32.0 * dp);
+        let n = items.len() as f32;
+        let h = k.h() * 1.15;
+        // Above the key, but never above the keyboard's window (it would be cut off).
+        let b = (k.t - 4.0 * dp).max(h + 2.0 * dp);
+        let mut l = k.cx() - cell / 2.0;
+        let rtl = l + n * cell > width - 2.0 * dp;
+        if rtl {
+            l = k.cx() + cell / 2.0 - n * cell;
+        }
+        let l = l.clamp(2.0 * dp, (width - n * cell - 2.0 * dp).max(2.0 * dp));
+        let items = if rtl {
+            items.into_iter().rev().collect()
+        } else {
+            items
+        };
+        let sel = if rtl { items.len() - 1 } else { 0 };
+        Popup {
+            key,
+            items,
+            sel,
+            rect: Rect::new(l, b - h, l + n * cell, b),
+            cell,
+        }
+    }
+
+    /// Follows the finger at `x`.
+    pub fn select(&mut self, x: f32) {
+        let i = ((x - self.rect.l) / self.cell).floor();
+        self.sel = (i.max(0.0) as usize).min(self.items.len() - 1);
+    }
 }
 
 pub struct ClipRow {
@@ -299,7 +351,9 @@ pub fn draw(s: &Scene) -> Vec<Op> {
             s.pal.faint,
         );
     }
-    if let Some((i, text, accent)) = &s.preview {
+    if let Some(pop) = &s.popup {
+        draw_popup(&mut p, s, pop);
+    } else if let Some((i, text, accent)) = &s.preview {
         draw_preview(&mut p, s, &plan.keys[*i], text, *accent);
     }
     p.ops
@@ -665,4 +719,25 @@ fn draw_preview(p: &mut Pen, s: &Scene, k: &Key, text: &str, accent: bool) {
         false,
         text,
     );
+}
+
+fn draw_popup(p: &mut Pen, s: &Scene, pop: &Popup) {
+    let d = s.dp;
+    p.key(pop.rect, 8.0 * d, d, s.pal.key, s.pal.shadow);
+    for (i, t) in pop.items.iter().enumerate() {
+        let l = pop.rect.l + i as f32 * pop.cell;
+        let cell = Rect::new(l, pop.rect.t, l + pop.cell, pop.rect.b);
+        let ink = if i == pop.sel {
+            p.fill(cell.inset(3.0 * d, 3.0 * d), 6.0 * d, s.pal.acc);
+            s.pal.acc_fg
+        } else {
+            s.pal.ink
+        };
+        let t = if s.shift != Shift::Off {
+            t.to_uppercase()
+        } else {
+            t.clone()
+        };
+        p.text(cell.cx(), cell.cy(), 24.0 * s.sp, pop.cell - 4.0 * d, ink, false, &t);
+    }
 }
