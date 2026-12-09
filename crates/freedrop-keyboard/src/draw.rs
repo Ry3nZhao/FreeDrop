@@ -11,6 +11,7 @@
 use crate::frame::Op;
 use crate::layout::{self, Form, Key, KeyKind, Page, Plan, Rect};
 use crate::strings::Lang;
+use crate::variants;
 
 /// The keyboard theme: colours in the order of the frame's palette (docs/IME-BRIDGE.md, 4.5).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -281,6 +282,14 @@ impl Pen {
     }
 }
 
+/// The character flicking `k` down types, where that gesture exists (centred and split forms).
+fn flick_hint(s: &Scene, k: &Key) -> Option<&'static str> {
+    if !matches!(s.plan.form, Form::Centered | Form::Split) {
+        return None;
+    }
+    variants::flick(k, s.chinese)
+}
+
 fn is_func(k: &Key) -> bool {
     !matches!(k.kind(), KeyKind::Letter | KeyKind::Char | KeyKind::Space)
 }
@@ -397,6 +406,24 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
     }
     let ink = if enter_action { pal.acc_fg } else { pal.ink };
     let max_w = b.w() - 6.0 * d;
+    // Where flicking down types the character above (large screens), that character sits small
+    // and faint over the key's own (docs/IME-IOS-PARITY.md, C2).
+    let hint = flick_hint(s, k);
+    let (cy, small) = match hint {
+        Some(h) => {
+            p.text(
+                b.cx(),
+                b.t + 0.27 * b.h(),
+                12.0 * sp,
+                max_w,
+                pal.faint,
+                false,
+                h,
+            );
+            (b.t + 0.62 * b.h(), 0.88)
+        }
+        None => (b.cy(), 1.0),
+    };
     match k.kind() {
         KeyKind::Letter => {
             let t = if s.shift != Shift::Off {
@@ -404,9 +431,9 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
             } else {
                 k.text().to_string()
             };
-            p.text(b.cx(), b.cy(), 23.0 * sp, max_w, ink, false, &t);
+            p.text(b.cx(), cy, 23.0 * sp * small, max_w, ink, false, &t);
         }
-        KeyKind::Char => p.text(b.cx(), b.cy(), 20.0 * sp, max_w, ink, false, k.text()),
+        KeyKind::Char => p.text(b.cx(), cy, 20.0 * sp * small, max_w, ink, false, k.text()),
         KeyKind::Space => p.text(
             b.cx(),
             b.cy(),

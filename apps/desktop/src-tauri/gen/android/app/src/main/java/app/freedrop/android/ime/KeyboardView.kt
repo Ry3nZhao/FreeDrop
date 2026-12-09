@@ -206,10 +206,14 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     if (b.mode == Bar.IDLE || b.mode == Bar.EMOJI || b.items.isEmpty()) {
       // The clipboard (or, on the emoji panel, back to the keys) at the left end, the rest at the
       // right end; nothing else while nobody types (docs/IME-DESIGN.md 12.7).
-      var left = spans.first().first + 4 * d
+      // On large screens undo, redo and paste follow the clipboard, a little apart from it
+      // (docs/IME-IOS-PARITY.md, C3).
+      val start = spans.first().first + 4 * d
+      var left = start
       var x = spans.last().second - 4 * d
-      for (t in b.tools.reversed()) {
-        val r = if (t == Bar.TOOL_CLIPBOARD || t == Bar.TOOL_KEYBOARD) {
+      for (t in b.tools.filter { Bar.onLeft(it) } + b.tools.reversed().filter { !Bar.onLeft(it) }) {
+        val r = if (Bar.onLeft(t)) {
+          if (t == Bar.TOOL_UNDO && left > start) left += 12 * d
           RectF(left, top, left + 48 * d, bottom).also { left += 48 * d }
         } else {
           RectF(x - 48 * d, top, x, bottom).also { x -= 48 * d }
@@ -339,6 +343,38 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         canvas.drawPath(path, line)
         canvas.drawLine(cx - s * 0.05f, cy - s * 0.25f, cx + s * 0.45f, cy + s * 0.25f, line)
         canvas.drawLine(cx - s * 0.05f, cy + s * 0.25f, cx + s * 0.45f, cy - s * 0.25f, line)
+      }
+      Bar.TOOL_UNDO, Bar.TOOL_REDO -> {
+        // A hooked arrow: pointing left along the top, turning down and back on the right.
+        // Redo is its mirror image.
+        canvas.save()
+        if (t == Bar.TOOL_REDO) canvas.scale(-1f, 1f, cx, cy)
+        val y1 = cy - s * 0.35f
+        val y2 = cy + s * 0.65f
+        val rr = (y2 - y1) / 2
+        val ax = cx + s * 0.25f
+        path.reset()
+        path.moveTo(cx - s * 0.85f, y1)
+        path.lineTo(ax, y1)
+        rect.set(ax - rr, y1, ax + rr, y2)
+        path.arcTo(rect, -90f, 180f)
+        path.lineTo(cx - s * 0.25f, y2)
+        canvas.drawPath(path, line)
+        canvas.drawLine(cx - s * 0.85f, y1, cx - s * 0.5f, y1 - s * 0.35f, line)
+        canvas.drawLine(cx - s * 0.85f, y1, cx - s * 0.5f, y1 + s * 0.35f, line)
+        canvas.restore()
+      }
+      Bar.TOOL_PASTE -> {
+        // A tray with an arrow coming down into it.
+        path.reset()
+        path.moveTo(cx - s, cy + s * 0.1f)
+        path.lineTo(cx - s, cy + s)
+        path.lineTo(cx + s, cy + s)
+        path.lineTo(cx + s, cy + s * 0.1f)
+        canvas.drawPath(path, line)
+        canvas.drawLine(cx, cy - s, cx, cy + s * 0.45f, line)
+        canvas.drawLine(cx - s * 0.4f, cy + s * 0.05f, cx, cy + s * 0.45f, line)
+        canvas.drawLine(cx + s * 0.4f, cy + s * 0.05f, cx, cy + s * 0.45f, line)
       }
       Bar.TOOL_HIDE -> {
         path.reset()

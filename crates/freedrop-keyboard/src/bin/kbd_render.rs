@@ -288,8 +288,14 @@ fn render(
         // As the shell draws them: the clipboard (or back to the keys) left, the rest right.
         let mut left = span_l + 28.0 * d;
         let mut x = span_r - 28.0 * d;
-        for t in bar.tools.iter().rev() {
-            let cx = if matches!(*t, frame::TOOL_CLIPBOARD | frame::TOOL_KEYBOARD) {
+        let lefts = bar.tools.iter().filter(|t| frame::tool_on_left(**t));
+        let rights = bar.tools.iter().rev().filter(|t| !frame::tool_on_left(**t));
+        for t in lefts.chain(rights) {
+            let cx = if frame::tool_on_left(*t) {
+                // The edit group stands a little apart from the clipboard.
+                if *t == frame::TOOL_UNDO && left > span_l + 28.0 * d {
+                    left += 12.0 * d;
+                }
                 left += 48.0 * d;
                 left - 48.0 * d
             } else {
@@ -305,6 +311,9 @@ fn render(
                 frame::TOOL_KEYBOARD => "⌨",
                 frame::TOOL_DELETE => "⌫",
                 frame::TOOL_SETTINGS => "⚙",
+                frame::TOOL_UNDO => "撤",
+                frame::TOOL_REDO => "重",
+                frame::TOOL_PASTE => "贴",
                 _ => "?",
             };
             c.text(cx, bar_h / 2.0, 18.0 * d, 24.0 * d, col, false, label);

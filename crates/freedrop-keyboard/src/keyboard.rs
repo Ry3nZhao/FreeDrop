@@ -705,7 +705,7 @@ impl Keyboard {
     }
 
     /// The bar's buttons: the clipboard (left) and "⋯" (right); on the emoji panel, back to the
-    /// keys and delete.
+    /// keys and delete. Large screens add undo, redo and paste right of the clipboard.
     fn tools(&self) -> Vec<u8> {
         if self.bar_mode == BarMode::Emoji {
             return vec![frame::TOOL_KEYBOARD, frame::TOOL_DELETE];
@@ -713,6 +713,14 @@ impl Keyboard {
         let mut tools = Vec::new();
         if !self.password && !self.degraded {
             tools.push(frame::TOOL_CLIPBOARD);
+        }
+        if !self.degraded
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|p| matches!(p.form, Form::Centered | Form::Split))
+        {
+            tools.extend([frame::TOOL_UNDO, frame::TOOL_REDO, frame::TOOL_PASTE]);
         }
         tools.push(frame::TOOL_MORE);
         tools
@@ -2736,6 +2744,23 @@ impl Keyboard {
                 self.clip_pressed = None;
                 self.cancel_touches();
                 out.all();
+            }
+            frame::TOOL_UNDO | frame::TOOL_REDO | frame::TOOL_PASTE => {
+                if self.composing() {
+                    self.commit_letters(out);
+                }
+                let kind = match tool {
+                    frame::TOOL_UNDO => frame::EDIT_UNDO,
+                    frame::TOOL_REDO => frame::EDIT_REDO,
+                    _ => frame::EDIT_PASTE,
+                };
+                out.act(Action::Edit(kind));
+                out.act(Action::Haptic(0));
+                // What was there before is gone or changed: capitals and predictions start over.
+                self.en_word.clear();
+                self.revert = None;
+                self.predictions.clear();
+                self.show_idle(out);
             }
             frame::TOOL_SETTINGS => out.act(Action::OpenSettings),
             frame::TOOL_HIDE => out.act(Action::Hide),

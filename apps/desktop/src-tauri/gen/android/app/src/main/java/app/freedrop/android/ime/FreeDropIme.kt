@@ -337,6 +337,30 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
     ic.clearMetaKeyStates(KeyEvent.META_SHIFT_MASK)
   }
 
+  /**
+   * Undo, redo or paste in the editor: its own context-menu command where it has one (TextView
+   * and its kin), otherwise Ctrl+Z, Ctrl+Shift+Z or Ctrl+V. The keyboard never reads the
+   * clipboard for this.
+   */
+  private fun editCommand(ic: InputConnection?, kind: Int) {
+    ic ?: return
+    val id = when (kind) {
+      0 -> android.R.id.undo
+      1 -> android.R.id.redo
+      else -> android.R.id.paste
+    }
+    if (ic.performContextMenuAction(id)) return
+    val t = SystemClock.uptimeMillis()
+    var meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+    if (kind == 1) meta = meta or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+    val code = if (kind == 2) KeyEvent.KEYCODE_V else KeyEvent.KEYCODE_Z
+    val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+    val vk = KeyCharacterMap.VIRTUAL_KEYBOARD
+    ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, meta, vk, 0, flags))
+    ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, meta, vk, 0, flags))
+    ic.clearMetaKeyStates(KeyEvent.META_CTRL_MASK or KeyEvent.META_SHIFT_MASK)
+  }
+
   /** The system's own key click (the setting is the keyboard's; silent and vibrate modes win). */
   private fun playClick(kind: Int) {
     val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
@@ -383,6 +407,7 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
         Action.VoiceStop -> recognizer?.stopListening()
         is Action.KeyShift -> sendShifted(ic, a.code)
         is Action.Sound -> playClick(a.kind)
+        is Action.Edit -> editCommand(ic, a.kind)
       }
     }
     f.layout?.let { applyLayout(it) }

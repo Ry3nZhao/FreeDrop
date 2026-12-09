@@ -3,7 +3,7 @@
 //! reads it back ([`Frame::parse`]).
 
 /// Contract version (`ImeCore.version()`).
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 const MAGIC: u32 = 0x424B_4446; // "FDKB"
 
 pub const F_REDRAW: u16 = 1;
@@ -47,7 +47,13 @@ pub enum Action {
     /// The system's key click: [`SOUND_STANDARD`], [`SOUND_DELETE`], [`SOUND_SPACE`],
     /// [`SOUND_RETURN`].
     Sound(u8),
+    /// An editing command on the editor: [`EDIT_UNDO`], [`EDIT_REDO`], [`EDIT_PASTE`].
+    Edit(u8),
 }
+
+pub const EDIT_UNDO: u8 = 0;
+pub const EDIT_REDO: u8 = 1;
+pub const EDIT_PASTE: u8 = 2;
 
 pub const SOUND_STANDARD: u8 = 0;
 pub const SOUND_DELETE: u8 = 1;
@@ -97,6 +103,18 @@ pub const TOOL_MORE: u8 = 6;
 /// Back from the emoji panel to the keys.
 pub const TOOL_KEYBOARD: u8 = 7;
 pub const TOOL_DELETE: u8 = 8;
+/// Undo, redo, paste: right of the clipboard on large screens (docs/IME-IOS-PARITY.md, C3).
+pub const TOOL_UNDO: u8 = 9;
+pub const TOOL_REDO: u8 = 10;
+pub const TOOL_PASTE: u8 = 11;
+
+/// Tools drawn from the bar's left end, in order; the rest go to the right end.
+pub fn tool_on_left(t: u8) -> bool {
+    matches!(
+        t,
+        TOOL_CLIPBOARD | TOOL_KEYBOARD | TOOL_UNDO | TOOL_REDO | TOOL_PASTE
+    )
+}
 
 /// The candidate bar (section 4.4).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -307,6 +325,10 @@ impl Frame {
                 }
                 Action::Sound(k) => {
                     w.u8(26);
+                    w.u8(*k)
+                }
+                Action::Edit(k) => {
+                    w.u8(27);
                     w.u8(*k)
                 }
             }
@@ -539,6 +561,7 @@ impl Frame {
                 24 => Action::VoiceStop,
                 25 => Action::KeyShift(r.u16()?),
                 26 => Action::Sound(r.u8()?),
+                27 => Action::Edit(r.u8()?),
                 _ => return None,
             };
             f.actions.push(a);
@@ -676,6 +699,7 @@ mod tests {
                 Action::VoiceStop,
                 Action::KeyShift(21),
                 Action::Sound(2),
+                Action::Edit(EDIT_REDO),
             ],
             layout: Some(Layout {
                 form: 1,

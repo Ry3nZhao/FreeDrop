@@ -714,3 +714,53 @@ fn one_handed_from_the_menu_and_back() {
     assert!(!t.kb.nodes().iter().any(|n| n.label == "恢复全宽键盘"));
     assert!(t.centre("q").0 < q.0);
 }
+
+#[test]
+fn large_screens_put_undo_redo_paste_after_the_clipboard() {
+    let mut t = T::new("editbar");
+    t.kb.window(Window {
+        width: 2190.0,
+        height: 2469.0,
+        ..phone()
+    });
+    let f = t.start(TEXT, 0);
+    assert_eq!(
+        f.bar.unwrap().tools,
+        vec![
+            frame::TOOL_CLIPBOARD,
+            frame::TOOL_UNDO,
+            frame::TOOL_REDO,
+            frame::TOOL_PASTE,
+            frame::TOOL_MORE
+        ]
+    );
+    // Pinyin being typed is committed first, then the editor undoes.
+    t.type_letters("ni");
+    let a = t.kb.bar(2, frame::TOOL_UNDO as i32).actions;
+    let undo = a.iter().position(|a| *a == Action::Edit(frame::EDIT_UNDO));
+    let commit = a
+        .iter()
+        .position(|a| matches!(a, Action::Commit(_) | Action::FinishComposing));
+    assert!(undo.is_some() && commit.is_some() && commit < undo, "{a:?}");
+    assert!(
+        t.kb.bar(2, frame::TOOL_REDO as i32)
+            .actions
+            .contains(&Action::Edit(frame::EDIT_REDO))
+    );
+    assert!(
+        t.kb.bar(2, frame::TOOL_PASTE as i32)
+            .actions
+            .contains(&Action::Edit(frame::EDIT_PASTE))
+    );
+    // Password fields keep undo, redo and paste but not the clipboard history.
+    let f = t.start(0x81, 0);
+    assert_eq!(
+        f.bar.unwrap().tools,
+        vec![
+            frame::TOOL_UNDO,
+            frame::TOOL_REDO,
+            frame::TOOL_PASTE,
+            frame::TOOL_MORE
+        ]
+    );
+}

@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * copies what has to outlive it.
  */
 object ImeCore {
-  const val VERSION = 5
+  const val VERSION = 6
 
   const val TOUCH_DOWN = 0
   const val TOUCH_MOVE = 1
@@ -85,6 +85,8 @@ sealed class Action {
   data class KeyShift(val code: Int) : Action()
   /** A key click: 0 standard, 1 delete, 2 space, 3 return. */
   data class Sound(val kind: Int) : Action()
+  /** An editing command: 0 undo, 1 redo, 2 paste. */
+  data class Edit(val kind: Int) : Action()
 }
 
 /** Layout section (4.3). Coordinates in pixels. */
@@ -135,6 +137,12 @@ data class Bar(
     const val TOOL_MORE = 6
     const val TOOL_KEYBOARD = 7
     const val TOOL_DELETE = 8
+    const val TOOL_UNDO = 9
+    const val TOOL_REDO = 10
+    const val TOOL_PASTE = 11
+
+    /** Tools drawn from the bar's left end, in order; the rest go to the right end. */
+    fun onLeft(t: Int) = t == TOOL_CLIPBOARD || t == TOOL_KEYBOARD || t == TOOL_UNDO || t == TOOL_REDO || t == TOOL_PASTE
   }
 }
 
@@ -190,6 +198,7 @@ class Frame(
           24 -> Action.VoiceStop
           25 -> Action.KeyShift(b.u16())
           26 -> Action.Sound(b.u8())
+          27 -> Action.Edit(b.u8())
           else -> error("unknown action $op")
         }
       }
