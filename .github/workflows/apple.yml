@@ -76,7 +76,8 @@ jobs:
           if [[ ! -f src-tauri/gen/apple/project.yml ]]; then
             pnpm tauri ios init --ci --skip-targets-install
           fi
-          (cd src-tauri/gen/apple && xcodegen generate --spec project.yml)
+          # Externals/ (git-ignored) receives the Rust library during the build.
+          (cd src-tauri/gen/apple && mkdir -p Externals && xcodegen generate --spec project.yml)
           git status --short src-tauri/gen/apple
       - name: Upload the generated project
         uses: actions/upload-artifact@v4

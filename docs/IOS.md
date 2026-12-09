@@ -29,6 +29,7 @@ crates/freedrop-net/src/dnssd.rs   iOS 用的发现后端（系统 DNS-SD）
 - **改工程只改 `project.yml`**：Info.plist 的键、entitlements、目标都写在 `project.yml` 里（Info.plist / entitlements 文件
   只是它生成的结果，两边保持一致）。CI 每次构建前都用 XcodeGen 从 `project.yml` 重新生成 `.xcodeproj`，并把整个 `gen/apple`
   上传成 artifact `ios-gen-apple`，所以在 Windows 上改了 `project.yml` 也能构建；需要时把 artifact 里的 `.xcodeproj` 提交回来。
+  在 Mac 上手工重新生成：`cd apps/desktop/src-tauri/gen/apple && mkdir -p Externals && xcodegen generate`。
 - **Rust 怎么进 App**：Tauri 把 `freedrop_desktop_lib` 编成静态库 `libapp.a`。Xcode 的构建阶段调用 `pnpm tauri ios xcode-script`，
   它必须在 `tauri ios build` / `tauri ios dev` 运行时才能工作（两者之间走一个本地 WebSocket），所以**不能直接用 `xcodebuild`**，
   要用 `pnpm tauri ios build` 或 `pnpm tauri ios dev`。
