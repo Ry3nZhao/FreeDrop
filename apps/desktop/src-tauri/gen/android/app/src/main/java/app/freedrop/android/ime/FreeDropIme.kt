@@ -251,6 +251,8 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
     } catch (_: Throwable) {
       null
     } ?: return
+    // The label alone can be copied by any app; only FreeDrop's main process can make the MAC.
+    if (!app.freedrop.android.ClipMac.verify(this, text, d.extras?.getString(app.freedrop.android.ClipMac.EXTRA))) return
     apply(ImeCore.clipSynced(text, android.os.SystemClock.uptimeMillis()))
   }
 

@@ -37,7 +37,11 @@ import java.util.concurrent.Executors
  * Copies made while FreeDrop is in the background are only seen with Shizuku ([ShizukuClip]).
  */
 object ClipboardBridge {
-  /** Label of every clip FreeDrop writes; such clips are never reported as local copies. */
+  /**
+   * Label of every clip FreeDrop writes; such clips are never reported as local copies. Any app
+   * can use the same label (which then only keeps its clip from being synced); what proves a
+   * clip is FreeDrop's own is [ClipMac].
+   */
   const val LABEL = "FreeDrop"
   const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 
@@ -191,9 +195,12 @@ object ClipboardBridge {
 
   // ------------------------------------------------------------------ writing (called from Rust)
 
+  /** Marked with [ClipMac], so that FreeDrop's keyboard can tell it from a clip that only copies the label. */
   fun setText(text: String) {
     clearImages()
-    manager.setPrimaryClip(ClipData.newPlainText(LABEL, text))
+    val clip = ClipData.newPlainText(LABEL, text)
+    ClipMac.mark(app, clip, text)
+    manager.setPrimaryClip(clip)
   }
 
   /**
