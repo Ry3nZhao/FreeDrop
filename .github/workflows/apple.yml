@@ -67,19 +67,18 @@ jobs:
       - name: Clippy (iOS)
         working-directory: apps/desktop/src-tauri
         run: cargo clippy --target aarch64-apple-ios --lib -- -D warnings
-      # gen/apple is generated once and then maintained in the repository (like gen/android).
-      # Only when it is missing (a fresh checkout before it was committed) is it generated here.
+      # gen/apple is maintained in the repository (like gen/android), with FreeDrop's Swift code,
+      # Info.plist keys and the share extension (docs/IOS.md). Only when it is missing is it
+      # generated here. The Xcode project inside it is always regenerated from project.yml, so
+      # an edit there needs no Mac; the result is uploaded to be committed back.
       - name: Generate the Xcode project
-        id: init
         run: |
-          if [[ -f src-tauri/gen/apple/project.yml ]]; then
-            echo "generated=false" >> "$GITHUB_OUTPUT"
-          else
+          if [[ ! -f src-tauri/gen/apple/project.yml ]]; then
             pnpm tauri ios init --ci --skip-targets-install
-            echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
+          (cd src-tauri/gen/apple && xcodegen generate --spec project.yml)
+          git status --short src-tauri/gen/apple
       - name: Upload the generated project
-        if: steps.init.outputs.generated == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ios-gen-apple
@@ -96,6 +95,9 @@ jobs:
           set -x
           app=$(find src-tauri/gen/apple/build -path '*arm64-sim*' -name '*.app' -maxdepth 4 | head -1)
           test -n "$app"
+          # The share extension is embedded.
+          test -f "$app/PlugIns/FreeDropShare.appex/FreeDropShare"
+          plutil -p "$app/Info.plist" | grep -E "NSBonjourServices|_freedrop" 
           mkdir -p "$RUNNER_TEMP/sim"
           device=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys

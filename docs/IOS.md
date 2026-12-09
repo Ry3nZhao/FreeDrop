@@ -15,7 +15,7 @@ apps/desktop/
     tauri.ios.conf.json     bundle ID app.freedrop.ios、最低 iOS 15
     gen/apple/              Xcode 工程（由 `tauri ios init` 生成，之后手工维护并提交，和 gen/android 一样）
       project.yml           XcodeGen 描述：App 目标 + 分享扩展目标
-      Sources/FreeDrop/     main.mm、IosHost.swift（UIKit 那一半）、freedrop-bridge.h
+      Sources/freedrop-desktop/ main.mm、IosHost.swift（UIKit 那一半）、freedrop-bridge.h
       ShareExtension/       分享扩展（ShareViewController.swift、Info.plist、entitlements）
       freedrop-desktop_iOS/ App 的 Info.plist 和 entitlements
 crates/freedrop-net/src/dnssd.rs   iOS 用的发现后端（系统 DNS-SD）
@@ -24,8 +24,11 @@ crates/freedrop-net/src/dnssd.rs   iOS 用的发现后端（系统 DNS-SD）
 ### 1.1 Tauri 2 的 iOS 目标怎么接
 
 - **生成工程**：`pnpm tauri ios init` 只能在 Mac 上跑（要 Xcode 和 XcodeGen）。开发机是 Windows，所以第一次由 CI 的 macOS runner
-  生成（`.github/workflows/apple.yml` 里 “Generate the Xcode project” 一步：`gen/apple/project.yml` 不存在时才生成，并上传成 artifact），
+  生成（`.github/workflows/apple.yml` 里 “Generate the Xcode project” 一步：`gen/apple/project.yml` 不存在时才 `init`），
   下载后提交进仓库，再在上面做 FreeDrop 自己的修改。以后不要重新 `init`，否则会覆盖这些修改。
+- **改工程只改 `project.yml`**：Info.plist 的键、entitlements、目标都写在 `project.yml` 里（Info.plist / entitlements 文件
+  只是它生成的结果，两边保持一致）。CI 每次构建前都用 XcodeGen 从 `project.yml` 重新生成 `.xcodeproj`，并把整个 `gen/apple`
+  上传成 artifact `ios-gen-apple`，所以在 Windows 上改了 `project.yml` 也能构建；需要时把 artifact 里的 `.xcodeproj` 提交回来。
 - **Rust 怎么进 App**：Tauri 把 `freedrop_desktop_lib` 编成静态库 `libapp.a`。Xcode 的构建阶段调用 `pnpm tauri ios xcode-script`，
   它必须在 `tauri ios build` / `tauri ios dev` 运行时才能工作（两者之间走一个本地 WebSocket），所以**不能直接用 `xcodebuild`**，
   要用 `pnpm tauri ios build` 或 `pnpm tauri ios dev`。
@@ -167,6 +170,9 @@ iOS 上需要 crypto 会话注意的地方：
   如果密钥文件格式加了平台方案号，iOS 需要一个“文件（明文 + 沙盒）”或“钥匙串”方案。
 - **App 随时会被挂起**：握手要能在连接中途断开后安全地重来；不要依赖长时间保持的会话状态。
 - `ring` 在 iOS 上能编译（CI 的 iOS 构建覆盖）。
+- crypto 会话的协议版本 2（分支 `claude/e2e-crypto-722ea5`：签名的引见、绑定的敲门令牌、QUIC 双方 Ed25519 证书）全在 Rust 核心里，
+  iOS 直接用同一份 quinn + rustls，不经过 Security 框架（SecKey 不支持 Ed25519），Swift 一侧没有任何加密代码。
+  合并后 iOS 自动跟上，不需要额外改动；需要重新跑一次 iOS 的 CI 构建确认依赖能编译。
 
 ## 6. 主要文件
 
@@ -175,7 +181,7 @@ iOS 上需要 crypto 会话注意的地方：
 | `crates/freedrop-net/src/dnssd.rs` | 系统 DNS-SD 发现后端（iOS 用；macOS 上有真实 mDNSResponder 的测试） |
 | `crates/freedrop-core/src/model.rs` | `DeviceKind::Ios`（`"ios"`，蓝牙广播里类型字节 5） |
 | `apps/desktop/src-tauri/src/ios.rs` | Rust ↔ Swift 桥、剪贴板、后台任务和通知、直连加入 |
-| `apps/desktop/src-tauri/gen/apple/Sources/FreeDrop/IosHost.swift` | UIKit 那一半：通知、后台任务、剪贴板、“文件”、热点加入、分享交接 |
+| `apps/desktop/src-tauri/gen/apple/Sources/freedrop-desktop/IosHost.swift` | UIKit 那一半：通知、后台任务、剪贴板、“文件”、热点加入、分享交接 |
 | `apps/desktop/src-tauri/gen/apple/ShareExtension/` | 分享扩展 |
 | `.github/workflows/apple.yml` | iOS 的 clippy、模拟器构建并启动截图、未签名设备包 |
 
