@@ -210,7 +210,30 @@ export interface ImeConfig {
   split: 'auto' | 'on' | 'off'
   /** Space between the keys and the screen's left, right and bottom edges. */
   edge_margin: 'auto' | 'none' | 'standard' | 'wide'
+  /** Key clicks (the system's own sounds). */
+  sound: boolean
+  /** Vibrate on key presses. */
+  haptics: boolean
+  /** Fuzzy pinyin pairs turned on, such as 'z-zh' (see FUZZY_PAIRS). */
+  fuzzy: string[]
+  /** Text replacements: typing `code` offers `phrase`. */
+  shortcuts: { code: string; phrase: string }[]
 }
+
+/** Fuzzy pinyin pairs the keyboard knows (freedrop_ime::Rule), in the order shown. */
+export const FUZZY_PAIRS = [
+  'z-zh',
+  'c-ch',
+  's-sh',
+  'n-l',
+  'f-h',
+  'r-l',
+  'an-ang',
+  'en-eng',
+  'in-ing',
+  'ian-iang',
+  'uan-uang',
+] as const
 
 export type AndroidAction =
   | 'notifications'

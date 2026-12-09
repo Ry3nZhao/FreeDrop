@@ -182,6 +182,10 @@ export class MockBackend implements Backend {
     auto_cap: true,
     split: 'auto',
     edge_margin: 'auto',
+    sound: false,
+    haptics: true,
+    fuzzy: [],
+    shortcuts: [],
   }
 
   private listeners = new Map<string, Set<Handler>>()

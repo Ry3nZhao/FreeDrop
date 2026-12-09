@@ -554,3 +554,86 @@ fn held_delete_goes_word_by_word() {
     let f = t.kb.answer(5, Some("see you tomorrow"), false);
     assert_eq!(f.actions, vec![Action::DeleteBefore(8)]);
 }
+
+impl T {
+    fn config(&mut self, json: &str) {
+        std::fs::write(self.dir.join("config.json"), json).unwrap();
+        self.kb.refresh();
+    }
+}
+
+fn bar_items(f: &Frame) -> Vec<String> {
+    f.bar.as_ref().map(|b| b.items.clone()).unwrap_or_default()
+}
+
+#[test]
+fn text_replacement_in_chinese_comes_first() {
+    let mut t = T::new("shortcut-zh");
+    t.config(r#"{"shortcuts":[{"code":"wdyx","phrase":"me@example.com"}]}"#);
+    t.start(TEXT, 0);
+    t.type_letters("wdy");
+    let (x, y) = t.centre("x");
+    t.time += 100;
+    t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, t.time);
+    let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, t.time + 50);
+    assert_eq!(bar_items(&f)[0], "me@example.com");
+    assert_eq!(commits(&t.tap("空格")), vec!["me@example.com"]);
+}
+
+#[test]
+fn text_replacement_in_english_on_space_and_delete_reverts() {
+    let mut t = T::new("shortcut-en");
+    t.config(r#"{"shortcuts":[{"code":"omw","phrase":"On my way!"}]}"#);
+    t.english();
+    t.type_letters("om");
+    let (x, y) = t.centre("w");
+    t.time += 100;
+    t.kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, t.time);
+    let f = t.kb.touch_event(TOUCH_UP, 0, x, y, x, y, t.time + 50);
+    assert_eq!(bar_items(&f), vec!["On my way!"]);
+    let acts = t.tap("空格");
+    assert_eq!(acts, vec![Action::QueryTextBefore { id: 6, n: 3 }]);
+    let f = t.kb.answer(6, Some("omw"), false);
+    assert_eq!(f.actions[0], Action::DeleteBefore(3));
+    assert_eq!(commits(&f.actions), vec!["On my way! "]);
+    // Delete right after takes it back.
+    let acts = t.tap("删除");
+    assert_eq!(acts, vec![Action::QueryTextBefore { id: 7, n: 11 }]);
+    let f = t.kb.answer(7, Some("On my way! "), false);
+    assert_eq!(f.actions[0], Action::DeleteBefore(11));
+    assert_eq!(commits(&f.actions), vec!["omw "]);
+    // A word that is not a code is left alone.
+    t.type_letters("om");
+    assert_eq!(commits(&t.tap("空格")), vec![" "]);
+}
+
+#[test]
+fn fuzzy_pinyin_reads_z_as_zh() {
+    let mut t = T::new("fuzzy");
+    t.start(TEXT, 0);
+    t.type_letters("zongguo");
+    let first = |t: &mut T| {
+        let f = t.kb.refresh();
+        bar_items(&f).first().cloned().unwrap_or_default()
+    };
+    assert_ne!(first(&mut t), "中国");
+    t.config(r#"{"fuzzy":["z-zh"]}"#);
+    assert_eq!(first(&mut t), "中国");
+}
+
+#[test]
+fn sound_and_haptics_follow_the_settings() {
+    let mut t = T::new("sound");
+    t.start(TEXT, 0);
+    let q = t.centre("q");
+    let acts = t.down(0, q);
+    t.up(0, q);
+    assert!(acts.contains(&Action::Haptic(0)));
+    assert!(!acts.iter().any(|a| matches!(a, Action::Sound(_))));
+    t.config(r#"{"sound":true,"haptics":false}"#);
+    let sp = t.centre("空格");
+    let acts = t.down(0, sp);
+    t.up(0, sp);
+    assert!(acts.contains(&Action::Sound(2)));
+    assert!(!acts.iter().any(|a| matches!(a, Action::Haptic(_))));
+}

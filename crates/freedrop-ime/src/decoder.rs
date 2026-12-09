@@ -18,6 +18,7 @@
 
 use std::collections::HashSet;
 
+use crate::fuzzy::Fuzzy;
 use crate::lexicon::{Lexicon, Q_SCALE};
 use crate::syllables::{SylId, Syllables};
 use crate::user::UserDict;
@@ -28,6 +29,8 @@ pub const LEARNED: u32 = 1000;
 const C_ABBR: f32 = 3.0;
 /// Extra cost of the unfinished last syllable.
 const C_PARTIAL: f32 = 1.5;
+/// Extra cost of a syllable read through a fuzzy pair (`zi` as `zhi`).
+const C_FUZZY: f32 = 2.0;
 /// Cost of a letter that cannot be read as pinyin at all.
 const C_RAW: f32 = 40.0;
 /// Extra cost of every word in a sentence, on top of its own cost (favours longer words).
@@ -129,6 +132,8 @@ pub struct Decoder<'a> {
     /// The dictionary's layers (same syllables and ln Z); at least one.
     pub layers: &'a [Lexicon],
     pub user: Option<&'a UserDict>,
+    /// Fuzzy pinyin pairs turned on.
+    pub fuzzy: Option<&'a Fuzzy>,
 }
 
 struct Lattice {
@@ -156,7 +161,7 @@ impl Lattice {
     }
 }
 
-fn tokenize(syl: &Syllables, s: &[u8]) -> Vec<Vec<Token>> {
+fn tokenize(syl: &Syllables, s: &[u8], fuzzy: Option<&Fuzzy>) -> Vec<Vec<Token>> {
     let n = s.len();
     let mut out = vec![Vec::new(); n];
     let mut name = String::new();
@@ -188,7 +193,22 @@ fn tokenize(syl: &Syllables, s: &[u8]) -> Vec<Vec<Token>> {
                     skip: false,
                 });
             }
+            for &v in fuzzy.map_or(&[][..], |f| f.for_spelling(&name)) {
+                if Some(v) != exact {
+                    out[i].push(Token {
+                        end: j,
+                        lo: v,
+                        hi: v,
+                        cost: C_FUZZY,
+                        skip: false,
+                    });
+                }
+            }
             let Some((lo, hi)) = syl.with_prefix(&name) else {
+                // A longer fuzzy spelling may still come (`fon` on the way to `fong`).
+                if fuzzy.is_some_and(|f| f.has_prefix(&name)) {
+                    continue;
+                }
                 break;
             };
             let wider = exact.is_none() || lo != hi;
@@ -221,7 +241,11 @@ fn tokenize(syl: &Syllables, s: &[u8]) -> Vec<Vec<Token>> {
 impl<'a> Decoder<'a> {
     pub fn new(layers: &'a [Lexicon], user: Option<&'a UserDict>) -> Self {
         assert!(!layers.is_empty(), "a decoder needs a dictionary");
-        Decoder { layers, user }
+        Decoder {
+            layers,
+            user,
+            fuzzy: None,
+        }
     }
 
     fn syllables(&self) -> &'a Syllables {
@@ -237,7 +261,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn lattice(&self, s: &[u8]) -> Lattice {
-        let toks = tokenize(self.syllables(), s);
+        let toks = tokenize(self.syllables(), s, self.fuzzy);
         let n = s.len();
         let mut edges = Vec::new();
         for start in 0..n {
@@ -747,7 +771,7 @@ impl<'a> Decoder<'a> {
         let n = letters.len();
         let mut out = [0f32; 26];
         // Cheapest cover of letters[..p] with whole (or abbreviated) syllables.
-        let toks = tokenize(syl, letters);
+        let toks = tokenize(syl, letters, None);
         let mut reach: Vec<(f32, Option<(usize, Token)>)> = vec![(f32::INFINITY, None); n + 1];
         reach[0] = (0.0, None);
         for i in 0..n {

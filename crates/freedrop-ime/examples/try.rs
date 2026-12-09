@@ -5,7 +5,12 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let t = Instant::now();
-    let engine = freedrop_ime::Engine::open(std::path::Path::new(&args[0]), None).unwrap();
+    let mut engine = freedrop_ime::Engine::open(std::path::Path::new(&args[0]), None).unwrap();
+    // FUZZY="z-zh,in-ing" turns on fuzzy pinyin pairs.
+    if let Ok(f) = std::env::var("FUZZY") {
+        let rules: Vec<_> = f.split(',').filter_map(freedrop_ime::Rule::from_name).collect();
+        engine.set_fuzzy(&rules);
+    }
     println!("open {:.1?}", t.elapsed());
     let inputs: Vec<String> = if args.len() > 1 {
         args[1..].to_vec()

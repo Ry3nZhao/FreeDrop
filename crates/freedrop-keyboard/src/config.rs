@@ -89,6 +89,14 @@ impl EdgeMargin {
     }
 }
 
+/// A text replacement: typing `code` offers `phrase` (docs/IME-IOS-PARITY.md, section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shortcut {
+    pub code: String,
+    pub phrase: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -108,6 +116,14 @@ pub struct Config {
     pub auto_cap: bool,
     pub split: SplitMode,
     pub edge_margin: EdgeMargin,
+    /// Key clicks (the system's sound effects; silent and vibrate modes still win).
+    pub sound: bool,
+    /// Vibrate on key presses (the system's touch feedback setting still applies).
+    pub haptics: bool,
+    /// Fuzzy pinyin pairs turned on, by name (`"z-zh"`, see `freedrop_ime::Rule`).
+    pub fuzzy: Vec<String>,
+    /// Text replacements.
+    pub shortcuts: Vec<Shortcut>,
     /// Increased by "clear learned data"; the keyboard clears its memory when it sees a new value.
     pub clear_generation: u32,
 }
@@ -125,6 +141,10 @@ impl Default for Config {
             auto_cap: true,
             split: SplitMode::Auto,
             edge_margin: EdgeMargin::Auto,
+            sound: false,
+            haptics: true,
+            fuzzy: Vec::new(),
+            shortcuts: Vec::new(),
             clear_generation: 0,
         }
     }

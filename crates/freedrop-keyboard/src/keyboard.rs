@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use freedrop_ime::{Decoded, Engine, Lexicon};
+use freedrop_ime::{Candidate, Decoded, Engine, Lexicon, Rule};
 
 use crate::clip;
 use crate::config::{self, ConfigFile, EdgeMargin, State, Tier};
@@ -120,10 +120,16 @@ enum Pending {
     Caps,
     Clipboard,
     DeleteWord,
+    /// A text replacement: `code` is checked before the cursor, then becomes `phrase`.
+    Replace { code: String, phrase: String, space: bool },
+    /// Delete right after a replacement: `typed` back to `original`.
+    Revert { typed: String, original: String },
 }
 
 const QUERY_CLIPBOARD: u8 = 4;
 const Q_DELETE_WORD: u8 = 5;
+const Q_REPLACE: u8 = 6;
+const Q_REVERT: u8 = 7;
 /// Accessibility ids of the clipboard panel's and the menu's rows start here (keys are 1..).
 const CLIP_NODE_BASE: u32 = 1000;
 const MENU_NODE_BASE: u32 = 2000;
@@ -255,6 +261,14 @@ pub struct Keyboard {
     /// there goes back to the letters (an apostrophe at once).
     symbols_return: bool,
     symbols_typed: bool,
+    /// English: the letters typed since the last other key (for text replacement).
+    en_word: String,
+    /// The code whose phrase the bar offers.
+    replace_offer: Option<String>,
+    /// (typed, original) of the last replacement, undone by an immediate delete.
+    revert: Option<(String, String)>,
+    /// Fuzzy pinyin pairs the engine was given.
+    fuzzy_applied: Option<Vec<String>>,
 }
 
 impl Keyboard {
@@ -330,6 +344,10 @@ impl Keyboard {
             shift_used: false,
             symbols_return: false,
             symbols_typed: false,
+            en_word: String::new(),
+            replace_offer: None,
+            revert: None,
+            fuzzy_applied: None,
         }
     }
 
@@ -389,6 +407,8 @@ impl Keyboard {
         self.failed = None;
         self.tier = Some(self.config.config.tier);
         self.apply_learning();
+        self.fuzzy_applied = None;
+        self.apply_fuzzy();
         Ok(())
     }
 
@@ -416,8 +436,70 @@ impl Keyboard {
         }
     }
 
+    fn apply_fuzzy(&mut self) {
+        let want = &self.config.config.fuzzy;
+        if self.fuzzy_applied.as_ref() == Some(want) {
+            return;
+        }
+        if let Some(e) = &mut self.engine {
+            let rules: Vec<Rule> = want.iter().filter_map(|n| Rule::from_name(n)).collect();
+            e.set_fuzzy(&rules);
+            self.fuzzy_applied = Some(want.clone());
+        }
+    }
+
+    /// The phrase of a text replacement whose code is `code` (case ignored).
+    fn shortcut_for(&self, code: &str) -> Option<String> {
+        if code.is_empty() {
+            return None;
+        }
+        self.config
+            .config
+            .shortcuts
+            .iter()
+            .find(|s| !s.phrase.is_empty() && s.code.trim().eq_ignore_ascii_case(code))
+            .map(|s| s.phrase.clone())
+    }
+
+    /// English: offers the phrase of the word being typed, if it is a code.
+    fn offer_replacement(&mut self) {
+        self.replace_offer = None;
+        if self.chinese || self.plain_only {
+            return;
+        }
+        if let Some(p) = self.shortcut_for(&self.en_word) {
+            self.predictions = vec![p];
+            self.replace_offer = Some(self.en_word.clone());
+        }
+    }
+
+    /// The offered replacement, while it is still what the bar shows: (code, phrase).
+    fn live_offer(&self) -> Option<(String, String)> {
+        let code = self.replace_offer.as_ref()?;
+        let phrase = self.shortcut_for(code)?;
+        (*code == self.en_word && self.predictions == [phrase.clone()])
+            .then(|| (code.clone(), phrase))
+    }
+
+    fn start_replace(&mut self, out: &mut Out, code: String, phrase: String, space: bool) {
+        self.replace_offer = None;
+        out.query = Some((
+            Q_REPLACE,
+            Pending::Replace {
+                code: code.clone(),
+                phrase,
+                space,
+            },
+            Action::QueryTextBefore {
+                id: Q_REPLACE,
+                n: utf16_len(&code),
+            },
+        ));
+    }
+
     fn apply_config(&mut self, out: &mut Out) {
         let c = self.config.config.clone();
+        self.apply_fuzzy();
         self.touch.lambda = c.touch_areas.lambda();
         self.touch.personal = c.personal_touch && self.learn_here && !self.degraded;
         self.apply_learning();
@@ -900,6 +982,9 @@ impl Keyboard {
             out.actions.push(action);
             self.pending = Some((id, pending));
         }
+        if !self.config.config.haptics {
+            out.actions.retain(|a| !matches!(a, Action::Haptic(_)));
+        }
         f.actions = out.actions;
         f
     }
@@ -978,6 +1063,9 @@ impl Keyboard {
         self.shift = Shift::Off;
         self.symbols_return = false;
         self.symbols_typed = false;
+        self.en_word.clear();
+        self.replace_offer = None;
+        self.revert = None;
         self.replan();
         self.show_idle(&mut out);
         self.update_auto_cap(&mut out);
@@ -1070,6 +1158,9 @@ impl Keyboard {
             } else {
                 self.on_delete(&mut out, n);
             }
+            if self.config.config.sound {
+                out.act(Action::Sound(frame::SOUND_DELETE));
+            }
             let step = if word {
                 REPEAT_WORD
             } else if n > REPEAT_FAST_AFTER {
@@ -1138,6 +1229,33 @@ impl Keyboard {
             Pending::Clipboard => {
                 self.clips.set_current(text, flag, self.clock);
                 out.all();
+            }
+            Pending::Replace {
+                code,
+                phrase,
+                space,
+            } => {
+                let sp = if space { " " } else { "" };
+                if text.is_some_and(|t| t.eq_ignore_ascii_case(&code)) {
+                    out.act(Action::DeleteBefore(utf16_len(&code)));
+                    let typed = format!("{phrase}{sp}");
+                    out.act(Action::Commit(typed.clone()));
+                    self.revert = Some((typed, format!("{code}{sp}")));
+                } else if space {
+                    out.act(Action::Commit(" ".into()));
+                }
+                self.en_word.clear();
+                self.predictions.clear();
+                self.show_idle(&mut out);
+                self.update_auto_cap(&mut out);
+            }
+            Pending::Revert { typed, original } => {
+                if text == Some(typed.as_str()) {
+                    out.act(Action::DeleteBefore(utf16_len(&typed)));
+                    out.act(Action::Commit(original));
+                } else {
+                    self.plain_delete(&mut out, 0);
+                }
             }
             Pending::DeleteWord => match text {
                 Some(t) => {
@@ -1417,6 +1535,14 @@ impl Keyboard {
         if let Some(k) = ptr.key {
             let key = plan.keys[k].clone();
             out.act(Action::Haptic(0));
+            if self.config.config.sound {
+                out.act(Action::Sound(match key.kind() {
+                    KeyKind::Delete => frame::SOUND_DELETE,
+                    KeyKind::Space => frame::SOUND_SPACE,
+                    KeyKind::Enter => frame::SOUND_RETURN,
+                    _ => frame::SOUND_STANDARD,
+                }));
+            }
             match key.kind() {
                 KeyKind::Letter | KeyKind::Char => {
                     let t = if key.is_letter() && self.shift != Shift::Off {
@@ -1526,6 +1652,7 @@ impl Keyboard {
                 }
                 if dx != 0 || dy != 0 {
                     self.cursor_moved = true;
+                    self.en_word.clear();
                     // Holding still no longer starts a selection.
                     self.long_at = None;
                 }
@@ -1773,6 +1900,11 @@ impl Keyboard {
         } else {
             text.to_string()
         };
+        if t.chars().all(char::is_alphabetic) {
+            self.en_word.push_str(&t);
+        } else {
+            self.en_word.clear();
+        }
         out.act(Action::Commit(t));
         if self.shift_held.is_some() {
             self.shift_used = true;
@@ -1918,6 +2050,26 @@ impl Keyboard {
             .map(|d| d.preedit.clone())
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| letters.clone());
+        // A text replacement whose code is these letters comes first.
+        let mut decoded = decoded;
+        if self.committed.is_empty()
+            && let Some(phrase) = self.shortcut_for(&letters.replace('\'', ""))
+        {
+            decoded
+                .get_or_insert_with(Decoded::default)
+                .candidates
+                .insert(
+                    0,
+                    Candidate {
+                        text: phrase,
+                        consumed: self.presses.len(),
+                        reading: Vec::new(),
+                        cost: 0.0,
+                        corrected: false,
+                        user: false,
+                    },
+                );
+        }
         out.act(Action::Composing(format!("{}{}", self.committed, preedit)));
         self.letters = self
             .engine
@@ -2086,6 +2238,13 @@ impl Keyboard {
         self.pending_touch = (key.is_letter() && key.ghost.is_none()).then_some((k, x, y));
         if *key.kind() != KeyKind::Delete {
             self.undo = None;
+            self.revert = None;
+        }
+        if !matches!(
+            key.kind(),
+            KeyKind::Letter | KeyKind::Delete | KeyKind::Shift | KeyKind::Space
+        ) {
+            self.en_word.clear();
         }
         if self.voice && *key.kind() != KeyKind::Voice {
             out.act(Action::VoiceStop);
@@ -2106,12 +2265,14 @@ impl Keyboard {
                     } else {
                         key.text().to_string()
                     };
-                    out.act(Action::Commit(s));
+                    out.act(Action::Commit(s.clone()));
                     if self.shift_held.is_some() {
                         self.shift_used = true;
                     } else if self.shift == Shift::Once {
                         self.shift = Shift::Off;
                     }
+                    self.en_word.push_str(&s);
+                    self.offer_replacement();
                     self.show_idle(out);
                 }
             }
@@ -2279,6 +2440,12 @@ impl Keyboard {
             return;
         }
         let now = self.now_hint();
+        if let Some((code, phrase)) = self.live_offer() {
+            self.start_replace(out, code, phrase, true);
+            self.last_space_at = now;
+            return;
+        }
+        self.en_word.clear();
         self.predictions.clear();
         self.show_idle(out);
         if self.config.config.double_space && now - self.last_space_at < DOUBLE_SPACE {
@@ -2316,6 +2483,22 @@ impl Keyboard {
             self.refresh_composition(out);
             return;
         }
+        if let Some((typed, original)) = self.revert.take()
+            && repeat == 0
+        {
+            out.query = Some((
+                Q_REVERT,
+                Pending::Revert {
+                    typed: typed.clone(),
+                    original,
+                },
+                Action::QueryTextBefore {
+                    id: Q_REVERT,
+                    n: utf16_len(&typed),
+                },
+            ));
+            return;
+        }
         if let Some((typed, presses)) = self.undo.take()
             && repeat == 0
             && !typed.is_empty()
@@ -2340,6 +2523,8 @@ impl Keyboard {
     fn delete_word(&mut self, out: &mut Out) {
         self.pending_touch = None;
         self.undo = None;
+        self.revert = None;
+        self.en_word.clear();
         self.predictions.clear();
         if self.bar_mode == BarMode::Predictions {
             self.show_idle(out);
@@ -2356,8 +2541,11 @@ impl Keyboard {
 
     fn plain_delete(&mut self, out: &mut Out, repeat: u32) {
         self.undo = None;
+        self.revert = None;
         self.predictions.clear();
         out.act(Action::Backspace);
+        self.en_word.pop();
+        self.offer_replacement();
         self.show_idle(out);
         if repeat == 0 {
             self.update_auto_cap(out);
@@ -2368,6 +2556,10 @@ impl Keyboard {
         match self.bar_mode {
             BarMode::Candidates => self.pick(out, index),
             BarMode::Predictions => {
+                if let Some((code, phrase)) = self.live_offer() {
+                    self.start_replace(out, code, phrase, false);
+                    return;
+                }
                 let Some(w) = self.predictions.get(index).cloned() else {
                     return;
                 };
