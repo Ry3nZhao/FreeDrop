@@ -27,7 +27,7 @@ OPPO 互传（互传联盟）、华为分享。原生 AirDrop 由另一条分支
 ```
 freedrop-core   ── 现有：身份、组、FreeDrop 协议、传输状态机、Node 门面
                    external.rs：外部协议接口（AirDrop 会话，EXTERNAL-PROTOCOLS.md）
-freedrop-net    ── 现有：mDNS + QUIC；计划加共享 mDNS 中心（第 12 节）
+freedrop-net    ── 现有：mDNS + QUIC；新：共享 mDNS 中心 MdnsHub（第 12 节）
 freedrop-interop  ── 新：各协议的适配器（本分支），实现 core 的 ExternalProtocol
    ├─ host       测试和命令行用的简易宿主（落盘到一个文件夹）
    ├─ known      各协议“见过的设备”（钉证书、换证书提醒）
@@ -279,7 +279,7 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | LocalSend 适配器 | 已实现，回环测试（双向、文件夹、文本、链接、拒绝、隐藏、取消清理、换证书、FreeDrop 标记）；未测官方客户端 |
 | Quick Share 适配器（局域网） | 已实现，回环测试（双向、文件夹、核对码一致、文本和链接、拒绝、隐藏、取消清理）；未测真机 |
 | Quick Share 电脑 → 手机的 BLE 叫醒（`0xFE2C` 广告） | 未做；要经 `freedrop-ble` 的广告调度（`EXTERNAL-PROTOCOLS.md` 第 9 节）。没有它，只能发给正打开着 Quick Share 的手机 |
-| 共享 mDNS 中心（`freedrop-net`） | 未做。Quick Share 目前自己开一个 `mdns-sd` 守护进程；做好后改用中心 |
+| 共享 mDNS 中心（`freedrop-net` 的 `MdnsHub`） | 已实现：一个响应器，同一服务类型只浏览一次、分发给所有订阅者，晚来的订阅者先收到已解析的实例。`NetConfig.mdns_hub` 让 FreeDrop 自己的发现用它，`QuickShare::with_hub` 让 Quick Share 用它。宿主（Node 接线）要建一个 hub 同时交给两边，这一步归 AirDrop 会话。没有真实网络上的测试（真起响应器会触发 Windows 防火墙提示） |
 | 按地址隐藏已是 FreeDrop 的外部设备（第 4 节） | 未做，需要宿主侧 |
 | LocalSend 私钥在 Windows 上用 DPAPI 包裹 | 未做，现在是数据目录里的普通文件（其他平台 `0600` 也未做） |
 | LocalSend 发送时输入对方 PIN | 未做 |

@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mdns_sd::{ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
+use freedrop_net::MdnsHub;
+use mdns_sd::{ScopedIp, ServiceEvent, ServiceInfo};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -41,8 +42,9 @@ pub struct QuickShareConfig {
     /// Address and port of the TCP listener (port 0: any).
     pub bind: IpAddr,
     pub port: u16,
-    /// Advertise and browse on mDNS. Tests turn this off and add devices
-    /// with [`QuickShare::add_manual_peer`].
+    /// Advertise and browse on mDNS (on the hub given to
+    /// [`QuickShare::with_hub`], else on a responder of its own). Tests turn
+    /// this off and add devices with [`QuickShare::add_manual_peer`].
     pub mdns: bool,
     /// How long an introduction waits for the host's answer at most (the
     /// host has its own, shorter limit).
@@ -64,6 +66,7 @@ impl Default for QuickShareConfig {
 pub struct QuickShare {
     ctx: ModuleContext,
     config: QuickShareConfig,
+    hub: Option<Arc<MdnsHub>>,
     visibility: Arc<Mutex<Visibility>>,
     running: Mutex<Option<Running>>,
 }
@@ -88,8 +91,10 @@ pub(crate) struct Shared {
     pub port: u16,
     pub peers: Mutex<HashMap<String, PeerEntry>>,
     pub visibility: Arc<Mutex<Visibility>>,
-    /// mDNS daemon and the full name of our registration, if registered.
-    pub mdns: Option<ServiceDaemon>,
+    /// The mDNS responder and the full name of our registration, if any.
+    pub mdns: Option<Arc<MdnsHub>>,
+    /// The responder is ours alone (no hub was given): shut it down with us.
+    pub owns_mdns: bool,
     pub registered: Mutex<Option<String>>,
     pub stop: CancellationToken,
 }
@@ -108,12 +113,10 @@ impl Shared {
 
     /// Register on mDNS while discoverable, withdraw otherwise.
     async fn update_registration(&self) {
-        let Some(daemon) = &self.mdns else { return };
+        let Some(hub) = &self.mdns else { return };
         let old = self.registered.lock().unwrap().take();
-        if let Some(fullname) = old
-            && let Ok(done) = daemon.unregister(&fullname)
-        {
-            let _ = tokio::time::timeout(Duration::from_millis(500), done.recv_async()).await;
+        if let Some(fullname) = old {
+            hub.unregister(&fullname).await;
         }
         if !self.discoverable() || self.stop.is_cancelled() {
             return;
@@ -131,14 +134,10 @@ impl Shared {
             &[(advert::TXT_ENDPOINT_INFO, txt.as_str())][..],
         );
         match service {
-            Ok(service) => {
-                let service = service.enable_addr_auto();
-                let fullname = service.get_fullname().to_owned();
-                match daemon.register(service) {
-                    Ok(()) => *self.registered.lock().unwrap() = Some(fullname),
-                    Err(err) => tracing::warn!("Quick Share: cannot advertise: {err}"),
-                }
-            }
+            Ok(service) => match hub.register(service.enable_addr_auto()) {
+                Ok(fullname) => *self.registered.lock().unwrap() = Some(fullname),
+                Err(err) => tracing::warn!("Quick Share: cannot advertise: {err}"),
+            },
             Err(err) => tracing::warn!("Quick Share: cannot advertise: {err}"),
         }
     }
@@ -165,10 +164,21 @@ fn load_endpoint_id(ctx: &ModuleContext) -> String {
 
 impl QuickShare {
     pub fn new(ctx: ModuleContext, config: QuickShareConfig) -> Self {
+        Self::build(ctx, config, None)
+    }
+
+    /// Use the process's shared mDNS responder (`docs/EXTERNAL-PROTOCOLS.md`
+    /// section 9).
+    pub fn with_hub(ctx: ModuleContext, config: QuickShareConfig, hub: Arc<MdnsHub>) -> Self {
+        Self::build(ctx, config, Some(hub))
+    }
+
+    fn build(ctx: ModuleContext, config: QuickShareConfig, hub: Option<Arc<MdnsHub>>) -> Self {
         let visibility = Arc::new(Mutex::new(Visibility::new(&ctx)));
         Self {
             ctx,
             config,
+            hub,
             visibility,
             running: Mutex::new(None),
         }
@@ -261,8 +271,8 @@ fn peer_from_service(shared: &Shared, service: &mdns_sd::ResolvedService) -> Opt
     })
 }
 
-async fn browse_loop(shared: Arc<Shared>, daemon: ServiceDaemon) {
-    let receiver = match daemon.browse(advert::SERVICE_TYPE) {
+async fn browse_loop(shared: Arc<Shared>, hub: Arc<MdnsHub>) {
+    let mut receiver = match hub.subscribe(advert::SERVICE_TYPE) {
         Ok(r) => r,
         Err(err) => {
             tracing::warn!("Quick Share: cannot browse: {err}");
@@ -274,7 +284,7 @@ async fn browse_loop(shared: Arc<Shared>, daemon: ServiceDaemon) {
     loop {
         let event = tokio::select! {
             _ = shared.stop.cancelled() => break,
-            e = receiver.recv_async() => match e { Ok(e) => e, Err(_) => break },
+            e = receiver.recv() => match e { Some(e) => e, None => break },
         };
         match event {
             ServiceEvent::ServiceResolved(service) => {
@@ -301,7 +311,6 @@ async fn browse_loop(shared: Arc<Shared>, daemon: ServiceDaemon) {
             _ => {}
         }
     }
-    let _ = daemon.stop_browse(advert::SERVICE_TYPE);
 }
 
 #[async_trait]
@@ -318,10 +327,10 @@ impl ExternalProtocol for QuickShare {
         let started = async {
             let listener =
                 tokio::net::TcpListener::bind((self.config.bind, self.config.port)).await?;
-            let mdns = if self.config.mdns {
-                Some(ServiceDaemon::new().map_err(|e| Error::Protocol(e.to_string()))?)
-            } else {
-                None
+            let mdns = match (&self.hub, self.config.mdns) {
+                (_, false) => None,
+                (Some(hub), true) => Some((hub.clone(), false)),
+                (None, true) => Some((MdnsHub::new()?, true)),
             };
             Ok::<_, Error>((listener, mdns))
         }
@@ -348,13 +357,14 @@ impl ExternalProtocol for QuickShare {
             port,
             peers: Mutex::new(HashMap::new()),
             visibility: self.visibility.clone(),
-            mdns,
+            owns_mdns: mdns.as_ref().is_some_and(|(_, own)| *own),
+            mdns: mdns.map(|(hub, _)| hub),
             registered: Mutex::new(None),
             stop: CancellationToken::new(),
         });
         let mut tasks = vec![tokio::spawn(accept_loop(shared.clone(), listener))];
-        if let Some(daemon) = shared.mdns.clone() {
-            tasks.push(tokio::spawn(browse_loop(shared.clone(), daemon)));
+        if let Some(hub) = shared.mdns.clone() {
+            tasks.push(tokio::spawn(browse_loop(shared.clone(), hub)));
         }
         shared.update_registration().await;
         *self.running.lock().unwrap() = Some(Running { shared, tasks });
@@ -402,8 +412,10 @@ impl ExternalProtocol for QuickShare {
         let Some(running) = running else { return };
         running.shared.stop.cancel();
         running.shared.update_registration().await;
-        if let Some(daemon) = &running.shared.mdns {
-            let _ = daemon.shutdown();
+        if let Some(hub) = &running.shared.mdns
+            && running.shared.owns_mdns
+        {
+            hub.shutdown().await;
         }
         for task in running.tasks {
             task.abort();

@@ -125,6 +125,9 @@ struct State {
 pub struct MdnsDiscovery {
     daemon: ServiceDaemon,
     state: Arc<Mutex<State>>,
+    /// Set when the daemon is shared ([`crate::MdnsHub`]): then shutting
+    /// down withdraws our records but leaves the daemon running.
+    hub: Option<Arc<crate::MdnsHub>>,
 }
 
 impl MdnsDiscovery {
@@ -138,7 +141,17 @@ impl MdnsDiscovery {
         Ok(MdnsDiscovery {
             daemon,
             state: Arc::default(),
+            hub: None,
         })
+    }
+
+    /// Use the shared responder of `hub` (see [`crate::hub`]).
+    pub fn with_hub(hub: Arc<crate::MdnsHub>) -> Self {
+        MdnsDiscovery {
+            daemon: hub.daemon().clone(),
+            state: Arc::default(),
+            hub: Some(hub),
+        }
     }
 }
 
@@ -903,7 +916,9 @@ impl Discovery for MdnsDiscovery {
             // Give the goodbye packet a moment to leave.
             let _ = tokio::time::timeout(Duration::from_millis(500), done.recv_async()).await;
         }
-        if let Ok(done) = self.daemon.shutdown() {
+        if self.hub.is_none()
+            && let Ok(done) = self.daemon.shutdown()
+        {
             let _ = tokio::time::timeout(Duration::from_millis(500), done.recv_async()).await;
         }
     }

@@ -12,7 +12,7 @@ workspace = true
 [features]
 default = ["localsend", "quickshare"]
 localsend = []
-quickshare = []
+quickshare = ["dep:freedrop-net"]
 
 [dependencies]
 aes = "0.8"
@@ -21,6 +21,7 @@ bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
 data-encoding = "2.11"
 freedrop-core = { path = "../freedrop-core", default-features = false }
+freedrop-net = { path = "../freedrop-net", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 hkdf = "0.13"

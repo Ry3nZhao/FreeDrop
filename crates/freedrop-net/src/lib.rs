@@ -3,6 +3,7 @@
 //! * [`MdnsDiscovery`] - finds devices on the local network with mDNS/DNS-SD.
 //! * [`QuicTransport`] - QUIC (TLS 1.3) connections authenticated with the
 //!   devices' long-term keys.
+//! * [`MdnsHub`] - one mDNS responder shared with the external protocols.
 //!
 //! Bluetooth LE discovery lives in the crate `freedrop-ble` and is added by
 //! [`start_node`] on request.
@@ -12,6 +13,7 @@
 //! (Bluetooth LE discovery, Wi-Fi Direct transport, ...) implement the same
 //! traits and are handed to the node next to these.
 
+pub mod hub;
 pub mod mdns;
 pub mod quic;
 
@@ -20,6 +22,7 @@ use std::sync::Arc;
 
 pub use freedrop_core::backend::{Connection, Discovery, Transport};
 use freedrop_core::{Backends, Node, Profile, ProfileConfig, Result};
+pub use hub::MdnsHub;
 pub use mdns::MdnsDiscovery;
 pub use quic::QuicTransport;
 
@@ -42,6 +45,9 @@ pub struct NetConfig {
     /// Look for devices with mDNS. On by default; off is for testing other
     /// discovery backends on a network where mDNS would find devices first.
     pub mdns: bool,
+    /// Shared mDNS responder, when external protocols (Quick Share, ...)
+    /// run in the same process; `None` gives FreeDrop a responder of its own.
+    pub mdns_hub: Option<Arc<MdnsHub>>,
     /// Backends that set up a network between devices that share none
     /// (Wi-Fi Direct). Supplied by the application; none by default.
     pub links: Vec<Arc<dyn freedrop_core::backend::Link>>,
@@ -55,6 +61,7 @@ impl std::fmt::Debug for NetConfig {
             .field("ble", &self.ble)
             .field("ble_control", &self.ble_control)
             .field("mdns", &self.mdns)
+            .field("mdns_hub", &self.mdns_hub.is_some())
             .field(
                 "links",
                 &self
@@ -75,6 +82,7 @@ impl Default for NetConfig {
             ble: false,
             ble_control: freedrop_ble::BleControl::default(),
             mdns: true,
+            mdns_hub: None,
             links: Vec::new(),
         }
     }
@@ -88,7 +96,11 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
     let transport = QuicTransport::bind(profile.identity(), SocketAddr::new(net.bind, net.port))?;
     let mut discoveries: Vec<Arc<dyn Discovery>> = Vec::new();
     if net.mdns {
-        discoveries.push(Arc::new(MdnsDiscovery::new()?));
+        let mdns = match &net.mdns_hub {
+            Some(hub) => MdnsDiscovery::with_hub(hub.clone()),
+            None => MdnsDiscovery::new()?,
+        };
+        discoveries.push(Arc::new(mdns));
     }
     let mut introducers = Vec::new();
     if net.ble {

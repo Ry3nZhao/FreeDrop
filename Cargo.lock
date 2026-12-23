@@ -1037,6 +1037,7 @@ dependencies = [
  "cbc",
  "data-encoding",
  "freedrop-core",
+ "freedrop-net",
  "futures-util",
  "getrandom 0.4.3",
  "hkdf 0.13.0",
