@@ -12,28 +12,28 @@
 //!    acknowledges each completed payload.
 //!
 //! Stricter than upstream: file chunks must arrive in order and never past
-//! the announced size, every name is cleaned (`crate::paths`), and texts and
+//! the announced size, every name is cleaned by the host's sink, and texts and
 //! control payloads have size limits.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::crypto::{ClientHandshake, SecureChannel, ServerHandshake};
 use super::{Shared, advert, pb};
-use crate::known::Contact;
-use crate::paths::Placer;
 use crate::{
-    Decision, Error, ExternalPeer, ExternalTransferId, IncomingOffer, InteropEvent, OfferItem,
-    Outcome, OutgoingItem, PeerKind, ProtocolId, Result, SecurityLevel,
+    DeviceKind, Error, ExternalIncoming, ExternalPeer, IncomingSink, OutFile, OutgoingOffer,
+    PeerAuth, ProtocolId, Result, SendOutcome, TransferCtl, components, expand, is_web_link,
+    summarize, text_item,
 };
 
 /// Largest frame accepted (as quickshare-cli-py and NearDrop).
@@ -44,7 +44,10 @@ const CHUNK: usize = 64 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Nothing at all from the peer for this long ends the connection.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+/// How long the receiver's user may take to accept.
+const DECISION_TIMEOUT: Duration = Duration::from_secs(300);
+/// Most files in one transfer.
+const MAX_FILES: usize = 10_000;
 
 async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
     let len = r.read_u32().await? as usize;
@@ -296,20 +299,19 @@ impl BytesPayloads {
     }
 }
 
-fn peer_from(endpoint_id: &str, endpoint_info: &[u8], addr: SocketAddr) -> ExternalPeer {
+/// A Quick Share device as the host sees it. The key agreement is anonymous:
+/// the only check is the four-digit code both screens show.
+pub(crate) fn peer_from(endpoint_id: &str, endpoint_info: &[u8]) -> ExternalPeer {
     let (kind, name) =
-        advert::parse_endpoint_info(endpoint_info).unwrap_or((PeerKind::Unknown, None));
+        advert::parse_endpoint_info(endpoint_info).unwrap_or((DeviceKind::Unknown, None));
     ExternalPeer {
         protocol: ProtocolId::QuickShare,
         key: endpoint_id.to_owned(),
         name: name.unwrap_or_else(|| format!("Quick Share {endpoint_id}")),
-        model: None,
         kind,
-        security: SecurityLevel::C,
-        fingerprint: None,
-        addrs: vec![addr],
-        freedrop_marker: false,
-        unsupported: None,
+        model: None,
+        caps: super::CAPS,
+        auth: PeerAuth::CompareCode,
     }
 }
 
@@ -318,14 +320,24 @@ fn peer_from(endpoint_id: &str, endpoint_info: &[u8], addr: SocketAddr) -> Exter
 struct IncomingFile {
     name: String,
     size: u64,
-    path: Option<PathBuf>,
-    file: Option<tokio::fs::File>,
+    writer: Option<Box<dyn AsyncWrite + Send + Unpin>>,
     written: u64,
     done: bool,
 }
 
+struct IncomingText {
+    url: bool,
+    done: bool,
+}
+
+type Decision = Pin<Box<dyn Future<Output = Option<Box<dyn IncomingSink>>> + Send>>;
+
 /// Handle one incoming connection (we are the receiver).
-pub(crate) async fn receive(shared: Arc<Shared>, tcp: TcpStream, remote: SocketAddr) -> Result<()> {
+pub(crate) async fn receive(
+    shared: Arc<Shared>,
+    tcp: TcpStream,
+    _remote: SocketAddr,
+) -> Result<()> {
     let _ = tcp.set_nodelay(true);
     let (mut rd, mut wr) = tcp.into_split();
 
@@ -371,7 +383,6 @@ pub(crate) async fn receive(shared: Arc<Shared>, tcp: TcpStream, remote: SocketA
     let peer = peer_from(
         &endpoint_id,
         request.endpoint_info.as_deref().unwrap_or_default(),
-        remote,
     );
     let pin = keys.pin();
     let mut writer = Writer {
@@ -381,125 +392,91 @@ pub(crate) async fn receive(shared: Arc<Shared>, tcp: TcpStream, remote: SocketA
     let mut frames = spawn_reader(rd, keys.channel());
     writer.send_bytes_payload(&paired_key_encryption()).await?;
 
-    let transfer = ExternalTransferId::random();
-    let token = shared.stop.child_token();
-    shared
-        .inbound
-        .lock()
-        .unwrap()
-        .insert(transfer, token.clone());
-    let result = receive_loop(
-        &shared,
-        &mut writer,
-        &mut frames,
-        transfer,
-        &token,
-        peer,
-        pin,
-    )
-    .await;
-    shared.inbound.lock().unwrap().remove(&transfer);
+    let mut sink: Option<Box<dyn IncomingSink>> = None;
+    let result = receive_loop(&shared, &mut writer, &mut frames, peer, pin, &mut sink).await;
     let _ = writer.send(&disconnection()).await;
-    match result {
-        Ok(Some(outcome)) => {
-            shared.emit(InteropEvent::Finished { transfer, outcome });
+    match (result, sink) {
+        (Ok(true), Some(sink)) => Ok(sink.finish().await?),
+        (Ok(_), Some(sink)) => {
+            sink.fail("cancelled").await;
             Ok(())
         }
-        Ok(None) => Ok(()),
-        Err(err) => {
-            shared.emit(InteropEvent::Finished {
-                transfer,
-                outcome: Outcome::Failed {
-                    reason: err.to_string(),
-                },
-            });
+        (Ok(_), None) => Ok(()),
+        (Err(err), Some(sink)) => {
+            sink.fail(&err.to_string()).await;
             Err(err)
         }
+        (Err(err), None) => Err(err),
     }
 }
 
-/// Returns `None` when the sender went away before introducing anything.
-#[allow(clippy::too_many_arguments)]
+/// Returns whether everything arrived. `false` means the transfer was
+/// declined, cancelled, or the sender went away before introducing it.
 async fn receive_loop<W: AsyncWrite + Unpin>(
     shared: &Arc<Shared>,
     writer: &mut Writer<W>,
     frames: &mut mpsc::Receiver<Result<pb::OfflineV1Frame>>,
-    transfer: ExternalTransferId,
-    token: &CancellationToken,
     peer: ExternalPeer,
     pin: String,
-) -> Result<Option<Outcome>> {
+    sink: &mut Option<Box<dyn IncomingSink>>,
+) -> Result<bool> {
     let mut bytes = BytesPayloads::default();
     let mut files: HashMap<i64, IncomingFile> = HashMap::new();
-    let mut texts: HashMap<i64, Option<String>> = HashMap::new();
-    let mut placer = Placer::new(&shared.ctx.download_dir);
-    let mut accepted = false;
+    let mut texts: HashMap<i64, IncomingText> = HashMap::new();
     let mut introduced = false;
-    let mut pending: Option<oneshot::Receiver<Decision>> = None;
+    let mut pending: Option<Decision> = None;
     let mut deadline = None;
-    let mut total = 0u64;
-    let mut done_bytes = 0u64;
-    let mut last_progress = Instant::now();
-
-    let cleanup = |files: &mut HashMap<i64, IncomingFile>| {
-        for f in files.values_mut() {
-            if !f.done {
-                f.file = None;
-                if let Some(p) = &f.path {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-    };
+    // Cancelled by the local user once a sink exists.
+    let mut user_cancel = CancellationToken::new();
 
     loop {
         let frame = tokio::select! {
-            _ = token.cancelled() => {
-                for (id, f) in &files {
-                    if !f.done {
-                        let _ = writer.send(&control_frame(*id, pb::control_event::PAYLOAD_CANCELED, 0)).await;
-                    }
-                }
-                cleanup(&mut files);
-                return Ok(Some(Outcome::Cancelled));
+            _ = shared.stop.cancelled() => {
+                cancel_payloads(writer, unfinished(&files)).await;
+                return Ok(false);
+            }
+            _ = user_cancel.cancelled() => {
+                cancel_payloads(writer, unfinished(&files)).await;
+                return Ok(false);
             }
             decision = async { pending.as_mut().expect("guarded").await }, if pending.is_some() => {
                 pending = None;
-                let decision = decision.unwrap_or(Decision::Decline);
-                accepted = decision == Decision::Accept;
+                deadline = None;
+                let accepted = decision.is_some();
                 writer.send_bytes_payload(&sharing_response(accepted)).await?;
-                if !accepted {
-                    return Ok(Some(Outcome::Declined));
-                }
+                let Some(mut accepted_sink) = decision else {
+                    return Ok(false);
+                };
+                user_cancel = accepted_sink.cancelled();
                 shared.known.remember(&peer.key, &peer.name);
                 for f in files.values_mut() {
-                    let path = placer.place(&f.name)?;
-                    f.file = Some(tokio::fs::OpenOptions::new().write(true).truncate(true).open(&path).await?);
-                    f.path = Some(path);
+                    f.writer = Some(accepted_sink.file(&components(&f.name), Some(f.size)).await?);
+                }
+                *sink = Some(accepted_sink);
+                if files.is_empty() && texts.is_empty() {
+                    return Ok(true);
                 }
                 continue;
             }
-            _ = async { tokio::time::sleep_until(deadline.expect("guarded")).await }, if deadline.is_some() && pending.is_some() => {
+            _ = async { tokio::time::sleep_until(deadline.expect("guarded")).await }, if deadline.is_some() => {
                 writer.send_bytes_payload(&sharing_response(false)).await?;
-                return Ok(Some(Outcome::Declined));
+                return Ok(false);
             }
             frame = frames.recv() => frame,
         };
         let frame = match frame {
             Some(Ok(f)) => f,
             Some(Err(err)) => {
-                cleanup(&mut files);
                 if !introduced {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 return Err(err);
             }
             None => {
-                cleanup(&mut files);
                 return if introduced {
                     Err(Error::Protocol("connection closed".into()))
                 } else {
-                    Ok(None)
+                    Ok(false)
                 };
             }
         };
@@ -511,11 +488,10 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                 continue;
             }
             Some(pb::offline_type::DISCONNECTION) => {
-                cleanup(&mut files);
-                if !introduced {
-                    return Ok(None);
+                if !introduced || sink.is_none() {
+                    return Ok(false);
                 }
-                return Ok(Some(Outcome::Cancelled));
+                return Err(Error::Protocol("the sender disconnected".into()));
             }
             Some(pb::offline_type::PAYLOAD_TRANSFER) => {}
             _ => continue,
@@ -532,8 +508,11 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                 event,
                 Some(pb::control_event::PAYLOAD_CANCELED) | Some(pb::control_event::PAYLOAD_ERROR)
             ) {
-                cleanup(&mut files);
-                return Ok(Some(Outcome::Cancelled));
+                return if sink.is_some() {
+                    Err(Error::Protocol("cancelled by the sender".into()))
+                } else {
+                    Ok(false)
+                };
             }
             continue;
         }
@@ -544,10 +523,19 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                     continue;
                 };
                 if let Some(slot) = texts.get_mut(&id) {
-                    if !accepted {
+                    let Some(sink) = sink.as_mut() else {
                         return Err(Error::Protocol("text before acceptance".into()));
+                    };
+                    if slot.done {
+                        continue;
                     }
-                    *slot = Some(String::from_utf8_lossy(&data).into_owned());
+                    slot.done = true;
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    if slot.url && is_web_link(&text) {
+                        sink.link(text.trim().to_owned()).await?;
+                    } else {
+                        sink.text(text).await?;
+                    }
                     writer
                         .send(&control_frame(
                             id,
@@ -563,8 +551,11 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                         }
                         Some(pb::sharing_type::INTRODUCTION) if !introduced => {
                             introduced = true;
+                            if !shared.discoverable() {
+                                writer.send_bytes_payload(&sharing_response(false)).await?;
+                                return Ok(false);
+                            }
                             let intro = v1.introduction.unwrap_or_default();
-                            let mut items = Vec::new();
                             for meta in &intro.file_metadata {
                                 let mut name = meta.name.clone().unwrap_or_else(|| "file".into());
                                 if let Some(parent) =
@@ -573,20 +564,13 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                                     name = format!("{parent}/{name}");
                                 }
                                 let size = meta.size.unwrap_or(0).max(0) as u64;
-                                total = total.saturating_add(size);
-                                items.push(OfferItem {
-                                    name: name.clone(),
-                                    size,
-                                    mime: meta.mime_type.clone(),
-                                });
                                 let duplicate = files
                                     .insert(
                                         meta.payload_id.unwrap_or(0),
                                         IncomingFile {
                                             name,
                                             size,
-                                            path: None,
-                                            file: None,
+                                            writer: None,
                                             written: 0,
                                             done: false,
                                         },
@@ -599,40 +583,53 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                                 }
                             }
                             for meta in &intro.text_metadata {
-                                texts.insert(meta.payload_id.unwrap_or(0), None);
+                                let id = meta.payload_id.unwrap_or(0);
+                                if files.contains_key(&id) || texts.contains_key(&id) {
+                                    return Err(Error::Protocol(
+                                        "two items with one payload ID".into(),
+                                    ));
+                                }
+                                texts.insert(
+                                    id,
+                                    IncomingText {
+                                        url: meta.r#type == Some(pb::TEXT_TYPE_URL),
+                                        done: false,
+                                    },
+                                );
                             }
                             if files.is_empty() && texts.is_empty() {
                                 writer.send_bytes_payload(&sharing_response(false)).await?;
-                                return Ok(Some(Outcome::Declined));
+                                return Ok(false);
                             }
-                            let contact = shared.known.check(&peer.key, &peer.name);
-                            let (tx, rx) = oneshot::channel();
-                            let offer = IncomingOffer {
-                                peer: peer.clone(),
-                                items,
-                                text: intro
-                                    .text_metadata
-                                    .first()
-                                    .and_then(|t| t.text_title.clone()),
-                                verification_code: Some(pin.clone()),
-                                first_contact: !matches!(contact, Contact::Known { .. }),
-                                fingerprint_changed: false,
-                                // Level C: never accepted without the user.
-                                auto_accept: false,
+                            let mut items: Vec<_> = {
+                                let mut sorted: Vec<_> = intro
+                                    .file_metadata
+                                    .iter()
+                                    .filter_map(|m| files.get(&m.payload_id.unwrap_or(0)))
+                                    .map(|f| (f.name.as_str(), f.size))
+                                    .collect();
+                                sorted.dedup();
+                                summarize(sorted)
                             };
-                            if shared
-                                .events
-                                .send(InteropEvent::Offer {
-                                    transfer,
-                                    offer,
-                                    reply: tx,
-                                })
-                                .await
-                                .is_err()
-                            {
-                                return Err(Error::NotRunning);
-                            }
-                            pending = Some(rx);
+                            let titles: Vec<String> = intro
+                                .text_metadata
+                                .iter()
+                                .map(|t| t.text_title.clone().unwrap_or_default())
+                                .collect();
+                            items.extend(titles.iter().map(|t| text_item(t)));
+                            let request = ExternalIncoming {
+                                protocol: ProtocolId::QuickShare,
+                                key: peer.key.clone(),
+                                items,
+                                text_preview: titles.first().cloned(),
+                                thumbnail: None,
+                                auth: PeerAuth::CompareCode,
+                                verification_code: Some(pin.clone()),
+                                identity_changed: false,
+                            };
+                            shared.host.peer_found(peer.clone());
+                            let host = shared.host.clone();
+                            pending = Some(Box::pin(async move { host.incoming(request).await }));
                             deadline =
                                 Some(tokio::time::Instant::now() + shared.config.offer_timeout);
                         }
@@ -641,7 +638,7 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                 }
             }
             Some(pb::payload_type::FILE) => {
-                if !accepted {
+                if sink.is_none() {
                     return Err(Error::Protocol("file data before acceptance".into()));
                 }
                 let Some(f) = files.get_mut(&payload_id) else {
@@ -650,42 +647,28 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
                 if f.done {
                     continue;
                 }
+                let out = f.writer.as_mut().expect("opened on accept");
                 if let Some(body) = chunk.body.as_deref().filter(|b| !b.is_empty()) {
                     if chunk.offset.unwrap_or(-1) != f.written as i64 {
                         return Err(Error::Protocol("file chunk out of order".into()));
                     }
                     if f.written + body.len() as u64 > f.size {
                         return Err(Error::Protocol(format!(
-                            "file larger than announced: {} {} + {} > {}",
-                            f.name,
-                            f.written,
-                            body.len(),
-                            f.size
+                            "{} is larger than announced",
+                            f.name
                         )));
                     }
-                    f.file
-                        .as_mut()
-                        .expect("opened on accept")
-                        .write_all(body)
-                        .await?;
+                    out.write_all(body).await?;
                     f.written += body.len() as u64;
-                    done_bytes += body.len() as u64;
-                    if last_progress.elapsed() >= PROGRESS_EVERY || done_bytes == total {
-                        last_progress = Instant::now();
-                        let _ = shared.events.try_send(InteropEvent::Progress {
-                            transfer,
-                            bytes_done: done_bytes,
-                            bytes_total: total,
-                        });
-                    }
                 }
                 let last = chunk.flags.unwrap_or(0) & pb::LAST_CHUNK != 0;
                 if last || f.written == f.size {
                     if f.written != f.size {
-                        return Err(Error::Protocol("file ended early".into()));
+                        return Err(Error::Protocol(format!("{} ended early", f.name)));
                     }
-                    if let Some(mut file) = f.file.take() {
-                        file.flush().await?;
+                    if let Some(mut out) = f.writer.take() {
+                        out.flush().await?;
+                        out.shutdown().await?;
                     }
                     f.done = true;
                     writer
@@ -699,31 +682,31 @@ async fn receive_loop<W: AsyncWrite + Unpin>(
             }
             _ => {}
         }
-        if accepted && files.values().all(|f| f.done) && texts.values().all(Option::is_some) {
-            if files.is_empty() {
-                let text = texts.into_values().flatten().collect::<Vec<_>>().join("\n");
-                return Ok(Some(Outcome::Text { text }));
-            }
-            let mut paths: Vec<PathBuf> = files
-                .values()
-                .filter(|f| !f.name.contains(['/', '\\']))
-                .filter_map(|f| f.path.clone())
-                .collect();
-            paths.extend(placer.folders());
-            return Ok(Some(Outcome::Done { paths }));
+        if sink.is_some() && files.values().all(|f| f.done) && texts.values().all(|t| t.done) {
+            return Ok(true);
         }
     }
 }
 
-// --------------------------------------------------------------------- send
-
-struct OutFile {
-    payload_id: i64,
-    name: String,
-    parent: Option<String>,
-    path: PathBuf,
-    size: u64,
+/// Payload IDs of the files still in flight.
+fn unfinished(files: &HashMap<i64, IncomingFile>) -> Vec<i64> {
+    files
+        .iter()
+        .filter(|(_, f)| !f.done)
+        .map(|(id, _)| *id)
+        .collect()
 }
+
+/// Tell the sender we cancel these payloads.
+async fn cancel_payloads<W: AsyncWrite + Unpin>(writer: &mut Writer<W>, ids: Vec<i64>) {
+    for id in ids {
+        let _ = writer
+            .send(&control_frame(id, pb::control_event::PAYLOAD_CANCELED, 0))
+            .await;
+    }
+}
+
+// --------------------------------------------------------------------- send
 
 fn file_type_for(name: &str) -> i32 {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
@@ -735,46 +718,6 @@ fn file_type_for(name: &str) -> i32 {
         Some("pdf" | "doc" | "docx" | "txt") => pb::file_type::DOCUMENT,
         _ => pb::file_type::UNKNOWN,
     }
-}
-
-fn collect(items: &[OutgoingItem]) -> Result<(Vec<OutFile>, Vec<String>)> {
-    fn walk(path: &std::path::Path, parent: Option<String>, out: &mut Vec<OutFile>) -> Result<()> {
-        let meta = std::fs::metadata(path)?;
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| Error::Protocol(format!("unusable name {}", path.display())))?
-            .to_owned();
-        if meta.is_dir() {
-            let child_parent = Some(match &parent {
-                Some(p) => format!("{p}/{name}"),
-                None => name,
-            });
-            let mut entries: Vec<_> = std::fs::read_dir(path)?.collect::<std::io::Result<_>>()?;
-            entries.sort_by_key(|e| e.file_name());
-            for e in entries {
-                walk(&e.path(), child_parent.clone(), out)?;
-            }
-        } else if meta.is_file() {
-            out.push(OutFile {
-                payload_id: random_payload_id(),
-                name,
-                parent,
-                path: path.to_path_buf(),
-                size: meta.len(),
-            });
-        }
-        Ok(())
-    }
-    let mut files = Vec::new();
-    let mut texts = Vec::new();
-    for item in items {
-        match item {
-            OutgoingItem::Path(p) => walk(p, None, &mut files)?,
-            OutgoingItem::Text(t) => texts.push(t.clone()),
-        }
-    }
-    Ok((files, texts))
 }
 
 /// Wait for a sharing-layer frame of type `want`, answering keep-alives.
@@ -821,32 +764,54 @@ async fn wait_sharing<W: AsyncWrite + Unpin>(
     }
 }
 
-/// Send to the device at `addr`. Emits the verification code, progress and
-/// (through the caller) the outcome.
+/// Send `offer` to the device at `addr`.
 pub(crate) async fn send(
     shared: Arc<Shared>,
-    transfer: ExternalTransferId,
     addr: SocketAddr,
-    items: Vec<OutgoingItem>,
-    token: CancellationToken,
-) -> Result<()> {
-    let (files, texts) = collect(&items)?;
-    if files.is_empty() && texts.is_empty() {
-        return Err(Error::Protocol("nothing to send".into()));
+    offer: OutgoingOffer,
+    ctl: Arc<dyn TransferCtl>,
+) -> Result<SendOutcome> {
+    let (files, texts) = expand(&offer, MAX_FILES)?;
+    let files: Vec<(i64, OutFile)> = files
+        .into_iter()
+        .map(|f| (random_payload_id(), f))
+        .collect();
+    let cancel = ctl.cancelled();
+    let flow = send_flow(&shared, addr, &files, &texts, &*ctl);
+    let result = tokio::select! {
+        _ = cancel.cancelled() => Err(Error::Cancelled),
+        _ = shared.stop.cancelled() => Err(Error::Cancelled),
+        r = flow => r,
+    };
+    match result {
+        Ok(()) => Ok(SendOutcome::Done),
+        Err(Error::Declined) => Ok(SendOutcome::Declined),
+        Err(Error::Cancelled) => Ok(SendOutcome::Cancelled),
+        Err(err) => Err(err),
     }
+}
+
+async fn send_flow(
+    shared: &Shared,
+    addr: SocketAddr,
+    files: &[(i64, OutFile)],
+    texts: &[String],
+    ctl: &dyn TransferCtl,
+) -> Result<()> {
     let tcp = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
         .await
         .map_err(|_| Error::Protocol(format!("connecting to {addr} timed out")))??;
     let _ = tcp.set_nodelay(true);
     let (mut rd, mut wr) = tcp.into_split();
+    let (name, endpoint_info) = shared.announced();
 
     let handshake = async {
         let request = offline(pb::OfflineV1Frame {
             r#type: Some(pb::offline_type::CONNECTION_REQUEST),
             connection_request: Some(pb::ConnectionRequestFrame {
                 endpoint_id: Some(shared.endpoint_id.clone()),
-                endpoint_name: Some(shared.ctx.device_name.clone()),
-                endpoint_info: Some(shared.endpoint_info.clone()),
+                endpoint_name: Some(name),
+                endpoint_info: Some(endpoint_info),
                 mediums: vec![pb::MEDIUM_WIFI_LAN],
                 ..Default::default()
             }),
@@ -874,10 +839,7 @@ pub(crate) async fn send(
     let keys = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
         .await
         .map_err(|_| Error::Protocol("handshake timed out".into()))??;
-    shared.emit(InteropEvent::VerificationCode {
-        transfer,
-        code: keys.pin(),
-    });
+    ctl.verification_code(&keys.pin());
 
     let mut writer = Writer {
         io: wr,
@@ -886,178 +848,171 @@ pub(crate) async fn send(
     let mut frames = spawn_reader(rd, keys.channel());
     let mut bytes = BytesPayloads::default();
 
-    let flow = async {
-        writer.send_bytes_payload(&paired_key_encryption()).await?;
-        wait_sharing(
-            &mut writer,
-            &mut frames,
-            &mut bytes,
-            pb::sharing_type::PAIRED_KEY_ENCRYPTION,
-        )
-        .await?;
-        writer.send_bytes_payload(&paired_key_result()).await?;
-        wait_sharing(
-            &mut writer,
-            &mut frames,
-            &mut bytes,
-            pb::sharing_type::PAIRED_KEY_RESULT,
-        )
-        .await?;
+    writer.send_bytes_payload(&paired_key_encryption()).await?;
+    wait_sharing(
+        &mut writer,
+        &mut frames,
+        &mut bytes,
+        pb::sharing_type::PAIRED_KEY_ENCRYPTION,
+    )
+    .await?;
+    writer.send_bytes_payload(&paired_key_result()).await?;
+    wait_sharing(
+        &mut writer,
+        &mut frames,
+        &mut bytes,
+        pb::sharing_type::PAIRED_KEY_RESULT,
+    )
+    .await?;
 
-        let text_ids: Vec<i64> = texts.iter().map(|_| random_payload_id()).collect();
-        let intro = pb::IntroductionFrame {
-            file_metadata: files
-                .iter()
-                .enumerate()
-                .map(|(i, f)| pb::FileMetadata {
-                    name: Some(f.name.clone()),
-                    r#type: Some(file_type_for(&f.name)),
-                    payload_id: Some(f.payload_id),
-                    size: Some(f.size as i64),
-                    mime_type: Some(crate::mime_for(&f.name).into()),
-                    id: Some(i as i64 + 1),
-                    parent_folder: f.parent.clone(),
-                })
-                .collect(),
-            text_metadata: texts
-                .iter()
-                .zip(&text_ids)
-                .enumerate()
-                .map(|(i, (t, id))| pb::TextMetadata {
-                    text_title: Some(t.chars().take(64).collect()),
-                    r#type: Some(if t.starts_with("http://") || t.starts_with("https://") {
-                        pb::TEXT_TYPE_URL
-                    } else {
-                        pb::TEXT_TYPE_TEXT
-                    }),
-                    payload_id: Some(*id),
-                    size: Some(t.len() as i64),
-                    id: Some((files.len() + i) as i64 + 1),
-                })
-                .collect(),
-            start_transfer: Some(true),
-        };
+    let text_ids: Vec<i64> = texts.iter().map(|_| random_payload_id()).collect();
+    let intro = pb::IntroductionFrame {
+        file_metadata: files
+            .iter()
+            .enumerate()
+            .map(|(i, (id, f))| pb::FileMetadata {
+                name: Some(f.base_name().to_owned()),
+                r#type: Some(file_type_for(&f.name)),
+                payload_id: Some(*id),
+                size: Some(f.size as i64),
+                mime_type: Some(crate::mime_for(&f.name).into()),
+                id: Some(i as i64 + 1),
+                parent_folder: f.parent().map(str::to_owned),
+            })
+            .collect(),
+        text_metadata: texts
+            .iter()
+            .zip(&text_ids)
+            .enumerate()
+            .map(|(i, (t, id))| pb::TextMetadata {
+                text_title: Some(t.chars().take(64).collect()),
+                r#type: Some(if is_web_link(t) {
+                    pb::TEXT_TYPE_URL
+                } else {
+                    pb::TEXT_TYPE_TEXT
+                }),
+                payload_id: Some(*id),
+                size: Some(t.len() as i64),
+                id: Some((files.len() + i) as i64 + 1),
+            })
+            .collect(),
+        start_transfer: Some(true),
+    };
+    writer
+        .send_bytes_payload(&sharing(pb::SharingV1Frame {
+            r#type: Some(pb::sharing_type::INTRODUCTION),
+            introduction: Some(intro),
+            ..Default::default()
+        }))
+        .await?;
+    ctl.waiting();
+    // The receiver's user decides; keep-alives continue meanwhile.
+    let response = tokio::time::timeout(
+        DECISION_TIMEOUT,
+        wait_sharing(
+            &mut writer,
+            &mut frames,
+            &mut bytes,
+            pb::sharing_type::RESPONSE,
+        ),
+    )
+    .await
+    .map_err(|_| Error::Protocol("the receiver did not answer".into()))??;
+    if response.connection_response.and_then(|r| r.status) != Some(pb::sharing_status::ACCEPT) {
+        return Err(Error::Declined);
+    }
+
+    let mut sent = 0u64;
+    for (text, id) in texts.iter().zip(&text_ids) {
         writer
-            .send_bytes_payload(&sharing(pb::SharingV1Frame {
-                r#type: Some(pb::sharing_type::INTRODUCTION),
-                introduction: Some(intro),
-                ..Default::default()
-            }))
+            .send_bytes_payload_with_id(*id, text.as_bytes())
             .await?;
-        // The receiver's user decides; keep-alives continue meanwhile.
-        let response = tokio::time::timeout(
-            Duration::from_secs(300),
-            wait_sharing(
-                &mut writer,
-                &mut frames,
-                &mut bytes,
-                pb::sharing_type::RESPONSE,
-            ),
-        )
-        .await
-        .map_err(|_| Error::Protocol("the receiver did not answer".into()))??;
-        if response.connection_response.and_then(|r| r.status) != Some(pb::sharing_status::ACCEPT) {
-            return Err(Error::Declined);
-        }
-
-        for (text, id) in texts.iter().zip(&text_ids) {
-            writer
-                .send_bytes_payload_with_id(*id, text.as_bytes())
-                .await?;
-        }
-        let total: u64 = files.iter().map(|f| f.size).sum();
-        let mut sent = 0u64;
-        let mut last_progress = Instant::now();
-        let mut buf = vec![0u8; CHUNK];
-        for f in &files {
-            let mut file = tokio::fs::File::open(&f.path).await?;
-            let header = pb::PayloadHeader {
-                id: Some(f.payload_id),
-                r#type: Some(pb::payload_type::FILE),
-                total_size: Some(f.size as i64),
-                file_name: Some(f.name.clone()),
-                parent_folder: f.parent.clone(),
-                ..Default::default()
-            };
-            let mut offset = 0u64;
-            loop {
-                // Did the receiver cancel?
-                while let Ok(frame) = frames.try_recv() {
-                    let frame = frame?;
-                    if let Some(pt) = frame.payload_transfer {
-                        let event = pt.control_message.and_then(|c| c.event);
-                        if matches!(
-                            event,
-                            Some(pb::control_event::PAYLOAD_CANCELED)
-                                | Some(pb::control_event::PAYLOAD_ERROR)
-                        ) {
-                            return Err(Error::Protocol("the receiver cancelled".into()));
-                        }
-                    }
-                    if frame.r#type == Some(pb::offline_type::KEEP_ALIVE)
-                        && !frame.keep_alive.and_then(|k| k.ack).unwrap_or(false)
-                    {
-                        writer.send(&keep_alive_ack()).await?;
+        sent += text.len() as u64;
+        ctl.progress(sent);
+    }
+    let mut buf = vec![0u8; CHUNK];
+    for (id, f) in files {
+        let mut file = tokio::fs::File::open(&f.path).await?;
+        let header = pb::PayloadHeader {
+            id: Some(*id),
+            r#type: Some(pb::payload_type::FILE),
+            total_size: Some(f.size as i64),
+            file_name: Some(f.base_name().to_owned()),
+            parent_folder: f.parent().map(str::to_owned),
+            ..Default::default()
+        };
+        let mut offset = 0u64;
+        loop {
+            // Did the receiver cancel?
+            while let Ok(frame) = frames.try_recv() {
+                let frame = frame?;
+                if let Some(pt) = frame.payload_transfer {
+                    let event = pt.control_message.and_then(|c| c.event);
+                    if matches!(
+                        event,
+                        Some(pb::control_event::PAYLOAD_CANCELED)
+                            | Some(pb::control_event::PAYLOAD_ERROR)
+                    ) {
+                        return Err(Error::Protocol("the receiver cancelled".into()));
                     }
                 }
-                let n = file.read(&mut buf).await?;
-                let last = n == 0;
-                writer
-                    .send(&payload_frame(
-                        header.clone(),
-                        pb::PayloadChunk {
-                            flags: Some(if last { pb::LAST_CHUNK } else { 0 }),
-                            offset: Some(offset as i64),
-                            body: Some(buf[..n].to_vec()),
-                        },
-                    ))
-                    .await?;
-                offset += n as u64;
-                sent += n as u64;
-                if n > 0 && (last_progress.elapsed() >= PROGRESS_EVERY || sent == total) {
-                    last_progress = Instant::now();
-                    let _ = shared.events.try_send(InteropEvent::Progress {
-                        transfer,
-                        bytes_done: sent,
-                        bytes_total: total,
-                    });
+                if frame.r#type == Some(pb::offline_type::DISCONNECTION) {
+                    return Err(Error::Protocol("the receiver disconnected".into()));
                 }
-                if last {
-                    break;
-                }
-                if offset > f.size {
-                    return Err(Error::Protocol(format!("{} grew while sending", f.name)));
+                if frame.r#type == Some(pb::offline_type::KEEP_ALIVE)
+                    && !frame.keep_alive.and_then(|k| k.ack).unwrap_or(false)
+                {
+                    writer.send(&keep_alive_ack()).await?;
                 }
             }
+            let n = file.read(&mut buf).await?;
+            let last = n == 0;
+            if offset + n as u64 > f.size {
+                return Err(Error::Protocol(format!("{} grew while sending", f.name)));
+            }
+            writer
+                .send(&payload_frame(
+                    header.clone(),
+                    pb::PayloadChunk {
+                        flags: Some(if last { pb::LAST_CHUNK } else { 0 }),
+                        offset: Some(offset as i64),
+                        body: Some(buf[..n].to_vec()),
+                    },
+                ))
+                .await?;
+            offset += n as u64;
+            sent += n as u64;
+            if n > 0 {
+                ctl.progress(sent);
+            }
+            if last {
+                break;
+            }
         }
-        // Wait for the acknowledgement of the last payload, then say goodbye.
-        let last_id = files
-            .last()
-            .map(|f| f.payload_id)
-            .or_else(|| text_ids.last().copied());
-        if let Some(last_id) = last_id {
-            let wait_ack = async {
-                while let Some(frame) = frames.recv().await {
-                    let frame = frame?;
-                    if let Some(pt) = frame.payload_transfer {
-                        let acked = pt.packet_type == Some(pb::packet_type::CONTROL)
-                            && pt.payload_header.and_then(|h| h.id) == Some(last_id)
-                            && pt.control_message.and_then(|c| c.event)
-                                == Some(pb::control_event::PAYLOAD_RECEIVED_ACK);
-                        if acked {
-                            break;
-                        }
+    }
+    // Wait for the acknowledgement of the last payload, then say goodbye.
+    let last_id = files
+        .last()
+        .map(|(id, _)| *id)
+        .or_else(|| text_ids.last().copied());
+    if let Some(last_id) = last_id {
+        let wait_ack = async {
+            while let Some(frame) = frames.recv().await {
+                let frame = frame?;
+                if let Some(pt) = frame.payload_transfer {
+                    let acked = pt.packet_type == Some(pb::packet_type::CONTROL)
+                        && pt.payload_header.and_then(|h| h.id) == Some(last_id)
+                        && pt.control_message.and_then(|c| c.event)
+                            == Some(pb::control_event::PAYLOAD_RECEIVED_ACK);
+                    if acked {
+                        break;
                     }
                 }
-                Ok::<_, Error>(())
-            };
-            let _ = tokio::time::timeout(Duration::from_secs(30), wait_ack).await;
-        }
-        let _ = writer.send(&disconnection()).await;
-        Ok(())
-    };
-    tokio::select! {
-        _ = token.cancelled() => Err(Error::Cancelled),
-        r = flow => r,
+            }
+            Ok::<_, Error>(())
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(30), wait_ack).await;
     }
+    let _ = writer.send(&disconnection()).await;
+    Ok(())
 }

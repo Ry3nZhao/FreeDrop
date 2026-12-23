@@ -1,76 +1,66 @@
-//! Two Quick Share modules over loopback (no mDNS).
+//! Two Quick Share adapters over loopback, without mDNS (nothing leaves the
+//! machine, no firewall prompt).
+
+#![cfg(feature = "quickshare")]
+
+mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use common::*;
+use freedrop_interop::host::{ChannelHost, HostEvent};
 use freedrop_interop::quickshare::{QuickShare, QuickShareConfig};
 use freedrop_interop::{
-    Decision, InteropEvent, ModuleContext, Outcome, OutgoingItem, PeerKind, SecurityLevel,
-    ShareProtocol,
+    DeviceKind, ExternalProtocol, ItemKind, ModuleContext, OutgoingItem, PeerAuth, Presence,
+    ProtocolId, SendOutcome,
 };
 use tokio::sync::mpsc;
 
 struct Node {
     module: QuickShare,
-    events: mpsc::Receiver<InteropEvent>,
+    events: mpsc::UnboundedReceiver<HostEvent>,
     downloads: PathBuf,
     dir: tempfile::TempDir,
+    /// The local user's "cancel" on incoming transfers.
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 async fn node(name: &str) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let downloads = dir.path().join("downloads");
-    let module = QuickShare::new(QuickShareConfig {
-        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        port: 0,
-        mdns: false,
-        offer_timeout: Duration::from_secs(5),
-    });
-    let (tx, events) = mpsc::channel(256);
+    let module = QuickShare::new(
+        ModuleContext {
+            device_name: name.into(),
+            device_kind: DeviceKind::Windows,
+            state_dir: dir.path().join("state"),
+        },
+        QuickShareConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 0,
+            mdns: false,
+            offer_timeout: Duration::from_secs(10),
+        },
+    );
+    let (host, events) = ChannelHost::new(&downloads);
+    let cancel = host.cancel.clone();
+    module.start(Arc::new(host)).await.unwrap();
     module
-        .start(
-            ModuleContext {
-                device_name: name.into(),
-                device_kind: PeerKind::Laptop,
-                download_dir: downloads.clone(),
-                state_dir: dir.path().join("state"),
-            },
-            tx,
-        )
-        .await
-        .unwrap();
+        .set_presence(Presence::Everyone {
+            name: name.into(),
+            kind: DeviceKind::Windows,
+            until: None,
+        })
+        .await;
     Node {
         module,
         events,
         downloads,
         dir,
-    }
-}
-
-#[derive(Default, Debug)]
-struct Seen {
-    offer: Option<freedrop_interop::IncomingOffer>,
-    code: Option<String>,
-    progress: bool,
-}
-
-async fn finished(node: &mut Node, decision: Decision, seen: &mut Seen) -> Outcome {
-    loop {
-        let event = tokio::time::timeout(Duration::from_secs(20), node.events.recv())
-            .await
-            .expect("event in time")
-            .expect("open");
-        match event {
-            InteropEvent::Offer { offer, reply, .. } => {
-                seen.offer = Some(offer);
-                let _ = reply.send(decision);
-            }
-            InteropEvent::VerificationCode { code, .. } => seen.code = Some(code),
-            InteropEvent::Progress { .. } => seen.progress = true,
-            InteropEvent::Finished { outcome, .. } => return outcome,
-            _ => {}
-        }
+        cancel,
     }
 }
 
@@ -83,7 +73,7 @@ fn connect(a: &Node, b: &Node) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_and_folders_with_matching_codes() {
-    let mut a = node("Alice").await;
+    let a = node("Alice").await;
     let mut b = node("Bob").await;
     let key = connect(&a, &b);
 
@@ -95,25 +85,60 @@ async fn files_and_folders_with_matching_codes() {
     std::fs::write(src.join("pics/sub/b.txt"), b"bee").unwrap();
     std::fs::write(src.join("empty"), b"").unwrap();
 
-    a.module
-        .send(
-            &key,
-            vec![
-                OutgoingItem::Path(src.join("big.bin")),
-                OutgoingItem::Path(src.join("pics")),
-                OutgoingItem::Path(src.join("empty")),
-            ],
-        )
-        .await
-        .unwrap();
-    let mut seen_b = Seen::default();
-    let outcome = finished(&mut b, Decision::Accept, &mut seen_b).await;
-    let offer = seen_b.offer.expect("asked");
-    assert_eq!(offer.peer.name, "Alice");
-    assert_eq!(offer.peer.security, SecurityLevel::C);
-    assert!(offer.first_contact);
-    assert_eq!(offer.items.len(), 4);
-    assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+    let ctl_a = ctl();
+    let send = a.module.send(
+        &key,
+        offer(vec![
+            file(&src.join("big.bin")),
+            folder(&src.join("pics")),
+            file(&src.join("empty")),
+        ]),
+        ctl_a.clone(),
+    );
+    let receive = async {
+        let mut found = Vec::new();
+        let request = answer(&mut b.events, true, &mut found).await;
+        (request, found, outcome(&mut b.events).await)
+    };
+    let (sent, (request, found, received)) = tokio::join!(send, receive);
+    assert_eq!(sent.unwrap(), SendOutcome::Done);
+    assert_eq!(request.protocol, ProtocolId::QuickShare);
+    assert_eq!(request.auth, PeerAuth::CompareCode);
+    assert!(
+        found
+            .iter()
+            .any(|p| p.key == request.key && p.name == "Alice")
+    );
+    let mut items: Vec<_> = request
+        .items
+        .iter()
+        .map(|i| (i.name.as_str(), i.kind, i.file_count))
+        .collect();
+    items.sort_by_key(|i| i.0);
+    assert_eq!(
+        items,
+        [
+            ("big.bin", ItemKind::File, 1),
+            ("empty", ItemKind::File, 1),
+            ("pics", ItemKind::Folder, 2)
+        ]
+    );
+    let code = ctl_a
+        .code
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("sender shows a code");
+    assert_eq!(
+        Some(code),
+        request.verification_code,
+        "both sides show the same code"
+    );
+    assert!(ctl_a.waited.load(Ordering::Acquire));
+    assert_eq!(ctl_a.bytes.load(Ordering::Acquire), big.len() as u64 + 6);
+
+    let received = received.unwrap();
+    assert_eq!(received.files.len(), 3, "{received:?}");
     assert_eq!(std::fs::read(b.downloads.join("big.bin")).unwrap(), big);
     assert_eq!(
         std::fs::read(b.downloads.join("pics/a.jpg")).unwrap(),
@@ -124,54 +149,86 @@ async fn files_and_folders_with_matching_codes() {
         b"bee"
     );
     assert_eq!(std::fs::read(b.downloads.join("empty")).unwrap(), b"");
-
-    let mut seen_a = Seen::default();
-    let sent = finished(&mut a, Decision::Decline, &mut seen_a).await;
-    assert_eq!(sent, Outcome::Done { paths: vec![] });
-    let code = seen_a.code.expect("sender shows a code");
-    assert_eq!(
-        Some(code),
-        offer.verification_code,
-        "both sides show the same code"
-    );
-    assert!(seen_a.progress);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn text_and_decline() {
-    let mut a = node("Alice").await;
+async fn texts_links_and_decline() {
+    let a = node("Alice").await;
     let mut b = node("Bob").await;
     let key = connect(&a, &b);
 
-    a.module
-        .send(
-            &key,
-            vec![OutgoingItem::Text("https://example.com/你好".into())],
-        )
-        .await
-        .unwrap();
-    let mut seen = Seen::default();
-    let outcome = finished(&mut b, Decision::Accept, &mut seen).await;
-    assert_eq!(
-        outcome,
-        Outcome::Text {
-            text: "https://example.com/你好".into()
-        }
+    let send = a.module.send(
+        &key,
+        offer(vec![
+            OutgoingItem::Link("https://example.com/你好".into()),
+            OutgoingItem::Text("plain words".into()),
+        ]),
+        ctl(),
     );
-    let sent = finished(&mut a, Decision::Decline, &mut Seen::default()).await;
-    assert_eq!(sent, Outcome::Done { paths: vec![] });
+    let receive = async {
+        let request = answer(&mut b.events, true, &mut Vec::new()).await;
+        (request, outcome(&mut b.events).await)
+    };
+    let (sent, (request, received)) = tokio::join!(send, receive);
+    assert_eq!(sent.unwrap(), SendOutcome::Done);
+    assert!(request.items.iter().all(|i| i.kind == ItemKind::Text));
+    let received = received.unwrap();
+    assert_eq!(received.links, ["https://example.com/你好"]);
+    assert_eq!(received.texts, ["plain words"]);
 
-    a.module
-        .send(&key, vec![OutgoingItem::Text("no thanks".into())])
-        .await
-        .unwrap();
-    let mut seen = Seen::default();
-    let outcome = finished(&mut b, Decision::Decline, &mut seen).await;
-    assert_eq!(outcome, Outcome::Declined);
-    assert!(
-        !seen.offer.unwrap().first_contact,
-        "known after the first accept"
+    let send = a.module.send(
+        &key,
+        offer(vec![OutgoingItem::Text("no thanks".into())]),
+        ctl(),
     );
-    let sent = finished(&mut a, Decision::Decline, &mut Seen::default()).await;
-    assert_eq!(sent, Outcome::Declined);
+    let mut found = Vec::new();
+    let receive = answer(&mut b.events, false, &mut found);
+    let (sent, _) = tokio::join!(send, receive);
+    assert_eq!(sent.unwrap(), SendOutcome::Declined);
+    quiet(&mut b.events).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hidden_devices_take_nothing() {
+    let a = node("Alice").await;
+    let mut b = node("Bob").await;
+    let key = connect(&a, &b);
+    b.module.set_presence(Presence::Hidden).await;
+    let sent = a
+        .module
+        .send(&key, offer(vec![OutgoingItem::Text("hi".into())]), ctl())
+        .await;
+    assert!(sent.is_err(), "{sent:?}");
+    quiet(&mut b.events).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn receiver_cancel_removes_partial_files() {
+    let a = node("Alice").await;
+    let mut b = node("Bob").await;
+    let key = connect(&a, &b);
+    let src = a.dir.path().join("big.bin");
+    std::fs::write(&src, vec![1u8; 32 << 20]).unwrap();
+    let ctl_a = ctl();
+    let send = a.module.send(&key, offer(vec![file(&src)]), ctl_a.clone());
+    let receive = async {
+        answer(&mut b.events, true, &mut Vec::new()).await;
+        while ctl_a.bytes.load(Ordering::Acquire) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        b.cancel.cancel();
+        outcome(&mut b.events).await
+    };
+    let (sent, received) = tokio::join!(send, receive);
+    assert!(
+        matches!(sent, Err(_) | Ok(SendOutcome::Cancelled)),
+        "{sent:?}"
+    );
+    assert!(received.is_err());
+    assert_eq!(
+        std::fs::read_dir(&b.downloads)
+            .map(|d| d.count())
+            .unwrap_or(0),
+        0
+    );
 }

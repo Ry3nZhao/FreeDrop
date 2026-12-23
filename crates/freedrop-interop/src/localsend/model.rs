@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::PeerKind;
+use crate::DeviceKind;
 
 /// The protocol version FreeDrop speaks.
 pub const VERSION: &str = "2.1";
@@ -50,18 +50,30 @@ impl DeviceInfo {
         self.protocol.as_deref().unwrap_or("https") == "https"
     }
 
-    pub fn kind(&self) -> PeerKind {
+    /// Best guess of the platform from the device type and model.
+    pub fn kind(&self) -> DeviceKind {
+        let model = self
+            .device_model
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         match self.device_type.as_deref() {
-            Some("mobile") => PeerKind::Phone,
-            Some("desktop") | Some("server") | Some("headless") => PeerKind::Desktop,
-            _ => PeerKind::Unknown,
+            Some("mobile") if model.contains("iphone") => DeviceKind::Ios,
+            Some("mobile") if model.contains("ipad") => DeviceKind::Ipados,
+            Some("mobile") => DeviceKind::Android,
+            _ if model.contains("windows") => DeviceKind::Windows,
+            _ if model.contains("linux") => DeviceKind::Linux,
+            _ if model.contains("mac") => DeviceKind::MacOs,
+            _ => DeviceKind::Unknown,
         }
     }
 }
 
-pub fn device_type_for(kind: PeerKind) -> &'static str {
+pub fn device_type_for(kind: DeviceKind) -> &'static str {
     match kind {
-        PeerKind::Phone | PeerKind::Tablet => "mobile",
+        DeviceKind::Android | DeviceKind::Ios | DeviceKind::Ipados | DeviceKind::Harmonyos => {
+            "mobile"
+        }
         _ => "desktop",
     }
 }
@@ -134,13 +146,13 @@ mod tests {
         assert_eq!(info.alias, "Nice Orange");
         assert!(info.is_https());
         assert_eq!(info.announce, Some(true));
-        assert_eq!(info.kind(), PeerKind::Phone);
+        assert_eq!(info.kind(), DeviceKind::Android);
 
         let nulls = r#"{"alias":"x","version":"2.0","deviceModel":null,"deviceType":null,
             "fingerprint":"f","port":53317,"protocol":"http","download":null,"extra":1}"#;
         let info: DeviceInfo = serde_json::from_str(nulls).unwrap();
         assert!(!info.is_https());
-        assert_eq!(info.kind(), PeerKind::Unknown);
+        assert_eq!(info.kind(), DeviceKind::Unknown);
 
         let prepare = r#"{"info":{"alias":"Nice Orange","version":"2.0","deviceModel":"Samsung",
             "deviceType":"mobile","fingerprint":"random string","port":53317,"protocol":"https",

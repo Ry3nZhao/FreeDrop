@@ -12,7 +12,7 @@
 use data_encoding::BASE64URL_NOPAD;
 use sha2::{Digest, Sha256};
 
-use crate::PeerKind;
+use crate::DeviceKind;
 
 pub const SERVICE_TYPE: &str = "_FC9F5ED42C8A._tcp.local.";
 pub const TXT_ENDPOINT_INFO: &str = "n";
@@ -55,28 +55,29 @@ pub fn parse_instance_name(name: &str) -> Option<String> {
     Some(id.to_owned())
 }
 
-/// Quick Share's device type numbers.
-fn type_code(kind: PeerKind) -> u8 {
+/// Quick Share's device type numbers (1 phone, 2 tablet, 3 laptop).
+fn type_code(kind: DeviceKind) -> u8 {
     match kind {
-        PeerKind::Phone => 1,
-        PeerKind::Tablet => 2,
-        PeerKind::Laptop | PeerKind::Desktop => 3,
-        PeerKind::Unknown => 0,
+        DeviceKind::Android | DeviceKind::Ios | DeviceKind::Harmonyos => 1,
+        DeviceKind::Ipados => 2,
+        DeviceKind::Windows | DeviceKind::Linux | DeviceKind::MacOs => 3,
+        _ => 0,
     }
 }
 
-fn kind_from_code(code: u8) -> PeerKind {
+/// Phones and tablets with Quick Share run Android; laptops with it run
+/// Windows (Quick Share for Windows) or ChromeOS, shown as Windows.
+fn kind_from_code(code: u8) -> DeviceKind {
     match code {
-        1 | 5 => PeerKind::Phone,
-        2 => PeerKind::Tablet,
-        3 => PeerKind::Laptop,
-        _ => PeerKind::Unknown,
+        1 | 2 | 5 => DeviceKind::Android,
+        3 => DeviceKind::Windows,
+        _ => DeviceKind::Unknown,
     }
 }
 
 /// Endpoint info for "visible to everyone": random salt and metadata key
 /// (FreeDrop has no Google account certificates), name always present.
-pub fn endpoint_info(name: &str, kind: PeerKind) -> Vec<u8> {
+pub fn endpoint_info(name: &str, kind: DeviceKind) -> Vec<u8> {
     let mut out = vec![type_code(kind) << 1];
     out.extend_from_slice(&crate::random_bytes::<16>());
     let mut name_bytes = name.as_bytes();
@@ -94,7 +95,7 @@ pub fn endpoint_info(name: &str, kind: PeerKind) -> Vec<u8> {
 
 /// Device kind and name from endpoint info (the name is absent for
 /// contacts-only advertisements).
-pub fn parse_endpoint_info(info: &[u8]) -> Option<(PeerKind, Option<String>)> {
+pub fn parse_endpoint_info(info: &[u8]) -> Option<(DeviceKind, Option<String>)> {
     let first = *info.first()?;
     let kind = kind_from_code((first >> 1) & 0b111);
     let has_no_name = first & 0b1_0000 != 0;
@@ -142,14 +143,17 @@ mod tests {
 
     #[test]
     fn endpoint_info_round_trips() {
-        let info = endpoint_info("小明的电脑", PeerKind::Laptop);
+        let info = endpoint_info("小明的电脑", DeviceKind::Windows);
         let txt = encode_txt(&info);
         let back = decode_txt(&txt).unwrap();
         assert_eq!(
             parse_endpoint_info(&back),
-            Some((PeerKind::Laptop, Some("小明的电脑".into())))
+            Some((DeviceKind::Windows, Some("小明的电脑".into())))
         );
         let hidden = [0b0001_0010u8; 17];
-        assert_eq!(parse_endpoint_info(&hidden), Some((PeerKind::Phone, None)));
+        assert_eq!(
+            parse_endpoint_info(&hidden),
+            Some((DeviceKind::Android, None))
+        );
     }
 }

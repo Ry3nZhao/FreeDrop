@@ -1,10 +1,9 @@
 //! The sending side: an HTTPS client of LocalSend's upload API.
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -23,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use super::model::{DeviceInfo, FileDto, PrepareUploadRequest, PrepareUploadResponse};
 use super::{Shared, tls};
 use crate::{
-    Error, ExternalPeer, ExternalTransferId, InteropEvent, Outcome, OutgoingItem, Result,
+    Error, ExternalPeer, OutFile, OutgoingOffer, Result, SendOutcome, TransferCtl, expand,
     random_hex,
 };
 
@@ -32,7 +31,6 @@ type Body = BoxBody<Bytes, std::io::Error>;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the receiver's user may take to accept.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(300);
-const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// Most entries sent in one transfer.
 const MAX_FILES: usize = 10_000;
 
@@ -147,99 +145,75 @@ pub(crate) async fn register(
     // We reached it over HTTPS on this port, whatever the body says.
     info.protocol = Some("https".into());
     info.port = Some(addr.port());
+    if info.freedrop.is_some() {
+        return Err(Error::Unsupported(
+            "that is a FreeDrop device; it is listed with FreeDrop's own protocol".into(),
+        ));
+    }
     shared.remember_peer(key.clone(), info.clone(), addr);
-    Ok(shared.external_peer(&key, &info, addr))
+    Ok(super::external_peer(&key, &info))
 }
 
 /// One entry to upload.
-struct OutFile {
+struct Upload {
     dto: FileDto,
     source: Source,
 }
 
 enum Source {
-    File(PathBuf),
+    File(std::path::PathBuf),
     Text(String),
 }
 
-/// Expand files, folders and texts into LocalSend file entries. Folders
-/// become `folder/sub/file` names, as LocalSend itself sends them.
-fn expand(items: Vec<OutgoingItem>) -> Result<Vec<OutFile>> {
-    let mut out = Vec::new();
-    for item in items {
-        match item {
-            OutgoingItem::Text(text) => {
-                let id = random_hex(8);
-                out.push(OutFile {
-                    dto: FileDto {
-                        file_name: format!("{id}.txt"),
-                        size: text.len() as u64,
-                        file_type: "text/plain".into(),
-                        sha256: None,
-                        preview: Some(text.clone()),
-                        metadata: None,
-                        id,
-                    },
-                    source: Source::Text(text),
-                });
-            }
-            OutgoingItem::Path(path) => {
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| Error::Protocol(format!("unusable name {}", path.display())))?
-                    .to_owned();
-                walk(&path, &name, &mut out)?;
-            }
-        }
-        if out.len() > MAX_FILES {
-            return Err(Error::Protocol("too many files".into()));
-        }
-    }
-    Ok(out)
-}
-
-fn walk(path: &Path, name: &str, out: &mut Vec<OutFile>) -> Result<()> {
-    let meta = std::fs::metadata(path)?;
-    if meta.is_dir() {
-        let mut entries: Vec<_> = std::fs::read_dir(path)?.collect::<std::io::Result<_>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let Some(child) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            walk(&entry.path(), &format!("{name}/{child}"), out)?;
-            if out.len() > MAX_FILES {
-                return Err(Error::Protocol("too many files".into()));
-            }
-        }
-    } else if meta.is_file() {
-        out.push(OutFile {
+/// Files keep their relative names (`folder/sub/file`, as LocalSend itself
+/// sends folders); each text becomes a `text/plain` entry whose preview is
+/// the text, which LocalSend receivers show as a message.
+fn uploads(files: Vec<OutFile>, texts: Vec<String>) -> Vec<Upload> {
+    let mut out: Vec<Upload> = files
+        .into_iter()
+        .map(|f| Upload {
             dto: FileDto {
                 id: random_hex(8),
-                file_name: name.to_owned(),
-                size: meta.len(),
-                file_type: crate::mime_for(name).into(),
+                file_type: crate::mime_for(&f.name).into(),
+                file_name: f.name,
+                size: f.size,
                 sha256: None,
                 preview: None,
                 metadata: None,
             },
-            source: Source::File(path.to_path_buf()),
+            source: Source::File(f.path),
+        })
+        .collect();
+    for text in texts {
+        let id = random_hex(8);
+        out.push(Upload {
+            dto: FileDto {
+                file_name: format!("{id}.txt"),
+                size: text.len() as u64,
+                file_type: "text/plain".into(),
+                sha256: None,
+                preview: Some(text.clone()),
+                metadata: None,
+                id,
+            },
+            source: Source::Text(text),
         });
     }
-    Ok(())
+    out
 }
 
 pub(crate) async fn send(
     shared: Arc<Shared>,
     peer: &str,
-    items: Vec<OutgoingItem>,
-) -> Result<ExternalTransferId> {
+    offer: OutgoingOffer,
+    ctl: Arc<dyn TransferCtl>,
+) -> Result<SendOutcome> {
+    let fingerprint = Shared::key_of(peer);
     let entry = shared
         .peers
         .lock()
         .unwrap()
-        .get(&Shared::key_of(peer))
+        .get(&fingerprint)
         .cloned()
         .ok_or_else(|| Error::UnknownPeer(peer.to_owned()))?;
     if !entry.info.is_https() {
@@ -247,35 +221,21 @@ pub(crate) async fn send(
             "the device uses unencrypted HTTP".into(),
         ));
     }
-    let files = expand(items)?;
-    if files.is_empty() {
-        return Err(Error::Protocol("nothing to send".into()));
+    let (files, texts) = expand(&offer, MAX_FILES)?;
+    let uploads = uploads(files, texts);
+    let cancel = ctl.cancelled();
+    let stop = shared.stop.clone();
+    let result = tokio::select! {
+        _ = cancel.cancelled() => Err(Error::Cancelled),
+        _ = stop.cancelled() => Err(Error::Cancelled),
+        r = run_send(&shared, entry.addr, &fingerprint, uploads, &ctl, &cancel) => r,
+    };
+    match result {
+        Ok(()) => Ok(SendOutcome::Done),
+        Err(Error::Declined) => Ok(SendOutcome::Declined),
+        Err(Error::Cancelled) => Ok(SendOutcome::Cancelled),
+        Err(err) => Err(err),
     }
-    let transfer = ExternalTransferId::random();
-    let token = shared.stop.child_token();
-    shared
-        .outbound
-        .lock()
-        .unwrap()
-        .insert(transfer, token.clone());
-    let fingerprint = Shared::key_of(peer);
-    tokio::spawn(async move {
-        let result = tokio::select! {
-            _ = token.cancelled() => Err(Error::Cancelled),
-            r = run_send(&shared, transfer, entry.addr, &fingerprint, files, &token) => r,
-        };
-        shared.outbound.lock().unwrap().remove(&transfer);
-        let outcome = match result {
-            Ok(()) => Outcome::Done { paths: Vec::new() },
-            Err(Error::Declined) => Outcome::Declined,
-            Err(Error::Cancelled) => Outcome::Cancelled,
-            Err(err) => Outcome::Failed {
-                reason: err.to_string(),
-            },
-        };
-        shared.emit(InteropEvent::Finished { transfer, outcome });
-    });
-    Ok(transfer)
 }
 
 /// What a session needs to be cancelled remotely.
@@ -287,11 +247,11 @@ struct Session {
 
 async fn run_send(
     shared: &Arc<Shared>,
-    transfer: ExternalTransferId,
     addr: SocketAddr,
     fingerprint: &str,
-    files: Vec<OutFile>,
-    token: &CancellationToken,
+    files: Vec<Upload>,
+    ctl: &Arc<dyn TransferCtl>,
+    cancel: &CancellationToken,
 ) -> Result<()> {
     let (mut conn, _) = connect(shared, addr, Some(fingerprint)).await?;
     let request = PrepareUploadRequest {
@@ -302,6 +262,7 @@ async fn run_send(
             .collect(),
     };
     let body = serde_json::to_vec(&request).expect("serialisable");
+    ctl.waiting();
     let (status, body) = tokio::time::timeout(
         DECISION_TIMEOUT,
         conn.post("/api/localsend/v2/prepare-upload", full(body), true),
@@ -310,7 +271,11 @@ async fn run_send(
     .map_err(|_| Error::Protocol("the receiver did not answer".into()))??;
     match status {
         StatusCode::OK => {}
-        StatusCode::NO_CONTENT => return Ok(()),
+        StatusCode::NO_CONTENT => {
+            let total: u64 = files.iter().map(|f| f.dto.size).sum();
+            ctl.progress(total);
+            return Ok(());
+        }
         StatusCode::FORBIDDEN => return Err(Error::Declined),
         StatusCode::UNAUTHORIZED => return Err(Error::PinRequired),
         StatusCode::CONFLICT => {
@@ -327,11 +292,10 @@ async fn run_send(
         fingerprint: fingerprint.to_owned(),
         id: response.session_id.clone(),
     };
-    let accepted: Vec<(&OutFile, &String)> = files
+    let accepted: Vec<(&Upload, &String)> = files
         .iter()
         .filter_map(|f| response.files.get(&f.dto.id).map(|t| (f, t)))
         .collect();
-    let total: u64 = accepted.iter().map(|(f, _)| f.dto.size).sum();
     let done = Arc::new(AtomicU64::new(0));
     let result = async {
         for (file, file_token) in &accepted {
@@ -340,7 +304,7 @@ async fn run_send(
                 ("fileId", &file.dto.id),
                 ("token", file_token),
             ]);
-            let body = upload_body(shared, transfer, file, done.clone(), total).await?;
+            let body = upload_body(file, done.clone(), ctl.clone()).await?;
             let path = format!("/api/localsend/v2/upload?{query}");
             let (status, _) = conn.post(&path, body, false).await?;
             if !status.is_success() {
@@ -349,14 +313,15 @@ async fn run_send(
                     file.dto.file_name
                 )));
             }
+            ctl.progress(done.load(Ordering::Acquire));
         }
         Ok(())
     };
     let result = tokio::select! {
-        _ = token.cancelled() => Err(Error::Cancelled),
+        _ = cancel.cancelled() => Err(Error::Cancelled),
         r = result => r,
     };
-    if matches!(result, Err(Error::Cancelled)) || result.is_err() {
+    if result.is_err() {
         cancel_remote(shared, &session).await;
     }
     result
@@ -376,40 +341,23 @@ async fn cancel_remote(shared: &Shared, session: &Session) {
 }
 
 async fn upload_body(
-    shared: &Arc<Shared>,
-    transfer: ExternalTransferId,
-    file: &OutFile,
+    file: &Upload,
     done: Arc<AtomicU64>,
-    total: u64,
+    ctl: Arc<dyn TransferCtl>,
 ) -> Result<Body> {
     match &file.source {
         Source::Text(text) => {
-            let n = text.len() as u64;
-            let d = done.fetch_add(n, Ordering::AcqRel) + n;
-            let _ = shared.events.try_send(InteropEvent::Progress {
-                transfer,
-                bytes_done: d,
-                bytes_total: total,
-            });
+            done.fetch_add(text.len() as u64, Ordering::AcqRel);
             Ok(full(text.clone().into_bytes()))
         }
         Source::File(path) => {
             let f = tokio::fs::File::open(path).await?;
-            let events = shared.events.clone();
-            let mut last = Instant::now();
             let stream = ReaderStream::with_capacity(f, 256 * 1024);
+            // Progress per chunk; the host throttles what it shows.
             let counted = stream.map(move |item| {
                 item.map(|chunk| {
                     let n = chunk.len() as u64;
-                    let d = done.fetch_add(n, Ordering::AcqRel) + n;
-                    if last.elapsed() >= PROGRESS_EVERY || d == total {
-                        last = Instant::now();
-                        let _ = events.try_send(InteropEvent::Progress {
-                            transfer,
-                            bytes_done: d,
-                            bytes_total: total,
-                        });
-                    }
+                    ctl.progress(done.fetch_add(n, Ordering::AcqRel) + n);
                     Frame::data(chunk)
                 })
             });
@@ -449,24 +397,5 @@ mod tests {
             encode_query(&[("a", "x y"), ("b", "你")]),
             "a=x%20y&b=%E4%BD%A0"
         );
-    }
-
-    #[test]
-    fn folders_expand_with_slashes() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("pics");
-        std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("a.jpg"), b"a").unwrap();
-        std::fs::write(root.join("sub").join("b.txt"), b"bb").unwrap();
-        let files = expand(vec![
-            OutgoingItem::Path(root),
-            OutgoingItem::Text("hello".into()),
-        ])
-        .unwrap();
-        let names: Vec<_> = files.iter().map(|f| f.dto.file_name.clone()).collect();
-        assert_eq!(names[0], "pics/a.jpg");
-        assert_eq!(names[1], "pics/sub/b.txt");
-        assert_eq!(files[0].dto.file_type, "image/jpeg");
-        assert_eq!(files[2].dto.preview.as_deref(), Some("hello"));
     }
 }

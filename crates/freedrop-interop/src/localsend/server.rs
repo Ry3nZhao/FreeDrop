@@ -1,10 +1,13 @@
 //! The receiving side: an HTTPS server with LocalSend's upload API.
+//!
+//! An accepted offer becomes one session holding the host's
+//! [`IncomingSink`]; every upload streams into a file the sink opens. Any
+//! failed upload fails the whole session, so the host removes the partial
+//! files (LocalSend senders retry nothing on their own anyway).
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,16 +19,15 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::oneshot;
 use tokio_rustls::TlsAcceptor;
+use tokio_util::sync::CancellationToken;
 
 use super::model::{DeviceInfo, FileDto, PrepareUploadRequest, PrepareUploadResponse};
-use super::{Shared, tls};
+use super::{Shared, external_peer, tls};
 use crate::known::Contact;
-use crate::paths::Placer;
 use crate::{
-    Decision, ExternalTransferId, IncomingOffer, InteropEvent, OfferItem, Outcome, SecurityLevel,
-    random_hex,
+    ExternalIncoming, IncomingSink, PeerAuth, ProtocolId, components, is_web_link, random_hex,
+    summarize, text_item,
 };
 
 const API: &str = "/api/localsend/v2/";
@@ -36,23 +38,19 @@ const MAX_FILES: usize = 10_000;
 /// An accepted session with no upload activity for this long is dropped.
 const SESSION_IDLE: Duration = Duration::from_secs(300);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Progress events at most this often per transfer.
-const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+type Sink = Box<dyn IncomingSink>;
 
 /// One accepted incoming session.
 pub(crate) struct Inbound {
     pub session_id: String,
-    pub transfer: ExternalTransferId,
     pub sender_ip: IpAddr,
     files: Mutex<BTreeMap<String, InFile>>,
-    placer: Mutex<Placer>,
-    /// Top-level paths created (files at the top, and folders).
-    saved: Mutex<Vec<PathBuf>>,
-    bytes_done: AtomicU64,
-    bytes_total: u64,
+    /// Taken by whoever ends the session.
+    sink: tokio::sync::Mutex<Option<Sink>>,
     last_activity: Mutex<Instant>,
-    last_progress: Mutex<Instant>,
-    cancelled: AtomicBool,
+    /// Ends running uploads: the session is over.
+    ended: CancellationToken,
 }
 
 struct InFile {
@@ -61,11 +59,11 @@ struct InFile {
     state: FileState,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum FileState {
     Waiting,
     Receiving,
-    Done(PathBuf),
+    Done,
 }
 
 pub(crate) async fn serve(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
@@ -195,10 +193,10 @@ async fn handle(
     };
     match (req.method().clone(), route.as_str()) {
         (Method::POST, "register") => register(shared, remote, client_fp, req).await,
-        (Method::GET, "info") => reply_json(&shared.self_info(None)),
+        (Method::GET, "info") if shared.discoverable() => reply_json(&shared.self_info(None)),
         (Method::POST, "prepare-upload") => prepare_upload(shared, remote, client_fp, req).await,
         (Method::POST, "upload") => upload(shared, remote, req).await,
-        (Method::POST, "cancel") => cancel(shared, remote, req),
+        (Method::POST, "cancel") => cancel(shared, remote, req).await,
         // The download API is plain HTTP by design; FreeDrop does not offer it.
         (_, "prepare-download") | (_, "download") => reply(StatusCode::FORBIDDEN),
         _ => reply(StatusCode::NOT_FOUND),
@@ -212,14 +210,14 @@ fn identify(
     remote: SocketAddr,
     client_fp: &Option<String>,
     info: &DeviceInfo,
-) -> (String, SecurityLevel) {
+) -> (String, PeerAuth) {
     match client_fp {
-        Some(fp) => (Shared::key_of(fp), SecurityLevel::B),
+        Some(fp) => (Shared::key_of(fp), PeerAuth::Pinned),
         None => {
             let key = shared
                 .key_for_ip(remote.ip())
                 .unwrap_or_else(|| Shared::key_of(&info.fingerprint));
-            (key, SecurityLevel::D)
+            (key, PeerAuth::None)
         }
     }
 }
@@ -240,6 +238,10 @@ async fn register(
     if let Some(port) = info.port {
         shared.remember_peer(key, info, SocketAddr::new(remote.ip(), port));
     }
+    if !shared.discoverable() {
+        // We still learn about the device, but tell it nothing about us.
+        return reply(StatusCode::FORBIDDEN);
+    }
     reply_json(&shared.self_info(None))
 }
 
@@ -249,6 +251,9 @@ async fn prepare_upload(
     client_fp: Option<String>,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
+    if !shared.discoverable() {
+        return reply(StatusCode::FORBIDDEN);
+    }
     expire_idle_inbound(shared);
     if shared.inbound.lock().unwrap().is_some() {
         return reply(StatusCode::CONFLICT);
@@ -259,79 +264,65 @@ async fn prepare_upload(
     if request.files.is_empty() || request.files.len() > MAX_FILES {
         return reply(StatusCode::BAD_REQUEST);
     }
-    let (key, security) = identify(shared, remote, &client_fp, &request.info);
-    let mut peer = shared.external_peer(&key, &request.info, remote);
-    peer.security = security;
-    peer.fingerprint = client_fp.as_ref().map(|fp| Shared::key_of(fp));
-    if let Some(port) = request.info.port {
-        peer.addrs = vec![SocketAddr::new(remote.ip(), port)];
-    }
-    let contact = shared.known.check(&key, &request.info.alias);
-    let text = request.as_text().map(str::to_owned);
-    let items = if text.is_some() {
-        Vec::new()
-    } else {
-        request
-            .files
-            .values()
-            .map(|f| OfferItem {
-                name: f.file_name.clone(),
-                size: f.size,
-                mime: (!f.file_type.is_empty()).then(|| f.file_type.clone()),
-            })
-            .collect()
-    };
-    let transfer = ExternalTransferId::random();
-    let (tx, rx) = oneshot::channel();
-    let offer = IncomingOffer {
-        peer,
-        items,
-        text: text.clone(),
-        verification_code: None,
-        first_contact: !matches!(contact, Contact::Known { .. }),
-        fingerprint_changed: contact == Contact::KeyChanged,
-        auto_accept: contact == Contact::Known { auto_accept: true },
-    };
-    if shared
-        .events
-        .send(InteropEvent::Offer {
-            transfer,
-            offer,
-            reply: tx,
-        })
-        .await
-        .is_err()
-    {
-        return reply(StatusCode::INTERNAL_SERVER_ERROR);
-    }
-    let decision = tokio::select! {
-        _ = shared.stop.cancelled() => Decision::Decline,
-        d = tokio::time::timeout(shared.config.offer_timeout, rx) => match d {
-            Ok(Ok(d)) => d,
-            _ => Decision::Decline,
-        },
-    };
-    if decision == Decision::Decline {
-        shared.emit(InteropEvent::Finished {
-            transfer,
-            outcome: Outcome::Declined,
-        });
+    let (key, auth) = identify(shared, remote, &client_fp, &request.info);
+    if request.info.freedrop.is_some() {
+        // FreeDrop devices use FreeDrop's own protocol with each other.
         return reply(StatusCode::FORBIDDEN);
     }
+    shared.host.peer_found(external_peer(&key, &request.info));
+    let contact = shared.known.check(&key, &request.info.alias);
+    let text = request.as_text().map(str::to_owned);
+    let (items, text_preview) = match &text {
+        Some(text) => (vec![text_item(text)], Some(text.clone())),
+        None => (
+            summarize(
+                request
+                    .files
+                    .values()
+                    .map(|f| (f.file_name.as_str(), f.size)),
+            ),
+            None,
+        ),
+    };
+    let incoming = ExternalIncoming {
+        protocol: ProtocolId::LocalSend,
+        key: key.clone(),
+        items,
+        text_preview,
+        thumbnail: None,
+        auth,
+        verification_code: None,
+        identity_changed: contact == Contact::KeyChanged,
+    };
+    let sink = tokio::select! {
+        _ = shared.stop.cancelled() => None,
+        s = shared.host.incoming(incoming) => s,
+    };
+    let Some(mut sink) = sink else {
+        return reply(StatusCode::FORBIDDEN);
+    };
     shared.known.remember(&key, &request.info.alias);
     if let Some(text) = text {
-        shared.emit(InteropEvent::Finished {
-            transfer,
-            outcome: Outcome::Text { text },
-        });
-        return reply(StatusCode::NO_CONTENT);
+        let stored = if is_web_link(&text) {
+            sink.link(text.trim().to_owned()).await
+        } else {
+            sink.text(text).await
+        };
+        return match stored {
+            Ok(()) => match sink.finish().await {
+                Ok(()) => reply(StatusCode::NO_CONTENT),
+                Err(_) => reply(StatusCode::INTERNAL_SERVER_ERROR),
+            },
+            Err(err) => {
+                sink.fail(&err.to_string()).await;
+                reply(StatusCode::INTERNAL_SERVER_ERROR)
+            }
+        };
     }
     let mut files = BTreeMap::new();
     let mut tokens = BTreeMap::new();
-    let mut total = 0u64;
     for (id, dto) in request.files {
         let token = random_hex(16);
-        total = total.saturating_add(dto.size);
         tokens.insert(id.clone(), token.clone());
         files.insert(
             id,
@@ -342,26 +333,38 @@ async fn prepare_upload(
             },
         );
     }
+    let user_cancel = sink.cancelled();
     let inbound = Arc::new(Inbound {
         session_id: random_hex(16),
-        transfer,
         sender_ip: remote.ip(),
         files: Mutex::new(files),
-        placer: Mutex::new(Placer::new(&shared.ctx.download_dir)),
-        saved: Mutex::new(Vec::new()),
-        bytes_done: AtomicU64::new(0),
-        bytes_total: total,
+        sink: tokio::sync::Mutex::new(Some(sink)),
         last_activity: Mutex::new(Instant::now()),
-        last_progress: Mutex::new(Instant::now()),
-        cancelled: AtomicBool::new(false),
+        ended: CancellationToken::new(),
     });
     {
         let mut slot = shared.inbound.lock().unwrap();
         if slot.is_some() {
             // Another offer was accepted while the user decided on this one.
+            drop(slot);
+            let inbound = inbound.clone();
+            tokio::spawn(async move { fail(&inbound, "the sender is busy").await });
             return reply(StatusCode::CONFLICT);
         }
         *slot = Some(inbound.clone());
+    }
+    // The local user cancelling ends the session.
+    {
+        let shared = shared.clone();
+        let inbound = inbound.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = user_cancel.cancelled() => {
+                    end_inbound(&shared, &inbound, "cancelled on this device").await;
+                }
+                _ = inbound.ended.cancelled() => {}
+            }
+        });
     }
     reply_json(&PrepareUploadResponse {
         session_id: inbound.session_id.clone(),
@@ -405,132 +408,119 @@ async fn upload(
         file.dto.clone()
     };
     *inbound.last_activity.lock().unwrap() = Instant::now();
-    match receive_file(shared, &inbound, &dto, req.into_body()).await {
-        Ok(path) => {
+    let received = tokio::select! {
+        _ = inbound.ended.cancelled() => Err((StatusCode::CONFLICT, "the session ended".to_owned())),
+        r = receive_file(&inbound, &dto, req.into_body()) => r,
+    };
+    match received {
+        Ok(()) => {
             let all_done = {
                 let mut files = inbound.files.lock().unwrap();
                 if let Some(f) = files.get_mut(file_id) {
-                    f.state = FileState::Done(path.clone());
+                    f.state = FileState::Done;
                 }
-                files
-                    .values()
-                    .all(|f| matches!(f.state, FileState::Done(_)))
+                files.values().all(|f| f.state == FileState::Done)
             };
-            if !dto.file_name.contains(['/', '\\']) {
-                inbound.saved.lock().unwrap().push(path);
-            }
             if all_done {
-                finish_inbound(shared, &inbound);
+                finish_inbound(shared, &inbound).await;
             }
             reply(StatusCode::OK)
         }
-        Err(status) => {
-            if let Some(f) = inbound.files.lock().unwrap().get_mut(file_id) {
-                f.state = FileState::Waiting;
-            }
+        Err((status, reason)) => {
+            tracing::debug!("LocalSend: upload of {:?} failed: {reason}", dto.file_name);
+            end_inbound(shared, &inbound, &reason).await;
             reply(status)
         }
     }
 }
 
-/// Stream one file to disk. On any failure the partial file is removed.
+/// Stream one file into the sink, checking size and hash.
 async fn receive_file(
-    shared: &Arc<Shared>,
     inbound: &Inbound,
     dto: &FileDto,
     mut body: Incoming,
-) -> std::result::Result<PathBuf, StatusCode> {
-    let path = inbound
-        .placer
-        .lock()
-        .unwrap()
-        .place(&dto.file_name)
-        .map_err(|err| {
-            tracing::warn!("LocalSend: cannot place {:?}: {err}", dto.file_name);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&path)
+) -> std::result::Result<(), (StatusCode, String)> {
+    let internal = |e: &dyn std::fmt::Display| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let mut writer = {
+        let mut sink = inbound.sink.lock().await;
+        let Some(sink) = sink.as_mut() else {
+            return Err((StatusCode::CONFLICT, "the session ended".into()));
+        };
+        sink.file(&components(&dto.file_name), Some(dto.size))
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let mut hasher = Sha256::new();
-        let mut received = 0u64;
-        while let Some(frame) = body.frame().await {
-            if inbound.cancelled.load(Ordering::Acquire) || shared.stop.is_cancelled() {
-                return Err(StatusCode::CONFLICT);
-            }
-            let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
-            let Ok(data) = frame.into_data() else {
-                continue;
-            };
-            received += data.len() as u64;
-            if received > dto.size {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-            hasher.update(&data);
-            file.write_all(&data)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            progress(shared, inbound, data.len() as u64);
+            .map_err(|e| internal(&e))?
+    };
+    let mut hasher = Sha256::new();
+    let mut received = 0u64;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        received += data.len() as u64;
+        if received > dto.size {
+            return Err((StatusCode::BAD_REQUEST, "file larger than announced".into()));
         }
-        if received != dto.size {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        file.flush()
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if let Some(expected) = dto.sha256.as_deref().filter(|s| !s.is_empty()) {
-            let actual = data_encoding::HEXLOWER.encode(&hasher.finalize());
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(StatusCode::UNPROCESSABLE_ENTITY);
-            }
-        }
-        Ok(())
+        hasher.update(&data);
+        writer.write_all(&data).await.map_err(|e| internal(&e))?;
+        *inbound.last_activity.lock().unwrap() = Instant::now();
     }
-    .await;
-    match result {
-        Ok(()) => Ok(path),
-        Err(status) => {
-            let _ = tokio::fs::remove_file(&path).await;
-            Err(status)
+    if received != dto.size {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "file shorter than announced".into(),
+        ));
+    }
+    writer.flush().await.map_err(|e| internal(&e))?;
+    writer.shutdown().await.map_err(|e| internal(&e))?;
+    if let Some(expected) = dto.sha256.as_deref().filter(|s| !s.is_empty()) {
+        let actual = data_encoding::HEXLOWER.encode(&hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, "checksum mismatch".into()));
         }
+    }
+    Ok(())
+}
+
+/// Detach `inbound` from the slot if it is still the current session.
+fn detach(shared: &Shared, inbound: &Arc<Inbound>) -> bool {
+    let mut slot = shared.inbound.lock().unwrap();
+    match slot.as_ref() {
+        Some(current) if Arc::ptr_eq(current, inbound) => {
+            *slot = None;
+            true
+        }
+        _ => false,
     }
 }
 
-fn progress(shared: &Shared, inbound: &Inbound, add: u64) {
-    let done = inbound.bytes_done.fetch_add(add, Ordering::AcqRel) + add;
-    *inbound.last_activity.lock().unwrap() = Instant::now();
-    let mut last = inbound.last_progress.lock().unwrap();
-    if last.elapsed() >= PROGRESS_EVERY || done == inbound.bytes_total {
-        *last = Instant::now();
-        let _ = shared.events.try_send(InteropEvent::Progress {
-            transfer: inbound.transfer,
-            bytes_done: done,
-            bytes_total: inbound.bytes_total,
-        });
+async fn finish_inbound(shared: &Shared, inbound: &Arc<Inbound>) {
+    if !detach(shared, inbound) {
+        return;
     }
-}
-
-fn finish_inbound(shared: &Shared, inbound: &Arc<Inbound>) {
+    inbound.ended.cancel();
+    if let Some(sink) = inbound.sink.lock().await.take()
+        && let Err(err) = sink.finish().await
     {
-        let mut slot = shared.inbound.lock().unwrap();
-        match slot.as_ref() {
-            Some(current) if Arc::ptr_eq(current, inbound) => *slot = None,
-            _ => return,
-        }
+        tracing::warn!("LocalSend: finishing a transfer failed: {err}");
     }
-    let mut paths = inbound.saved.lock().unwrap().clone();
-    paths.extend(inbound.placer.lock().unwrap().folders());
-    shared.emit(InteropEvent::Finished {
-        transfer: inbound.transfer,
-        outcome: Outcome::Done { paths },
-    });
 }
 
-fn cancel(
+async fn fail(inbound: &Inbound, reason: &str) {
+    inbound.ended.cancel();
+    if let Some(sink) = inbound.sink.lock().await.take() {
+        sink.fail(reason).await;
+    }
+}
+
+/// End a session that did not complete: the host removes partial files.
+async fn end_inbound(shared: &Shared, inbound: &Arc<Inbound>, reason: &str) {
+    if detach(shared, inbound) {
+        fail(inbound, reason).await;
+    }
+}
+
+async fn cancel(
     shared: &Arc<Shared>,
     remote: SocketAddr,
     req: Request<Incoming>,
@@ -539,55 +529,33 @@ fn cancel(
     let Some(session_id) = q.get("sessionId") else {
         return reply(StatusCode::BAD_REQUEST);
     };
-    if session_for(shared, remote, session_id).is_some() {
-        end_inbound(shared, Outcome::Cancelled);
+    if let Some(inbound) = session_for(shared, remote, session_id) {
+        end_inbound(shared, &inbound, "cancelled by the sender").await;
     }
     reply(StatusCode::OK)
 }
 
-/// Drop the current session: incomplete files are deleted, completed ones kept.
-fn end_inbound(shared: &Shared, outcome: Outcome) {
-    let Some(inbound) = shared.inbound.lock().unwrap().take() else {
-        return;
-    };
-    inbound.cancelled.store(true, Ordering::Release);
-    shared.emit(InteropEvent::Finished {
-        transfer: inbound.transfer,
-        outcome,
-    });
-}
-
-pub(crate) fn cancel_inbound(shared: &Shared, reason: &str) {
-    end_inbound(
-        shared,
-        Outcome::Failed {
-            reason: reason.to_owned(),
-        },
-    );
-}
-
-/// The user cancelled an incoming transfer.
-pub(crate) fn cancel_inbound_transfer(shared: &Shared, transfer: ExternalTransferId) {
-    let matches = shared
-        .inbound
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|i| i.transfer == transfer);
-    if matches {
-        end_inbound(shared, Outcome::Cancelled);
+/// End the current session, if any.
+pub(crate) async fn cancel_inbound(shared: &Shared, reason: &str) {
+    let current = shared.inbound.lock().unwrap().clone();
+    if let Some(inbound) = current {
+        end_inbound(shared, &inbound, reason).await;
     }
 }
 
-pub(crate) fn expire_idle_inbound(shared: &Shared) {
+pub(crate) fn expire_idle_inbound(shared: &Arc<Shared>) {
     let idle = shared
         .inbound
         .lock()
         .unwrap()
         .as_ref()
-        .is_some_and(|i| i.last_activity.lock().unwrap().elapsed() > SESSION_IDLE);
-    if idle {
-        cancel_inbound(shared, "the sender stopped sending");
+        .filter(|i| i.last_activity.lock().unwrap().elapsed() > SESSION_IDLE)
+        .cloned();
+    if let Some(inbound) = idle {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            end_inbound(&shared, &inbound, "the sender stopped sending").await;
+        });
     }
 }
 

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
-use super::Shared;
 use super::model::DeviceInfo;
+use super::{LocalSendConfig, Shared};
 use crate::Result;
 
 /// Largest datagram read; announcements are a few hundred bytes.
@@ -27,13 +27,13 @@ fn interfaces() -> Vec<Ipv4Addr> {
 }
 
 /// Bind the multicast port and join the group on every interface.
-pub(crate) fn open(shared: &Shared) -> Result<UdpSocket> {
-    let group = shared.config.multicast_group;
+pub(crate) fn open(config: &LocalSendConfig) -> Result<UdpSocket> {
+    let group = config.multicast_group;
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
     #[cfg(all(unix, not(any(target_os = "solaris", target_os = "illumos"))))]
     socket.set_reuse_port(true)?;
-    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, shared.config.port).into())?;
+    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, config.port).into())?;
     socket.set_multicast_loop_v4(true)?;
     socket.set_multicast_ttl_v4(1)?;
     let mut joined = 0;
@@ -80,7 +80,9 @@ pub(crate) async fn announce(shared: &Shared) {
 }
 
 pub(crate) async fn run(shared: Arc<Shared>, socket: UdpSocket) {
-    announce(&shared).await;
+    if shared.discoverable() {
+        announce(&shared).await;
+    }
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
         let received = tokio::select! {
@@ -104,7 +106,8 @@ pub(crate) async fn run(shared: Arc<Shared>, socket: UdpSocket) {
         let port = info.port.unwrap_or(shared.config.port);
         let addr = SocketAddr::new(from.ip(), port);
         let key = Shared::key_of(&info.fingerprint);
-        let wants_answer = info.announce == Some(true);
+        // Answering tells the asker about us: only while discoverable.
+        let wants_answer = info.announce == Some(true) && shared.discoverable();
         let https = info.is_https();
         shared.remember_peer(key.clone(), info, addr);
         if wants_answer {
