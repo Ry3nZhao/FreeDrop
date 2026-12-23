@@ -1,7 +1,8 @@
 # 与其他厂商分享协议互通（设计）
 
 本文说明 FreeDrop 怎样和不装 FreeDrop 的设备互传文件：LocalSend、Google Quick Share、小米互传、
-OPPO 互传（互传联盟）、华为分享。原生 AirDrop 由另一条分支负责（`claude/native-airdrop-*`），这里只在抽象层上和它对齐。
+OPPO 互传（互传联盟）、华为分享。原生 AirDrop 由另一条分支负责（`claude/native-airdrop-*`）。
+各协议共用的接口、数据模型、雷达显示和安全规则在 `docs/EXTERNAL-PROTOCOLS.md`（以它为准），本文只写各协议自己的部分。
 
 状态标记：**已实现** = 代码在本分支、有自动测试；**设计** = 只有本文；**未测** = 没有在真机上验证。
 所有“真机”结论都标明了出处；没有标出处的协议细节来自下表的上游代码，未经本项目在真机上复核。
@@ -11,8 +12,8 @@ OPPO 互传（互传联盟）、华为分享。原生 AirDrop 由另一条分支
 ## 1. 原则
 
 1. **每个协议都是可选模块，默认关。** 设置页“互通”里逐个打开。关着的模块不开端口、不发广播、不连任何服务器。
-2. **外部设备第一次发来东西，一律要用户确认**，不管可见性设成什么。确认框写明协议名和该协议的安全等级（第 3 节）。
-   用户可以把某台外部设备标为“以后自动接收”，但弱认证协议（第 3 节 C、D 级）的这个选项旁边有醒目提示：对方身份是可以被同一网络里的人冒充的。
+2. **外部设备发来的东西，每次都要用户确认**，不管可见性和“我的设备”怎么设置（`EXTERNAL-PROTOCOLS.md` 第 7 节）。
+   确认框写明协议名和该协议的认证强度（第 3 节）。以后如果加“总是接收这台设备”，只能按协议可验证的身份（例如 LocalSend 的证书指纹），不能按名字。
 3. **绝不在 FreeDrop 设备之间退回外部协议。** 判定和做法见第 4 节。
 4. **只走加密的路线。** 协议本身有明文模式的（LocalSend 的 HTTP 模式、下载 API），FreeDrop 不实现、也不接受。
 5. **账号信息只存在本机。** 唯一需要账号的是小米互传；FreeDrop 只和小米自己的账号服务器通信，不经任何第三方（第 6.3 节、第 9 节）。
@@ -25,9 +26,11 @@ OPPO 互传（互传联盟）、华为分享。原生 AirDrop 由另一条分支
 
 ```
 freedrop-core   ── 现有：身份、组、FreeDrop 协议、传输状态机、Node 门面
-freedrop-net    ── 现有：mDNS + QUIC
-freedrop-interop  ── 新：外部协议模块（本分支）
-   ├─ common     外部设备、报价、决定、进度、安全等级（抽象层草案，第 5 节）
+                   external.rs：外部协议接口（AirDrop 会话，EXTERNAL-PROTOCOLS.md）
+freedrop-net    ── 现有：mDNS + QUIC；计划加共享 mDNS 中心（第 12 节）
+freedrop-interop  ── 新：各协议的适配器（本分支），实现 core 的 ExternalProtocol
+   ├─ host       测试和命令行用的简易宿主（落盘到一个文件夹）
+   ├─ known      各协议“见过的设备”（钉证书、换证书提醒）
    ├─ localsend  LocalSend v2.x（HTTPS）
    ├─ quickshare Quick Share（mDNS + UKEY2 + SecureMessage）
    ├─ mta        互传联盟 MTA（OPPO / 一加 / realme / vivo / 小米 …，BLE GATT + 局域网 HTTPS/WSS）
@@ -46,12 +49,13 @@ freedrop-interop  ── 新：外部协议模块（本分支）
 ## 3. 安全等级
 
 FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`docs/SECURITY-TRANSPORT.md`）。外部协议做不到这么强，
-安全性由对方协议决定。界面按下面的等级显示徽标和提示：
+安全性由对方协议决定。界面按下面的等级显示徽标和提示。代码里对应 `freedrop_core::external::PeerAuth`
+（A = `Verified`，B = `Pinned`，C = `CompareCode`，D = `None`），随 `ExternalPeer.auth`、`ExternalIncoming.auth` 报给宿主：
 
 | 等级 | 含义 | 界面 |
 |------|------|------|
 | A | 加密，双方都由可信根认证（例如厂商账号签发的证书） | 普通徽标，不额外提示 |
-| B | 加密，首次接触信任（TOFU）后钉住对方证书；首次接触可被同网段的主动攻击者冒充 | 首次接收确认框显示对方指纹；以后指纹变了就拦下并警告 |
+| B | 加密，首次接触信任（TOFU）后钉住对方证书；首次接触可被同网段的主动攻击者冒充 | 同名设备换了证书时，确认框标红“身份已变化”（`identity_changed`） |
 | C | 加密，但不认证对方；协议提供**核对码**，用户核对一致才算安全 | 确认框里大字显示核对码，提示“请确认对方屏幕上的数字相同” |
 | D | 加密，不认证，也没有核对码；同一网络或蓝牙范围内的主动攻击者可以冒充或做中间人 | 橙色提示：“此协议无法确认对方身份，只在你信任的网络中使用” |
 | — | 明文 | 不实现 |
@@ -77,103 +81,51 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
    - FreeDrop 打开某个外部模块时，在该协议允许附加字段的地方带上标记（LocalSend 报文里的 `"freedrop": 1`，官方实现会忽略未知字段）。
      带标记的外部设备不进雷达。
    - 没有地方放标记的协议（Quick Share、MTA、华为），用地址判定：外部设备的 IP 与某台在线 FreeDrop 设备的已知地址相同，就隐藏外部项。
+     这一步要宿主做（只有 Node 知道 FreeDrop 设备的地址），**未实现**，见第 12 节。
+   - `EXTERNAL-PROTOCOLS.md` 第 2、5 节说同名设备不合并、分开显示。两者不冲突：那里说的是不同的物理设备不按名字合并，
+     这里说的是同一台装了 FreeDrop 的设备不再以外部协议出现。
 2. **接收：** 外部协议发来的东西永远按“外部设备”处理，不会被当成“我的设备”自动接收，哪怕名字一样。
 3. **标记不是认证。** 攻击者可以去掉标记冒充一台外部设备，但这只会让它以“外部设备 + 弱认证提示”的身份出现，碰不到 FreeDrop 的信任关系。
 4. FreeDrop 自己的协议不会因为外部模块的存在而改变：不加任何回落开关，外部模块失败也不影响 FreeDrop 通道。
 
 ---
 
-## 5. 外部设备抽象层（草案，待与 AirDrop 会话对齐）
+## 5. 外部设备抽象层
 
-原生 AirDrop 会话负责最终的抽象层。在它的文档转来之前，本分支先按下面的草案写各协议模块，
-模块只依赖 `freedrop-interop::common` 里的这几个类型；接入 `freedrop-core` 的 `Node` 和界面的那一层等抽象层定稿后再写，
-改动只在适配层，不影响各协议内部。
+以 `docs/EXTERNAL-PROTOCOLS.md` 为准（AirDrop 会话起草，代码在 `crates/freedrop-core/src/external.rs`）。
+本分支早先的草案（`ShareProtocol`、`InteropEvent` 等）已经删掉，各协议直接实现 core 的 `ExternalProtocol`。要点：
 
-### 5.1 类型
+- 外部设备并入现有的 `Device`（合成 `DeviceId`，带 `protocol`、`model`、`caps`），不另发事件；宿主按 ID 路由发送。
+- 适配器经 `ExternalHost` 报告发现、状态和来件；**落盘只由宿主做**：适配器拿到的是 `IncomingSink`，文件名清洗、重名编号、
+  `.part` 和改名都在宿主。适配器只把对方给的相对路径拆成分量交过去。
+- 可见性：“仅我的设备”= `Presence::Hidden`，各适配器拒收来件、尽量不广播；“所有人（10 分钟）”= `Presence::Everyone`。
 
-```rust
-/// 外部协议的名字，也是设置项和数据目录的键。
-pub enum ProtocolId { LocalSend, QuickShare, Mta, Xiaomi, Huawei, AirDrop }
+本分支为适配器加的字段（全部新增，记在 `EXTERNAL-PROTOCOLS.md` 第 12 节，等 AirDrop 会话确认）：
 
-/// 安全等级，见第 3 节。
-pub enum SecurityLevel { A, B, C, D }
+| 字段 | 用途 |
+|------|------|
+| `PeerAuth`（`Verified` / `Pinned` / `CompareCode` / `None`），`ExternalPeer.auth`、`Device.auth` | 第 3 节的 A–D 级，界面据此显示提示 |
+| `ExternalIncoming.auth` | 这一次来件实际的认证强度（例如 LocalSend 对方没给客户端证书时比发现时弱） |
+| `ExternalIncoming.verification_code`、`IncomingRequest.verification_code` | Quick Share 的 4 位核对码 |
+| `ExternalIncoming.identity_changed`、`IncomingRequest.identity_changed` | 同名设备换了证书 |
+| `TransferCtl::verification_code(code)` | 发送方显示核对码 |
 
-/// 一台外部设备。`key` 在本协议内稳定（LocalSend 用证书指纹，Quick Share 用 endpoint id，……），
-/// 全局唯一键是 `"<protocol>:<key>"`。
-pub struct ExternalPeer {
-    pub protocol: ProtocolId,
-    pub key: String,
-    pub name: String,
-    pub model: Option<String>,
-    pub kind: PeerKind,            // phone / tablet / desktop / laptop / unknown
-    pub security: SecurityLevel,   // 这台设备在这个协议下实际达到的等级
-    pub fingerprint: Option<String>, // 给用户核对的指纹（B 级）
-    pub addrs: Vec<SocketAddr>,
-    pub freedrop_marker: bool,     // 自报是 FreeDrop（第 4 节）
-}
-
-/// 对方发来的报价，等用户决定。
-pub struct IncomingOffer {
-    pub peer: ExternalPeer,
-    pub items: Vec<OfferItem>,     // 名字、大小、MIME、是否文本
-    pub text_preview: Option<String>,
-    pub verification_code: Option<String>, // C 级协议的核对码
-}
-
-pub enum Decision { Accept, Decline }
-
-pub enum InteropEvent {
-    PeerFound(ExternalPeer),
-    PeerLost { protocol: ProtocolId, key: String },
-    Offer { id: OfferId, offer: IncomingOffer, reply: oneshot::Sender<Decision> },
-    Progress { transfer: ExternalTransferId, bytes_done: u64, bytes_total: u64 },
-    Finished { transfer: ExternalTransferId, result: Result<Vec<PathBuf>, String> },
-}
-```
-
-### 5.2 每个模块实现
-
-```rust
-#[async_trait]
-pub trait ShareProtocol: Send + Sync + 'static {
-    fn id(&self) -> ProtocolId;
-    /// 打开模块：开端口、开始发现和广播。事件从 `events` 送出。
-    async fn start(&self, ctx: ModuleContext, events: mpsc::Sender<InteropEvent>) -> Result<()>;
-    /// 关闭模块：撤回广播、关端口、断开所有连接。
-    async fn stop(&self);
-    /// 发送文件或文本，返回传输号；进度和结果走事件。
-    async fn send(&self, peer: &str, items: Vec<OutgoingItem>) -> Result<ExternalTransferId>;
-    async fn cancel(&self, transfer: ExternalTransferId);
-}
-
-pub struct ModuleContext {
-    pub device_name: String,
-    pub device_kind: PeerKind,
-    pub download_dir: PathBuf,
-    pub state_dir: PathBuf,   // interop/<协议>/
-}
-```
-
-### 5.3 接入 Node 和界面（定稿后实现）
-
-- `Device` 增加可选字段 `protocol`（缺省为 FreeDrop）和 `security`；外部设备的 `id` 用全局唯一键。
-  另一种做法是单独的 `external_devices_changed` 事件，由界面合并显示。**两种都可以，等 AirDrop 会话的方案。**
-- 雷达和列表：外部设备和 FreeDrop 设备在同一视图，头像角上画协议小徽标（LocalSend / Quick Share / 小米 / OPPO / 华为 / AirDrop），
-  弱认证的设备名旁边加一个小锁图标的变体（C 级为“需核对”，D 级为“未认证”）。
-- 传输记录沿用 `Transfer`，`peer_id` 用全局唯一键，增加 `protocol`。
-- 设置页新增“互通”一节：每个协议一个开关，附一句话说明它连到哪里、安全等级；小米多一个“登录小米账号”按钮。
+宿主侧（Node 把这些带进 `IncomingRequest`、发前端事件、界面显示）由 AirDrop 会话接。
 
 ---
 
 ## 6. 各协议
 
-### 6.1 LocalSend v2（**已实现**：发现、接收、发送；未测官方客户端）
+### 6.1 LocalSend v2（**已实现**：适配器、发现、接收、发送，回环测试通过；未测官方客户端）
 
 依据：官方公开的协议文档（`localsend/protocol` 的 README，v2.2）。按文档自行实现，未参考任何实现代码。
 
 - **发现：** UDP 组播 `224.0.0.167:53317`，JSON 报文（`alias`、`version`、`deviceModel`、`deviceType`、`fingerprint`、`port`、`protocol`、`download`、`announce`）。
   收到 `announce: true` 的报文后，用 `POST /api/localsend/v2/register` 回应对方（失败时退回组播应答）。
   FreeDrop 在报文里多带 `"freedrop": 1`。
+- **可见性：** “所有人”时才回应别人的发现报文、回答 `register`、接受 `prepare-upload`；“仅我的设备”时这些一律 403，
+  但仍记下别人报来的设备。打开发送面板（`set_browsing(true)`）时会主动广播一次，好让对方回应——这会让对方看到本机，
+  这是 LocalSend 发现方式决定的（`EXTERNAL-PROTOCOLS.md` 第 4.1 节也这样写）。
 - **传输：** 接收方开 HTTPS 服务，发送方 `prepare-upload` → 每个文件 `upload?sessionId&fileId&token` → 可 `cancel`。
   文本用 LocalSend 的惯例：`fileType: text/plain` 加 `preview` 字段放正文（不落盘）。
 - **加密与认证：**
@@ -184,17 +136,19 @@ pub struct ModuleContext {
   - 接收时：服务端**请求**客户端证书但不强制。对方给了证书（FreeDrop 对 FreeDrop 时会给），就用证书指纹认出对方、按 B 级处理；
     没给（官方 LocalSend 的行为以实测为准），只能凭 IP 对应到组播里见过的设备，按 D 级提示。
   - `prepare-upload` 里的 `token` 每个文件一个、随机 128 位；上传必须来自同一个 IP，否则 403。
-- **PIN：** 协议有可选 PIN。FreeDrop 接收时不设 PIN（改用确认框）；发送时对方要求 PIN（401），界面弹框让用户输入。
+- **PIN：** 协议有可选 PIN。FreeDrop 接收时不设 PIN（改用确认框）；发送时对方要求 PIN（401）目前报错“对方要求 PIN”，输入 PIN 的界面未做。
+- **失败处理：** 任何一个文件上传失败（大小不符、SHA-256 不符、对方取消、本机取消），整次接收作废，宿主删除未完成的文件。
 - **端口冲突：** 53317 是固定端口。本机已有官方 LocalSend 在跑时绑定会失败，设置页提示“本机已有 LocalSend 在运行”。
 - **不实现：** 下载 API（第 5 节，明文 HTTP）、HTTP 模式、逐 IP 扫描的“遗留发现”（会对整个网段发请求，默认不做；以后可以加成手动“扫描”按钮）。
 
-### 6.2 Google Quick Share（**已实现**：UKEY2、加密帧、mDNS 名字编码、接收与发送流程；未测真机）
+### 6.2 Google Quick Share（**已实现**：适配器、UKEY2、加密帧、mDNS 名字编码、接收与发送，回环测试通过；未测真机）
 
 依据：`adityatelange/quickshare-cli-py`（MIT，提交见 `licenses/`），其中的 `.proto` 文件来自 Google（Apache-2.0）。按它的结构用 Rust 重写。
 
 - **发现：** mDNS 服务类型 `_FC9F5ED42C8A._tcp`（`SHA-256("NearbySharing")` 前 6 字节）。实例名是 10 字节结构
   （版本/PCP、4 字符 endpoint id、服务 ID 哈希 3 字节、两个 0）的 URL 安全 Base64；TXT `n` 是 endpoint info（设备类型、随机盐和元数据键、设备名）。
-- **手机 → 电脑：** 手机经 mDNS 看到电脑，直接连电脑的 TCP 端口。电脑端只需要广播 mDNS，FreeDrop 现有能力即可。
+- **手机 → 电脑：** 手机经 mDNS 看到电脑，直接连电脑的 TCP 端口。电脑端只在“所有人”可见时注册 mDNS 服务；“仅我的设备”时撤回，连进来的连接直接断开。
+- **文本和链接：** 发送时 `http(s)` 链接标为 URL 类型，接收时 URL 类型交给宿主的 `IncomingSink::link`（只显示，不自动打开），其他文本走 `text`。
 - **电脑 → 手机：** 手机平时**不在 mDNS 上广播**，要靠 BLE 广告（服务 UUID `0xFE2C`）“叫醒”它，手机才开始广播。
   FreeDrop 已有 BLE 广播（Windows / Linux / Android），需要在 `freedrop-ble` 里加一种广告内容。**设计，未实现**。
 - **传输：** TCP，4 字节大端长度前缀 + protobuf。`ConnectionRequest` → UKEY2（ClientInit / ServerInit / ClientFinished）→
@@ -266,12 +220,12 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 
 ---
 
-## 8. 第一次接收的确认
+## 8. 接收确认
 
-- 外部设备第一次发来：确认框显示协议、设备名、型号、安全等级徽标；B 级显示对方指纹；C 级大字显示核对码；D 级显示橙色提示。
-- 选项“以后自动接收来自此设备”默认不勾。D 级设备勾选时再弹一次说明。
-- 已知外部设备记录在 `interop/known.json`：协议、键、名字、首次时间、指纹（B 级）、是否自动接收。设置页可以逐个删除。
-- B 级设备的指纹变了：不自动接收，确认框标红“此设备的证书变了”。
+- 外部设备每次发来都要确认（`EXTERNAL-PROTOCOLS.md` 第 7 节；限流、60 秒超时由宿主做）。确认框显示协议、设备名、型号、认证强度提示；
+  C 级大字显示核对码；D 级显示橙色提示。
+- 各适配器在 `interop/<协议>/known.json` 记下接收过的设备（键、名字、首次时间），只用来判断“同名换了证书”（`identity_changed`），
+  不用来自动接收。
 
 ---
 
@@ -304,7 +258,7 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | TakeruF/androp | GPL-3.0-only | 华为分享移植（计划） | `huawei/`；出处和版权写进 `NOTICE` |
 | zheznanohana/nekodrop | GPL-2.0-only | 只读文档做对照，**不使用其代码** | — |
 
-许可证文本在实际引入对应代码时放进 `licenses/`；`NOTICE` 同步更新。
+已引入代码的许可证文本在 `licenses/`，`NOTICE` 列出了出处；其余上游在实际引入时补上。
 
 ---
 
@@ -315,3 +269,19 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 2. 小米账号扫码登录：做到 6.3 时需要用户在 FreeDrop 里扫一次码。
 3. 防火墙：外部模块会监听 UDP 53317（LocalSend）、动态 TCP 端口（Quick Share、MTA、华为）、mDNS 和 CoAP。
    Windows 第一次打开某个模块会弹防火墙提示，需要用户放行（FreeDrop 不会自己改防火墙）。
+
+---
+
+## 12. 进度与未完成
+
+| 项 | 状态 |
+|----|------|
+| LocalSend 适配器 | 已实现，回环测试（双向、文件夹、文本、链接、拒绝、隐藏、取消清理、换证书、FreeDrop 标记）；未测官方客户端 |
+| Quick Share 适配器（局域网） | 已实现，回环测试（双向、文件夹、核对码一致、文本和链接、拒绝、隐藏、取消清理）；未测真机 |
+| Quick Share 电脑 → 手机的 BLE 叫醒（`0xFE2C` 广告） | 未做；要经 `freedrop-ble` 的广告调度（`EXTERNAL-PROTOCOLS.md` 第 9 节）。没有它，只能发给正打开着 Quick Share 的手机 |
+| 共享 mDNS 中心（`freedrop-net`） | 未做。Quick Share 目前自己开一个 `mdns-sd` 守护进程；做好后改用中心 |
+| 按地址隐藏已是 FreeDrop 的外部设备（第 4 节） | 未做，需要宿主侧 |
+| LocalSend 私钥在 Windows 上用 DPAPI 包裹 | 未做，现在是数据目录里的普通文件（其他平台 `0600` 也未做） |
+| LocalSend 发送时输入对方 PIN | 未做 |
+| 互传联盟 MTA、小米 Lyra、华为分享 | 只有设计（第 6.3–6.5 节） |
+| Node 接线、设置页开关、界面提示 | AirDrop 会话负责（`EXTERNAL-PROTOCOLS.md` 第 11 节） |

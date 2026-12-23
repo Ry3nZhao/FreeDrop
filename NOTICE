@@ -69,3 +69,30 @@ programs in the optional AirDrop component, each with its own license file; none
 into FreeDrop.
 网卡后端（GPL-2.0）和寄存器代理驱动（MIT）将作为独立程序放在可选的 AirDrop 组件里，各带许可文件，
 都不链接进 FreeDrop。
+
+-------------------------------------------------------------------------------------------
+Other vendors' sharing protocols (crates/freedrop-interop) / 与其他厂商分享协议互通
+-------------------------------------------------------------------------------------------
+
+quickshare-cli-py — Quick Share protocol flow (receive, send, UKEY2, SecureMessage, PIN)
+  Source:   https://github.com/adityatelange/quickshare-cli-py  (commit 891c73b88720587470cec602bfe5a9cc321ef25a)
+  License:  MIT, full text in licenses/quickshare-cli-py-MIT.txt
+  Copyright (c) 2026 Aditya Telange
+
+  crates/freedrop-interop/src/quickshare/ is a Rust rewrite following its structure.
+  crates/freedrop-interop/src/quickshare/ 参照其结构用 Rust 重写。
+
+Google Nearby protocol buffer definitions (via quickshare-cli-py)
+  License:  Apache-2.0, full text in licenses/google-nearby-Apache-2.0.txt
+  Copyright 2020 Google LLC
+
+  crates/freedrop-interop/src/quickshare/pb.rs restates those messages as Rust structures with
+  the same field numbers. pb.rs 用同样的字段号把这些消息写成 Rust 结构。
+
+LocalSend protocol (https://github.com/localsend/protocol, v2.2): implemented from the public
+specification; no LocalSend code used. 按公开协议文档实现，未使用 LocalSend 代码。
+
+Referenced only for the planned Xiaomi, MTA and Huawei adapters, no code copied yet / 仅参考，尚未引入代码:
+  - ZeroFormStudio/HyperClix (MIT), kmod-midori/CatShare (MIT), est/mtapy (GPL-3.0),
+    TakeruF/androp (GPL-3.0-only). Each will be listed here with its commit when code based on it
+    is added. See docs/INTEROP.md section 10.
