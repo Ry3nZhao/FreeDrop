@@ -10,6 +10,7 @@ members = [
     "crates/freedrop-ime",
     "crates/freedrop-keyboard",
     "crates/freedrop-ime-android",
+    "crates/freedrop-interop",
 ]
 exclude = ["apps"]
 

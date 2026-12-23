@@ -1,0 +1,42 @@
+[package]
+name = "freedrop-interop"
+description = "FreeDrop interoperability with other vendors' sharing protocols (LocalSend, Quick Share, ...)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["localsend", "quickshare"]
+localsend = []
+quickshare = []
+
+[dependencies]
+async-trait = "0.1"
+bytes = "1"
+data-encoding = "2.11"
+freedrop-core = { path = "../freedrop-core", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+http-body-util = "0.1"
+if-addrs = "0.15"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+socket2 = "0.6"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt", "sync", "time", "net", "fs", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }
