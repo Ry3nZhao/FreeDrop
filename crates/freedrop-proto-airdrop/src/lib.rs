@@ -71,10 +71,12 @@ impl AirDropConfig {
 }
 
 /// A receiver found by browsing.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Target {
     addr: SocketAddrV6,
     flags: u32,
+    /// Its certificate at `/Discover`; sends go to this one only.
+    pin: send::Pin,
 }
 
 struct Receiving {
@@ -174,13 +176,12 @@ impl Shared {
         addr: SocketAddrV6,
         flags: u32,
     ) -> io::Result<bool> {
-        let sender = send::sender(&self)?;
-        let Some(receiver) = sender.discover(addr).await? else {
+        let Some((receiver, pin)) = send::discover(addr).await? else {
             return Ok(false);
         };
         self.state()
             .targets
-            .insert(key.clone(), Target { addr, flags });
+            .insert(key.clone(), Target { addr, flags, pin });
         if let Some(host) = self.host() {
             host.peer_found(ExternalPeer {
                 protocol: ProtocolId::AirDrop,
@@ -413,9 +414,17 @@ impl ExternalProtocol for AirDrop {
             .state()
             .targets
             .get(peer)
-            .copied()
+            .cloned()
             .ok_or_else(|| Error::DeviceNotFound(peer.to_string()))?;
-        send::send(&self.shared, target.addr, target.flags, offer, ctl).await
+        send::send(
+            &self.shared,
+            target.addr,
+            target.flags,
+            target.pin,
+            offer,
+            ctl,
+        )
+        .await
     }
 
     async fn shutdown(&self) {

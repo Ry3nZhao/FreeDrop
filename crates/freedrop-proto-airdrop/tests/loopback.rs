@@ -208,3 +208,99 @@ async fn sends_to_an_airdrop_receiver() {
     assert_eq!(transfer.bytes_done, 100_000);
     node.shutdown().await;
 }
+
+/// An owly receiver that accepts everything; returns its address and the
+/// paths of whatever it received.
+async fn mac(
+    name: &str,
+    inbox: std::path::PathBuf,
+) -> (
+    SocketAddrV6,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<std::path::PathBuf>>,
+) {
+    std::fs::create_dir_all(&inbox).unwrap();
+    let mut config = receiver::Config::new(name);
+    config.model_name = "MacBookPro18,3".into();
+    let (mac, mut events) = Receiver::bind(
+        SocketAddrV6::new(Ipv6Addr::LOCALHOST, 0, 0, 0),
+        &Identity::generate().unwrap(),
+        Options::new(config, inbox),
+    )
+    .await
+    .unwrap();
+    let addr = mac.local_addr().unwrap();
+    tokio::spawn(mac.run());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            match event {
+                ReceiverEvent::Request(request) => request.accept(),
+                ReceiverEvent::Received { paths, .. } => {
+                    let _ = tx.send(paths);
+                }
+                _ => {}
+            }
+        }
+    });
+    (addr, rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receiver_swapped_after_listing_gets_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, airdrop) = start(dir.path()).await;
+    let (real, _real_rx) = mac("Bob's MacBook", dir.path().join("real")).await;
+    let (impostor, mut impostor_rx) = mac("Bob's MacBook", dir.path().join("impostor")).await;
+
+    // One address in front of both, like a name taken over on the link.
+    let target = Arc::new(std::sync::Mutex::new(real));
+    let proxy = tokio::net::TcpListener::bind(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 0, 0, 0))
+        .await
+        .unwrap();
+    let std::net::SocketAddr::V6(front) = proxy.local_addr().unwrap() else {
+        unreachable!()
+    };
+    {
+        let target = target.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut inbound, _) = proxy.accept().await.unwrap();
+                let to = *target.lock().unwrap();
+                tokio::spawn(async move {
+                    let mut outbound = tokio::net::TcpStream::connect(to).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                });
+            }
+        });
+    }
+
+    airdrop
+        .add_receiver(front, 0)
+        .await
+        .unwrap()
+        .expect("listed");
+    let device = node
+        .list_devices()
+        .into_iter()
+        .find(|d| d.protocol == ProtocolId::AirDrop)
+        .unwrap();
+    *target.lock().unwrap() = impostor;
+
+    let file = dir.path().join("secret.txt");
+    std::fs::write(&file, b"for Bob only").unwrap();
+    let id = node.send_files(device.id, vec![file]).await.unwrap();
+    let transfer = until(|| node.get_transfer(&id).filter(|t| t.state.is_final())).await;
+    assert_eq!(transfer.state, TransferState::Failed);
+    assert!(
+        transfer
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("certificate"),
+        "{:?}",
+        transfer.error
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(impostor_rx.try_recv().is_err());
+    node.shutdown().await;
+}
