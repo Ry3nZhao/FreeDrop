@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use freedrop_interop::localsend::{LocalSend, LocalSendConfig};
 use freedrop_interop::{
-    Decision, Error, ExternalTransferId, InteropEvent, ModuleContext, OutgoingItem, Outcome,
+    Decision, Error, ExternalTransferId, InteropEvent, ModuleContext, Outcome, OutgoingItem,
     PeerKind, SecurityLevel, ShareProtocol,
 };
 use tokio::sync::mpsc;
@@ -59,7 +59,11 @@ fn addr_of(node: &Node) -> SocketAddr {
 async fn finished(
     node: &mut Node,
     decision: Decision,
-) -> (ExternalTransferId, Outcome, Option<freedrop_interop::IncomingOffer>) {
+) -> (
+    ExternalTransferId,
+    Outcome,
+    Option<freedrop_interop::IncomingOffer>,
+) {
     let mut offer_seen = None;
     loop {
         let event = tokio::time::timeout(Duration::from_secs(20), node.events.recv())
@@ -124,8 +128,14 @@ async fn files_folders_and_text_go_both_ways() {
     };
     paths.sort();
     assert_eq!(std::fs::read(b.downloads.join("big.bin")).unwrap(), big);
-    assert_eq!(std::fs::read(b.downloads.join("album/one.jpg")).unwrap(), b"jpeg");
-    assert_eq!(std::fs::read(b.downloads.join("album/sub/two.txt")).unwrap(), b"two");
+    assert_eq!(
+        std::fs::read(b.downloads.join("album/one.jpg")).unwrap(),
+        b"jpeg"
+    );
+    assert_eq!(
+        std::fs::read(b.downloads.join("album/sub/two.txt")).unwrap(),
+        b"two"
+    );
     assert_eq!(std::fs::read(b.downloads.join("empty.dat")).unwrap(), b"");
     assert_eq!(paths.len(), 3, "{paths:?}");
     let (_, sent, _) = finished(&mut a, Decision::Decline).await;
@@ -150,7 +160,10 @@ async fn files_folders_and_text_go_both_ways() {
 
     // Second transfer from A: B knows A now.
     a.module
-        .send(&peer_b.key, vec![OutgoingItem::Path(src.join("album/one.jpg"))])
+        .send(
+            &peer_b.key,
+            vec![OutgoingItem::Path(src.join("album/one.jpg"))],
+        )
         .await
         .unwrap();
     let (_, outcome, offer) = finished(&mut b, Decision::Accept).await;
@@ -176,7 +189,12 @@ async fn declining_is_reported_to_the_sender() {
     assert_eq!(outcome, Outcome::Declined);
     let (_, sent, _) = finished(&mut a, Decision::Decline).await;
     assert_eq!(sent, Outcome::Declined);
-    assert!(std::fs::read_dir(&b.downloads).map(|d| d.count()).unwrap_or(0) == 0);
+    assert!(
+        std::fs::read_dir(&b.downloads)
+            .map(|d| d.count())
+            .unwrap_or(0)
+            == 0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

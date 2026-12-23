@@ -133,11 +133,17 @@ mod tests {
         let known = KnownPeers::load(&path);
         assert_eq!(known.check("AA", "Phone"), Contact::First);
         known.remember("AA", "Phone");
-        assert_eq!(known.check("AA", "Phone"), Contact::Known { auto_accept: false });
+        assert_eq!(
+            known.check("AA", "Phone"),
+            Contact::Known { auto_accept: false }
+        );
         assert_eq!(known.check("BB", "Phone"), Contact::KeyChanged);
         assert!(known.set_auto_accept("AA", true));
         let reloaded = KnownPeers::load(&path);
-        assert_eq!(reloaded.check("AA", "Phone"), Contact::Known { auto_accept: true });
+        assert_eq!(
+            reloaded.check("AA", "Phone"),
+            Contact::Known { auto_accept: true }
+        );
         reloaded.forget("AA");
         assert_eq!(reloaded.check("AA", "Phone"), Contact::First);
     }

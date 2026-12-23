@@ -113,7 +113,10 @@ pub(crate) async fn run(shared: Arc<Shared>, socket: UdpSocket) {
                 // Answer over HTTPS, pinned to the fingerprint just announced;
                 // fall back to a multicast answer (also how we answer devices
                 // in HTTP mode, which we never connect to).
-                let answered = https && super::client::register(&shared, addr, Some(&key)).await.is_ok();
+                let answered = https
+                    && super::client::register(&shared, addr, Some(&key))
+                        .await
+                        .is_ok();
                 if !answered {
                     multicast(&shared, &shared.self_info(Some(false))).await;
                 }

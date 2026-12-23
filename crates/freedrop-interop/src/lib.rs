@@ -177,12 +177,18 @@ impl ExternalTransferId {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Outcome {
     /// Received files, saved at these paths (empty for a sent transfer).
-    Done { paths: Vec<PathBuf> },
+    Done {
+        paths: Vec<PathBuf>,
+    },
     /// A text message was received.
-    Text { text: String },
+    Text {
+        text: String,
+    },
     Declined,
     Cancelled,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 }
 
 /// Everything a module reports.
@@ -198,6 +204,12 @@ pub enum InteropEvent {
         transfer: ExternalTransferId,
         offer: IncomingOffer,
         reply: oneshot::Sender<Decision>,
+    },
+    /// A code to show while sending, for the user to compare with the
+    /// receiver's screen (level C protocols).
+    VerificationCode {
+        transfer: ExternalTransferId,
+        code: String,
     },
     Progress {
         transfer: ExternalTransferId,
@@ -297,4 +309,24 @@ pub(crate) fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     getrandom::fill(&mut b).expect("system random number generator");
     data_encoding::HEXLOWER.encode(&b)
+}
+
+/// A MIME type from a file name's extension, for the receiver's icons.
+pub(crate) fn mime_for(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("heic") => "image/heic",
+        Some("mp4") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("mp3") => "audio/mpeg",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("apk") => "application/vnd.android.package-archive",
+        Some("txt") => "text/plain",
+        _ => "application/octet-stream",
+    }
 }

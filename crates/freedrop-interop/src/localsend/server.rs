@@ -177,7 +177,10 @@ fn percent_decode(s: &str) -> Option<String> {
 }
 
 async fn read_json<T: serde::de::DeserializeOwned>(req: Request<Incoming>) -> Option<T> {
-    let body = Limited::new(req.into_body(), MAX_JSON).collect().await.ok()?;
+    let body = Limited::new(req.into_body(), MAX_JSON)
+        .collect()
+        .await
+        .ok()?;
     serde_json::from_slice(&body.to_bytes()).ok()
 }
 
@@ -409,7 +412,9 @@ async fn upload(
                 if let Some(f) = files.get_mut(file_id) {
                     f.state = FileState::Done(path.clone());
                 }
-                files.values().all(|f| matches!(f.state, FileState::Done(_)))
+                files
+                    .values()
+                    .all(|f| matches!(f.state, FileState::Done(_)))
             };
             if !dto.file_name.contains(['/', '\\']) {
                 inbound.saved.lock().unwrap().push(path);
@@ -458,7 +463,9 @@ async fn receive_file(
                 return Err(StatusCode::CONFLICT);
             }
             let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
-            let Ok(data) = frame.into_data() else { continue };
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
             received += data.len() as u64;
             if received > dto.size {
                 return Err(StatusCode::BAD_REQUEST);
@@ -472,7 +479,9 @@ async fn receive_file(
         if received != dto.size {
             return Err(StatusCode::BAD_REQUEST);
         }
-        file.flush().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        file.flush()
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         if let Some(expected) = dto.sha256.as_deref().filter(|s| !s.is_empty()) {
             let actual = data_encoding::HEXLOWER.encode(&hasher.finalize());
             if !actual.eq_ignore_ascii_case(expected) {
@@ -521,7 +530,11 @@ fn finish_inbound(shared: &Shared, inbound: &Arc<Inbound>) {
     });
 }
 
-fn cancel(shared: &Arc<Shared>, remote: SocketAddr, req: Request<Incoming>) -> Response<Full<Bytes>> {
+fn cancel(
+    shared: &Arc<Shared>,
+    remote: SocketAddr,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
     let q = query(&req);
     let Some(session_id) = q.get("sessionId") else {
         return reply(StatusCode::BAD_REQUEST);

@@ -162,7 +162,11 @@ impl Shared {
             name: info.alias.clone(),
             model: info.device_model.clone(),
             kind: info.kind(),
-            security: if https { SecurityLevel::B } else { SecurityLevel::D },
+            security: if https {
+                SecurityLevel::B
+            } else {
+                SecurityLevel::D
+            },
             fingerprint: https.then(|| key.to_owned()),
             addrs: vec![addr],
             freedrop_marker: info.freedrop.is_some(),

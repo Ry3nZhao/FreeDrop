@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited, StreamBody};
 use hyper::body::Frame;
 use hyper::client::conn::http1::SendRequest;
-use futures_util::StreamExt;
 use hyper::header::{CONTENT_TYPE, HOST};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use super::model::{DeviceInfo, FileDto, PrepareUploadRequest, PrepareUploadResponse};
 use super::{Shared, tls};
 use crate::{
-    Error, ExternalPeer, ExternalTransferId, InteropEvent, OutgoingItem, Outcome, Result,
+    Error, ExternalPeer, ExternalTransferId, InteropEvent, Outcome, OutgoingItem, Result,
     random_hex,
 };
 
@@ -87,7 +87,12 @@ fn full(bytes: impl Into<Bytes>) -> Body {
 }
 
 impl Conn {
-    async fn post(&mut self, path_and_query: &str, body: Body, json: bool) -> Result<(StatusCode, Bytes)> {
+    async fn post(
+        &mut self,
+        path_and_query: &str,
+        body: Body,
+        json: bool,
+    ) -> Result<(StatusCode, Bytes)> {
         self.sender
             .ready()
             .await
@@ -124,7 +129,9 @@ pub(crate) async fn register(
 ) -> Result<ExternalPeer> {
     let (mut conn, pin) = connect(shared, addr, fingerprint).await?;
     let body = serde_json::to_vec(&shared.self_info(None)).expect("serialisable");
-    let (status, body) = conn.post("/api/localsend/v2/register", full(body), true).await?;
+    let (status, body) = conn
+        .post("/api/localsend/v2/register", full(body), true)
+        .await?;
     if !status.is_success() {
         return Err(Error::Protocol(format!("register answered {status}")));
     }
@@ -212,7 +219,7 @@ fn walk(path: &Path, name: &str, out: &mut Vec<OutFile>) -> Result<()> {
                 id: random_hex(8),
                 file_name: name.to_owned(),
                 size: meta.len(),
-                file_type: mime_for(name).into(),
+                file_type: crate::mime_for(name).into(),
                 sha256: None,
                 preview: None,
                 metadata: None,
@@ -221,26 +228,6 @@ fn walk(path: &Path, name: &str, out: &mut Vec<OutFile>) -> Result<()> {
         });
     }
     Ok(())
-}
-
-/// A MIME type from the extension, for the receiver's icons.
-fn mime_for(name: &str) -> &'static str {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("png") => "image/png",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("heic") => "image/heic",
-        Some("mp4") => "video/mp4",
-        Some("mov") => "video/quicktime",
-        Some("mp3") => "audio/mpeg",
-        Some("pdf") => "application/pdf",
-        Some("zip") => "application/zip",
-        Some("apk") => "application/vnd.android.package-archive",
-        Some("txt") => "text/plain",
-        _ => "application/octet-stream",
-    }
 }
 
 pub(crate) async fn send(
@@ -256,7 +243,9 @@ pub(crate) async fn send(
         .cloned()
         .ok_or_else(|| Error::UnknownPeer(peer.to_owned()))?;
     if !entry.info.is_https() {
-        return Err(Error::Unsupported("the device uses unencrypted HTTP".into()));
+        return Err(Error::Unsupported(
+            "the device uses unencrypted HTTP".into(),
+        ));
     }
     let files = expand(items)?;
     if files.is_empty() {
@@ -264,7 +253,11 @@ pub(crate) async fn send(
     }
     let transfer = ExternalTransferId::random();
     let token = shared.stop.child_token();
-    shared.outbound.lock().unwrap().insert(transfer, token.clone());
+    shared
+        .outbound
+        .lock()
+        .unwrap()
+        .insert(transfer, token.clone());
     let fingerprint = Shared::key_of(peer);
     tokio::spawn(async move {
         let result = tokio::select! {
@@ -321,7 +314,9 @@ async fn run_send(
         StatusCode::FORBIDDEN => return Err(Error::Declined),
         StatusCode::UNAUTHORIZED => return Err(Error::PinRequired),
         StatusCode::CONFLICT => {
-            return Err(Error::Protocol("the receiver is busy with another transfer".into()));
+            return Err(Error::Protocol(
+                "the receiver is busy with another transfer".into(),
+            ));
         }
         other => return Err(Error::Protocol(format!("the receiver answered {other}"))),
     }
@@ -450,7 +445,10 @@ mod tests {
 
     #[test]
     fn query_encoding() {
-        assert_eq!(encode_query(&[("a", "x y"), ("b", "你")]), "a=x%20y&b=%E4%BD%A0");
+        assert_eq!(
+            encode_query(&[("a", "x y"), ("b", "你")]),
+            "a=x%20y&b=%E4%BD%A0"
+        );
     }
 
     #[test]
