@@ -57,11 +57,19 @@ winawdl — radio_link pipe protocol (radio/radio_link.h, version 3)
   FreeDrop's AWDL service can talk to separately running user-mode radio processes.
   crates/freedrop-radio-link 按该协议定义用 Rust 实现，用于和独立运行的用户态网卡进程通信。
 
+owly — owly-airdrop crate (AirDrop protocol core and driver)
+  Source:   https://github.com/t4t5/owly  (commit b611c3024924cf9fa20a048dfeaaafd3ce1e39c2)
+  License:  MIT, full text in licenses/owly-MIT.txt
+  Copyright (c) 2026 T4T5
+
+  A Cargo dependency of crates/freedrop-proto-airdrop, pinned to that commit; not modified.
+  crates/freedrop-proto-airdrop 的 Cargo 依赖，固定到上述提交，未修改。
+
 Referenced only, no code copied / 仅参考，未复制代码:
   - zheznanohana/nekodrop (GPL-2.0): architecture, card list, driver signing approach
   - seemoo-lab/opendrop, seemoo-lab/owl (GPL-3.0): AirDrop and AWDL protocol behaviour
-  - t4t5/owly (MIT): card list for Linux; its owly-awdl / owly-airdrop crates are planned
-    dependencies and will be listed here when added
+  - t4t5/owly (MIT): card list for Linux; owly-awdl and owly-radio are planned dependencies
+    of the AWDL service and will be listed above when added
   - Linux ath12k (GPL-2.0): parameters quoted in docs/WCN7850-FEASIBILITY.md
 
 The Wi-Fi radio back ends (GPL-2.0) and the register-proxy driver (MIT) will ship as separate

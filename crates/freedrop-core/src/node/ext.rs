@@ -105,6 +105,33 @@ impl ExternalHost for Host {
     }
 }
 
+/// Marks a waiting incoming transfer cancelled if its offer is dropped
+/// before the user answered.
+struct Abandoned {
+    inner: Arc<Inner>,
+    id: TransferId,
+    armed: bool,
+}
+
+impl Abandoned {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Abandoned {
+    fn drop(&mut self) {
+        if self.armed {
+            self.inner.update_transfer(&self.id, |transfer| {
+                if !transfer.state.is_final() {
+                    transfer.state = TransferState::Cancelled;
+                    transfer.error = Some("the sender withdrew the offer".into());
+                }
+            });
+        }
+    }
+}
+
 /// Decrements the pending count of a peer when an offer stops waiting.
 struct PendingGuard {
     inner: Arc<Inner>,
@@ -424,12 +451,20 @@ impl Inner {
             identity_changed: request.identity_changed,
         }));
 
+        // The adapter may drop this future (the sender gave up): the
+        // transfer must not stay waiting.
+        let abandoned = Abandoned {
+            inner: self.clone(),
+            id,
+            armed: true,
+        };
         let accepted = tokio::select! {
             decision = decision_rx => decision.unwrap_or(false),
             _ = tokio::time::sleep(DECISION_TIMEOUT) => false,
             _ = cancel.cancelled() => false,
             _ = self.shutdown.cancelled() => false,
         };
+        abandoned.disarm();
         if !accepted {
             self.update_transfer(&id, |transfer| {
                 if !transfer.state.is_final() {
