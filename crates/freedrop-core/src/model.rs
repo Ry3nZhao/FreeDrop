@@ -227,6 +227,10 @@ pub struct Transfer {
     /// The protocol of the transfer; omitted for FreeDrop's own.
     #[serde(default, skip_serializing_if = "ProtocolId::is_freedrop")]
     pub protocol: ProtocolId,
+    /// Outgoing transfers over external protocols that show a code on both
+    /// screens (`PeerAuth::CompareCode`): the code to compare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_code: Option<String>,
 }
 
 fn is_zero(value: &u64) -> bool {

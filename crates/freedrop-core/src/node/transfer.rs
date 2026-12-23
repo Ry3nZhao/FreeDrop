@@ -780,6 +780,7 @@ impl Inner {
             resumed_bytes: 0,
             resumable: false,
             protocol: ProtocolId::FreeDrop,
+            verification_code: None,
             direct: false,
         };
         let cancel = CancellationToken::new();
@@ -1099,6 +1100,7 @@ pub(crate) async fn receive(
         resumable: false,
         direct: inner.over_link(&session.conn),
         protocol: ProtocolId::FreeDrop,
+        verification_code: None,
     };
     let cancel = CancellationToken::new();
     let (decision_tx, decision_rx) = oneshot::channel();

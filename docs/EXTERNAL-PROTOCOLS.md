@@ -52,6 +52,9 @@ pub struct Device {
     /// 这台设备在这个协议下能收什么。FreeDrop 设备不填（全都能）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<PeerCaps>,
+    /// 协议能证明到什么程度（第 7.1 节）。FreeDrop 设备不填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<PeerAuth>,
 }
 
 pub struct PeerCaps {
@@ -170,6 +173,7 @@ pub struct ExternalPeer {
     pub kind: DeviceKind,
     pub model: Option<String>,
     pub caps: PeerCaps,
+    pub auth: PeerAuth,
 }
 
 pub struct ExternalIncoming {
@@ -235,9 +239,10 @@ GPL-2.0-only 的代码（例如 nekodrop 自己写的协议实现）不能链接
 | | `cancel` | `transfer` 或 `request` | 取消 |
 | | `shutdown` | — | `shutdown` |
 | 工作进程 → 宿主 | `ready` | `worker_api`、`protocol`、`caps` | — |
-| | `peer` / `peer_lost` | `ExternalPeer` 的字段 / `key` | `peer_found` / `peer_lost` |
+| | `peer` / `peer_lost` | `ExternalPeer` 的字段（含 `auth`）/ `key` | `peer_found` / `peer_lost` |
 | | `state` | `ProtocolState` | `state` |
-| | `incoming` | `request`（工作进程生成的 ID）、`ExternalIncoming` 的字段 | `incoming` |
+| | `incoming` | `request`（工作进程生成的 ID）、`ExternalIncoming` 的字段（含 `auth`、`verification_code`、`identity_changed`） | `incoming` |
+| | `verification_code` | `transfer`、`code` | `TransferCtl::verification_code` |
 | | `progress` | `transfer` 或 `request`、`bytes` | 进度 |
 | | `received` | `request`、`files`（相对 `staging_dir` 的路径）、`texts`、`links` | `IncomingSink::finish` |
 | | `result` | `transfer` 或 `request`、`outcome`（`done`/`declined`/`cancelled`/`failed`）、`reason` | 结束 |
@@ -249,7 +254,14 @@ GPL-2.0-only 的代码（例如 nekodrop 自己写的协议实现）不能链接
 
 ## 7. 安全规则（所有协议必须遵守）
 
-1. 外部设备的 `trust` 只会是 `Stranger`，以后可以有 `Known`（“以前收发过”），**永远不会是 `Mine`**。
+   以后可以有 `Known`（“以前收发过”），**永远不会是 `Mine`**。
+0. **认证强度（`PeerAuth`）：** `Verified`（证书链到可信根）、`Pinned`（首次接触后钉住密钥）、`CompareCode`（两边显示短码让用户比对）、
+   `None`（任何人都能冒充）。适配器按协议实际做到的如实填，拿不准就填 `None`（默认值）。
+   - 界面对 `CompareCode` 和 `None` 给出明确警告；`CompareCode` 的来件和发送都把比对码显示出来。
+   - 判断用 `PeerAuth::warns()`，不要靠枚举的大小顺序。
+   - `identity_changed`（同名设备换了密钥）时，确认框醒目提示，并且这次不允许“总是接受”。
+   - 即使是 `Verified`，外部设备也仍然是陌生人，下面各条照样适用。
+1. 外部设备的 `trust` 只会是 `Stranger`。
 2. **不自动接受**外部来件，不管设置里对“我的设备”怎么配。以后如果加“总是接受这台设备”，也只能按协议给出的、可验证的身份
    （例如 LocalSend 的证书指纹），不能按名字和型号（winawdl 的 README 也写明了按名字接受会被同名设备利用）。
 3. 外部设备不参与剪贴板同步、配对、组同步、Wi‑Fi Direct 凭据交接、蓝牙引见。
@@ -299,7 +311,7 @@ FreeDrop 的可见性（“仅我的设备” / “所有人（10 分钟）”�
 ## 12. 变更记录
 
 - 2026-12-23：初版（AirDrop 会话）。
-- 2026-12-23（interop 会话，分支 `claude/interop-protocols-e30443`，待 AirDrop 会话确认）：加认证强度和比对码，全部是新增字段。
+- 2026-12-23（interop 会话，分支 `claude/interop-protocols-e30443`，提交 c430d17；AirDrop 会话已确认）：加认证强度和比对码，全部是新增字段。
   - `external.rs`：新枚举 `PeerAuth { Verified, Pinned, CompareCode, None }`（对应 `docs/INTEROP.md` 第 3 节的 A/B/C/D）；
     `ExternalPeer.auth`；`ExternalIncoming.auth`、`verification_code: Option<String>`、`identity_changed: bool`；
     `TransferCtl::verification_code(&self, code)`（默认空实现，发送方显示比对码用）。
@@ -309,3 +321,9 @@ FreeDrop 的可见性（“仅我的设备” / “所有人（10 分钟）”�
     任务要求界面对弱认证协议（`CompareCode`、`None`）给出明确警告。AirDrop 不带联系人时可填 `None`。
   - 还没做（宿主侧，AirDrop 会话）：`Node` 把 `ExternalIncoming` 的这三项带进 `IncomingRequest`；`TransferCtl::verification_code`
     发一个事件给前端；前端显示警告、比对码和“身份已变化”。
+- 2026-12-24（AirDrop 会话）：确认上一条，原样收进 `claude/native-airdrop-93fca1`（cherry-pick 为 39b3348），并补充：
+  - `PeerAuth::warns()`：`CompareCode`、`None` 为真，界面据此警告，不靠枚举顺序；
+  - 发送方的比对码放进 `Transfer.verification_code`（空时不序列化），宿主收到 `TransferCtl::verification_code` 后更新它并发 `TransferUpdated`，
+    前端不用新增事件；
+  - 工作进程协议（第 6 节）加上 `auth`、`verification_code`、`identity_changed` 字段和 `verification_code` 消息；
+  - 第 7 节加第 0 条（认证强度的用法）。AirDrop“所有人”模式填 `None`：发送时钉住接收方证书只防中途换人，不算 `Pinned`。
