@@ -20,7 +20,7 @@ Class       = WinAwdlRadio
 ClassGuid   = {42c93386-3172-4834-9a73-d5dbe38443f8}
 Provider    = %Provider%
 CatalogFile = freedrop_regproxy.cat
-DriverVer   = 12/24/2026,0.1.0.0
+DriverVer   = 12/20/2026,0.1.0.0
 PnpLockdown = 1
 
 [ClassInstall32]
