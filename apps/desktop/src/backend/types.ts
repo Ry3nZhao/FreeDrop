@@ -82,6 +82,23 @@ export interface Transfer {
   resumable?: boolean
   /** optional extension: runs over a direct link (Wi-Fi Direct) instead of a shared network */
   direct?: boolean
+  /** optional extension: another vendor's protocol carries this transfer */
+  protocol?: Protocol
+  /** optional extension: code both screens show; the users compare it before accepting */
+  verificationCode?: string
+  /** optional extension, incoming only: a known name now comes with a different key */
+  identityChanged?: boolean
+  /** optional extension, incoming only: the protocol does not prove who the sender is */
+  unverified?: boolean
+}
+
+/** Health of one external protocol (`protocols_changed`). */
+export interface ProtocolStatus {
+  protocol: Protocol
+  state: 'off' | 'unavailable' | 'starting' | 'ready' | 'degraded'
+  reason?: string
+  /** strangers can currently find this device over the protocol */
+  discoverable: boolean
 }
 
 export type VisibilityMode = 'off' | 'mine' | 'everyone'
@@ -262,6 +279,8 @@ export interface BackendEvents {
   pairing_state: PairingState
   /** Not in the first contract draft: lets the tray / core change visibility and tell the UI. */
   visibility_changed: VisibilityState
+  /** External protocols (AirDrop, LocalSend, ...) started, stopped or changed health. */
+  protocols_changed: ProtocolStatus[]
   /** Android: something was shared into the app (fetch it with android.takeShare). */
   android_share: undefined
   /** Android: permissions / Shizuku / background state may have changed. */

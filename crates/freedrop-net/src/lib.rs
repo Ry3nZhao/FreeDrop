@@ -45,6 +45,9 @@ pub struct NetConfig {
     /// Backends that set up a network between devices that share none
     /// (Wi-Fi Direct). Supplied by the application; none by default.
     pub links: Vec<Arc<dyn freedrop_core::backend::Link>>,
+    /// Other vendors' protocols (AirDrop, LocalSend, ...). Supplied by the
+    /// application; none by default.
+    pub external: Vec<Arc<dyn freedrop_core::external::ExternalProtocol>>,
 }
 
 impl std::fmt::Debug for NetConfig {
@@ -63,6 +66,14 @@ impl std::fmt::Debug for NetConfig {
                     .map(|link| link.name())
                     .collect::<Vec<_>>(),
             )
+            .field(
+                "external",
+                &self
+                    .external
+                    .iter()
+                    .map(|protocol| protocol.id().as_str())
+                    .collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -76,6 +87,7 @@ impl Default for NetConfig {
             ble_control: freedrop_ble::BleControl::default(),
             mdns: true,
             links: Vec::new(),
+            external: Vec::new(),
         }
     }
 }
@@ -112,6 +124,7 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
             transports: vec![transport],
             introducers,
             links: net.links.clone(),
+            external: net.external.clone(),
         },
     )
     .await

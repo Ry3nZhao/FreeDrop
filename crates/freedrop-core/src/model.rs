@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::external::{PeerAuth, PeerCaps, ProtocolId};
+use crate::external::{PeerAuth, PeerCaps, ProtocolId, ProtocolStatus};
 use crate::id::{DeviceId, TransferId};
 
 /// Platform family of a device, used for icons.
@@ -322,6 +322,8 @@ pub enum Event {
     IncomingRequest(IncomingRequest),
     PairingState(PairingState),
     VisibilityChanged(VisibilityState),
+    /// The state of an external protocol changed (`docs/EXTERNAL-PROTOCOLS.md`).
+    ProtocolsChanged(Vec<ProtocolStatus>),
 }
 
 #[cfg(test)]

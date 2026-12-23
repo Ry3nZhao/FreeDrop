@@ -327,3 +327,18 @@ FreeDrop 的可见性（“仅我的设备” / “所有人（10 分钟）”�
     前端不用新增事件；
   - 工作进程协议（第 6 节）加上 `auth`、`verification_code`、`identity_changed` 字段和 `verification_code` 消息；
   - 第 7 节加第 0 条（认证强度的用法）。AirDrop“所有人”模式填 `None`：发送时钉住接收方证书只防中途换人，不算 `Pinned`。
+- 2026-12-24（AirDrop 会话）：宿主侧接好，代码在 `crates/freedrop-core/src/node/ext.rs`，用假适配器测过（`crates/freedrop-core/tests/external.rs`）。
+  - 接入：`Backends.external: Vec<Arc<dyn ExternalProtocol>>`；`freedrop_net::NetConfig.external` 原样传进去，默认空。
+    `Node::start` 逐个 `start`，失败的协议记为 `Unavailable`，不影响节点启动。
+  - 新事件 `Event::ProtocolsChanged(Vec<ProtocolStatus>)`（第 3.3 节），新方法 `Node::protocol_statuses()`、`Node::set_browsing(on)`。
+    桌面端转成 `protocols_changed` 事件。
+  - 可见性：`set_visibility` 和定时器里都会同步 `Presence`，只在变化时调用适配器的 `set_presence`。“所有人”到期后自动变 `Hidden`。
+  - 列表：外部设备排在 FreeDrop 设备后面，按协议、名字排序；丢失 30 秒后才移除。
+  - 发送：`send_files`、`send_text`、`resend_transfer` 遇到外部设备 ID 时交给适配器。对端不收文件夹（`caps.folders` 为假）时，宿主先展开成文件
+    （最多 1000 个，不跟随链接）。单个 http(s) 链接且对端 `caps.links` 时作为 `Link` 发。`send_open_files`（安卓无路径文件）暂不支持外部协议。
+  - 接收：只在“所有人”可见时受理，发送方必须先 `peer_found` 报过；每个对端同时最多 1 个、总共最多 3 个等待中的请求；60 秒不答视为拒绝。
+    提示里的 `peer.auth` 用本次请求的 `auth` 覆盖（可能比发现时弱）。缩略图只收 64 KiB 以内的 JPEG 或 PNG。
+  - 写盘（`IncomingSink`）：顶层名字用 `reserve_unique` 占位，不覆盖已有文件；子路径走 `PathMapper` 和 `safe_join`；
+    数据先写 `.freedrop-part`，`finish` 时改名；写入量超过声明的总大小就报错；`fail` 或适配器中途丢掉 sink 时删掉已写和已占位的内容。
+  - 前端：传输带 `protocol`、`verificationCode`，请求另带 `identityChanged`、`unverified`（即 `auth.warns()`）。
+    接收卡片显示“经 AirDrop”、弱认证提示、醒目的“身份已变化”警告和比对码；发送方等待时头像下显示比对码。

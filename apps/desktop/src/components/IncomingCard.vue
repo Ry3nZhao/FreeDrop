@@ -29,6 +29,8 @@ const isText = computed(() => items.value.length > 0 && items.value.every((i) =>
 const total = computed(() => items.value.reduce((n, i) => n + i.size, 0))
 const visibleItems = computed(() => items.value.slice(0, 3))
 const hasThumb = computed(() => !!shown.value?.thumbnail)
+/** Another vendor's protocol: say which, and warn where it proves nothing about the sender. */
+const via = computed(() => (shown.value?.protocol ? t(`protocol.${shown.value.protocol}`) : ''))
 
 function respond(accept: boolean) {
   const id = app.currentIncoming.value?.id
@@ -44,9 +46,16 @@ function respond(accept: boolean) {
         <div class="who-text">
           <h2 class="ellipsis">{{ t('incoming.title', { name: sender }) }}</h2>
           <p class="muted">
-            {{ isText ? t('incoming.text') : t('incoming.summary', items.length) }}<template v-if="!isText"> · {{ formatBytes(total) }}</template>
+            {{ isText ? t('incoming.text') : t('incoming.summary', items.length) }}<template v-if="!isText"> · {{ formatBytes(total) }}</template><template v-if="via"> · {{ t('incoming.via', { protocol: via }) }}</template>
           </p>
         </div>
+      </div>
+
+      <p v-if="shown.identityChanged" class="warn strong" role="alert">{{ t('incoming.identityChanged', { name: sender }) }}</p>
+      <p v-else-if="shown.unverified" class="warn">{{ t('incoming.unverified') }}</p>
+      <div v-if="shown.verificationCode" class="code">
+        <span class="faint">{{ t('incoming.compareCode') }}</span>
+        <strong>{{ shown.verificationCode }}</strong>
       </div>
 
       <div v-if="hasThumb" class="preview"><img :src="shown.thumbnail" alt="" /></div>
@@ -94,6 +103,31 @@ function respond(accept: boolean) {
 }
 .who p {
   font-size: 12.5px;
+}
+.warn {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--r-l);
+  border: var(--stroke) solid var(--warn, var(--line));
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.warn.strong {
+  color: var(--bad, var(--ink));
+  border-color: var(--bad, var(--line));
+  font-weight: 600;
+}
+.code {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.code strong {
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
 }
 .preview {
   border-radius: var(--r-l);

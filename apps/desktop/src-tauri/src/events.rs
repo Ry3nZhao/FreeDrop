@@ -1,5 +1,5 @@
 //! Forwards the core's event stream to the UI as the four contract events (plus
-//! `visibility_changed`), keeps the tray in sync and raises system notifications while the
+//! `visibility_changed` and `protocols_changed`), keeps the tray in sync and raises system notifications while the
 //! window is not in front.
 
 use freedrop_core::{Event, IncomingRequest, Node, Transfer};
@@ -44,11 +44,9 @@ fn handle(app: &AppHandle, event: Event) {
             let _ = app.emit("transfer_updated", model::transfer(&t, None, None));
             notify_received(app, &t);
         }
-        Event::IncomingRequest(IncomingRequest { transfer, text_preview, thumbnail, .. }) => {
-            let _ = app.emit(
-                "incoming_request",
-                model::transfer(&transfer, text_preview.as_deref(), thumbnail.as_ref()),
-            );
+        Event::IncomingRequest(request) => {
+            let _ = app.emit("incoming_request", model::incoming(&request));
+            let IncomingRequest { transfer, .. } = request;
             notify_request(app, &transfer);
         }
         Event::PairingState(state) => {
@@ -58,6 +56,9 @@ fn handle(app: &AppHandle, event: Event) {
             #[cfg(desktop)]
             tray::sync_visibility(app, state.mode);
             let _ = app.emit("visibility_changed", model::visibility(&state));
+        }
+        Event::ProtocolsChanged(statuses) => {
+            let _ = app.emit("protocols_changed", model::protocols(&statuses));
         }
     }
 }
