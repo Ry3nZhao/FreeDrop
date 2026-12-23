@@ -347,7 +347,7 @@ AirDrop“所有人”模式按协议设计做不到“确认身份”，所以�
 | `crates/freedrop-radio-link/` | `radio_link` v3 的 Rust 编解码和管道客户端，带假网卡测试 | 已实现，未接真网卡 |
 | `crates/freedrop-proto-airdrop/` | AirDrop 适配器：接收用 `owly-airdrop` 的无 IO 协议核心、自己的连接循环，写盘走宿主的 `IncomingSink`；发送用 `owly-airdrop` 的发送驱动；`awdl0` 上的 mDNS 注册和浏览 | 已实现，含目标绑定；回环测试通过（节点 ↔ owly 的收发两端、中途换设备）；未上真机 |
 | `crates/freedrop-airdropd/` | Windows 服务：网卡目录（和寄存器代理 INF 由测试保持一致）、租约和 90 秒空闲归还、控制管道（JSON Lines，ACL 限本机交互用户，拒绝远程）、接管前记下原厂驱动和备份 Wi‑Fi 配置、归还（原厂 INF 重绑，失败就删设备重扫）、启动时归还上次遗留的接管、睡眠前归还；网卡进程放进 Job 对象、只连自己子进程开的管道、停时先发 `quit`；`owly-awdl` 节点跑在 `radio_link` 和 `awdl0`（Wintun）之间；`awdl0` 出口过滤主机自己的组播（LLMNR、SSDP、MLD、带计算机名的 mDNS），AWDL 主机名用随机地址不用计算机名 | 已实现。测试 17 个（Windows 和 Linux）：租约、空闲归还、遗留接管、网卡进程崩溃、控制管道会话、两个 AWDL 节点经 `radio_link` 互相发现并收发 IPv6 包、出口过滤。真机上只跑过只读的 `freedrop-airdropd devices`（开发机：认出 WCN7850 并拒绝）；接管、Wintun、网卡进程都**没有在真卡上跑过** |
-| `radios/` | 网卡程序（GPL-2.0）：`manifest.json` 固定 nekodrop 的提交，`build.ps1` 克隆该提交、跑它自己的取依赖和构建脚本、改名为 `freedrop-radio-*.exe`，收集固件、许可证和 `SOURCES.txt`（GPL-2.0 第 3 条的源码位置）。寄存器代理 DLL（MIT）同样从这里构建 | 脚本写好；CI 的 `stage` 任务手动触发，还没有跑通过 |
+| `radios/` | 网卡程序（GPL-2.0）：`manifest.json` 固定 nekodrop 的提交，`build.ps1` 克隆该提交、跑它自己的取依赖和构建脚本、改名为 `freedrop-radio-*.exe`，收集固件、许可证和 `SOURCES.txt`（GPL-2.0 第 3 条的源码位置）。寄存器代理 DLL（MIT）同样从这里构建 | CI 的 `stage` 任务（手动触发，或提交说明带 `[radios]`）已跑通：6 个网卡程序、寄存器代理、固件、许可证、两个驱动包的 `.cat`（未签名）、`wintun.dll` 和安装脚本，共 74 个文件，作为构建产物 `freedrop-airdrop-stage` 保留 14 天 |
 | `installer/airdrop/` | `install.ps1`（检测网卡→复制→本机证书签名并删私钥→驱动进驱动库不绑定→服务→防火墙，失败整体回滚）、`uninstall.ps1`、`restore.ps1` + `restore.cmd`（第 7 节）、`stage.ps1`（拼装安装来源）、两个 INF（寄存器代理、WinUSB，Provider 都是 `FreeDrop`）。都支持 `-DryRun` | 在开发机上只跑过 `-DryRun`（不需要管理员，不写任何东西）；CI 跑 PSScriptAnalyzer 和三个脚本的 `-DryRun`。外层 MSI 包装还没做；证书一步等用户决定（6.3） |
 
 ## 11. 出处登记
