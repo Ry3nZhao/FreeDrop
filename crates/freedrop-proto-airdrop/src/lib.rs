@@ -34,8 +34,9 @@ use owly_airdrop::proto::mdns::{BrowseEvent, RECEIVER_FLAGS, SUPPORTS_URL, Servi
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-/// The port AirDrop receivers usually listen on.
-pub const DEFAULT_PORT: u16 = 8770;
+/// The port to receive on. Apple's own receivers use 8770; like nekodrop,
+/// FreeDrop stays off it (`docs/AIRDROP.md` section 6.2, firewall rule).
+pub const DEFAULT_PORT: u16 = 8771;
 /// The interface `freedrop-airdropd` creates.
 pub const AWDL_INTERFACE: &str = "awdl0";
 
