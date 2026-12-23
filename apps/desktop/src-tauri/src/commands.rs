@@ -8,10 +8,11 @@
 //!             send_files, send_text, respond_incoming, cancel_transfer, resend_transfer, reveal_transfer,
 //!             get_visibility, set_visibility, pairing_start, pairing_join, pairing_cancel,
 //!             get_settings, set_settings, set_ui_locale, get_clipboard_status,
+//!             get_protocols, set_protocol, set_browsing,
 //!             get_platform, get_system_theme, android_call,
 //!             ime_get_config, ime_set_config, ime_clear_learned
 //!   events:   devices_changed, transfer_updated, incoming_request, pairing_state,
-//!             visibility_changed          (emitted by events.rs)
+//!             visibility_changed, protocols_changed  (emitted by events.rs)
 
 use std::path::PathBuf;
 
@@ -453,4 +454,38 @@ pub fn ime_clear_learned() -> CmdResult<()> {
     }
     #[cfg(not(target_os = "android"))]
     Err(CmdError::new("invalid_state", "only available on Android"))
+}
+
+// ---------------------------------------------------------------------------- other vendors' protocols
+
+/// One entry per protocol this build can speak with (empty where none is wired up, e.g. Android).
+/// Changes arrive through `protocols_changed`.
+#[tauri::command]
+pub fn get_protocols(state: State<'_, AppState>) -> Value {
+    model::protocols(&state.node.protocol_statuses())
+}
+
+/// The switch of one protocol in settings: starts or stops it now and remembers the choice.
+#[tauri::command]
+pub async fn set_protocol(state: State<'_, AppState>, protocol: String, enabled: bool) -> CmdResult<Value> {
+    let id: freedrop_core::external::ProtocolId = serde_json::from_value(Value::String(protocol.clone()))
+        .map_err(|_| Error::InvalidInput(format!("unknown protocol {protocol}")))?;
+    let switch = state
+        .protocols
+        .iter()
+        .find(|p| freedrop_core::external::ExternalProtocol::id(p.as_ref()) == id)
+        .cloned()
+        .ok_or_else(|| Error::InvalidInput(format!("{protocol} is not available here")))?;
+    state.prefs.lock().unwrap().protocols.insert(id, enabled);
+    state.save_prefs().map_err(Error::Io)?;
+    switch.set_enabled(enabled).await;
+    Ok(model::protocols(&state.node.protocol_statuses()))
+}
+
+/// The send sheet opened or closed: protocols that only look for devices while it is open
+/// (LocalSend announces itself, AirDrop browses) start or stop.
+#[tauri::command]
+pub async fn set_browsing(state: State<'_, AppState>, on: bool) -> CmdResult<()> {
+    state.node.set_browsing(on).await;
+    Ok(())
 }

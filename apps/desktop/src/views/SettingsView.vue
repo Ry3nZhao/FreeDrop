@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { BleMode, ClipboardStatus, LanguageSetting } from '../backend'
+import type { BleMode, ClipboardStatus, LanguageSetting, ProtocolStatus } from '../backend'
 import AndroidSetup from '../components/AndroidSetup.vue'
 import KeyboardSheet from '../components/KeyboardSheet.vue'
 import Toggle from '../components/Toggle.vue'
@@ -11,7 +11,7 @@ import { useApp } from '../stores/app'
 import { relativeTime } from '../utils/format'
 
 const app = useApp()
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 
 const name = ref(app.settings.value?.deviceName ?? '')
 watch(() => app.settings.value?.deviceName, (v) => (name.value = v ?? ''))
@@ -107,6 +107,22 @@ const imeLabel = computed(() => {
   return s === 'default' ? t('ime.statusDefault') : s === 'enabled' ? t('ime.statusEnabled') : t('ime.statusOff')
 })
 
+/** One line under a protocol's switch: its state as the core reports it. */
+function protocolLine(p: ProtocolStatus) {
+  switch (p.state) {
+    case 'off':
+      return { tone: '', text: t('interop.state.off') }
+    case 'starting':
+      return { tone: '', text: t('interop.state.starting') }
+    case 'ready':
+      return { tone: 'ok', text: p.discoverable ? t('interop.state.readyVisible') : t('interop.state.ready') }
+    case 'degraded':
+      return { tone: 'warn', text: t('interop.state.degraded', { reason: p.reason ?? '?' }) }
+    case 'unavailable':
+      return { tone: 'warn', text: t('interop.state.unavailable', { reason: p.reason ?? '?' }) }
+  }
+}
+
 const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.value.enabled && app.myDevices.value.length === 0)
 </script>
 
@@ -197,6 +213,27 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
             <option :value="60">{{ t('settings.bleExpirySeconds', { n: 60 }) }}</option>
             <option :value="0">{{ t('settings.bleExpiryNever') }}</option>
           </select>
+        </div>
+      </section>
+    </template>
+
+    <template v-if="app.protocols.value.length">
+      <h2 class="section-title">{{ t('interop.section') }}</h2>
+      <section class="card group rows">
+        <div v-for="p in app.protocols.value" :key="p.protocol" class="item">
+          <div class="grow">
+            <span class="label">{{ t(`protocol.${p.protocol}`) }}</span>
+            <span v-if="te(`interop.desc.${p.protocol}`)" class="hint faint">{{ t(`interop.desc.${p.protocol}`) }}</span>
+            <span class="hint state" :class="protocolLine(p).tone"><i class="dot" />{{ protocolLine(p).text }}</span>
+          </div>
+          <Toggle
+            :model-value="p.state !== 'off'"
+            :label="t(`protocol.${p.protocol}`)"
+            @update:model-value="app.setProtocol(p.protocol, $event)"
+          />
+        </div>
+        <div class="item">
+          <span class="hint faint">{{ t('interop.hint') }}</span>
         </div>
       </section>
     </template>

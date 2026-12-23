@@ -197,6 +197,22 @@ export default {
     autoCap: '英文句首自动大写',
     credits: '词库：雾凇拼音（rime-ice），GPL-3.0。',
   },
+  interop: {
+    section: '其他互传应用',
+    hint: '与没有装 FreeDrop 的设备互传。默认全部关闭。经这些协议找到的设备会带着协议名出现在雷达上；只有你设为“所有人可见”时，它们才能发给你。',
+    desc: {
+      localsend: '装了 LocalSend 的手机和电脑。加密传输；首次传输后按证书认出对方。',
+      quickshare: '安卓手机的“快速分享”（Quick Share）。加密传输，但对方是谁只能靠核对两边屏幕上的 4 位数字。只能发给正打开快速分享的手机。',
+    },
+    state: {
+      off: '已关闭',
+      starting: '正在启动…',
+      ready: '已开启',
+      readyVisible: '已开启，附近所有人可见',
+      degraded: '已开启，有限制：{reason}',
+      unavailable: '不可用：{reason}',
+    },
+  },
   settings: {
     title: '设置',
     general: '通用',

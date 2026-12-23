@@ -12,6 +12,8 @@ import {
   type PairingState,
   type PendingShare,
   type Platform,
+  type Protocol,
+  type ProtocolStatus,
   type Settings,
   type SystemTheme,
   type Transfer,
@@ -190,6 +192,12 @@ export class MockBackend implements Backend {
   private peers: DemoPeer[]
   private transfers: Transfer[] = []
   private visibility: VisibilityState = { mode: 'mine', expiresAt: null }
+  /** Other vendors' protocols, all off like in the real app. */
+  private protocols: ProtocolStatus[] = (['localsend', 'quickshare'] as Protocol[]).map((protocol) => ({
+    protocol,
+    state: 'off',
+    discoverable: false,
+  }))
   private visibilityTimer: ReturnType<typeof setTimeout> | null = null
   private pairing: PairingState = { phase: 'idle' }
   private pairingTimers: ReturnType<typeof setTimeout>[] = []
@@ -643,6 +651,26 @@ export class MockBackend implements Backend {
       lastSyncAt: this.clipboardLastSync ?? undefined,
       maxBytes: 16 * 1024 * 1024,
     }
+  }
+
+  async getProtocols() {
+    return this.protocols.map((p) => ({ ...p }))
+  }
+
+  async setProtocol(protocol: Protocol, enabled: boolean) {
+    this.protocols = this.protocols.map((p) => {
+      if (p.protocol !== protocol) return p
+      if (!enabled) return { protocol, state: 'off', discoverable: false }
+      return protocol === 'quickshare'
+        ? { protocol, state: 'degraded', reason: 'phones are found only while their Quick Share is open', discoverable: this.visibility.mode === 'everyone' }
+        : { protocol, state: 'ready', discoverable: this.visibility.mode === 'everyone' }
+    })
+    this.emit('protocols_changed', await this.getProtocols())
+    return this.getProtocols()
+  }
+
+  async setBrowsing() {
+    /* the demo peers are always there */
   }
 
   async setUiLocale() {

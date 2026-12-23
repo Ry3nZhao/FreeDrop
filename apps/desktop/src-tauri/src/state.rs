@@ -1,8 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use freedrop_core::Node;
+use freedrop_core::external::ProtocolId;
+use freedrop_interop::switch::Switchable;
 use serde::{Deserialize, Serialize};
 
 /// Preferences the core library does not know about (it only stores device name, download
@@ -20,11 +22,15 @@ pub struct UiPrefs {
     /// Seconds of silence after which a device seen over Bluetooth is dropped; 0 = never.
     #[serde(default)]
     pub ble_expiry: Option<u32>,
+    /// Other vendors' protocols the user switched on (LocalSend, Quick Share, ...). Absent means
+    /// off: every one of them is off until the user turns it on (`docs/INTEROP.md` section 1).
+    #[serde(default)]
+    pub protocols: BTreeMap<ProtocolId, bool>,
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { language: "auto".into(), tray_hint_shown: false, ble: None, ble_expiry: None }
+        Self { language: "auto".into(), tray_hint_shown: false, ble: None, ble_expiry: None, protocols: BTreeMap::new() }
     }
 }
 
@@ -37,6 +43,8 @@ pub struct AppState {
     /// Transfers we already raised a "received" notification for (desktop; Android notifies natively).
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub notified: Mutex<HashSet<String>>,
+    /// The switches in front of the other vendors' protocols handed to the node (desktop).
+    pub protocols: Vec<Arc<Switchable>>,
 }
 
 impl AppState {
@@ -48,6 +56,7 @@ impl AppState {
             prefs: Mutex::new(prefs),
             locale: Mutex::new("en".into()),
             notified: Mutex::new(HashSet::new()),
+            protocols: Vec::new(),
         }
     }
 

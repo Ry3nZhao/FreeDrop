@@ -276,12 +276,13 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 
 | 项 | 状态 |
 |----|------|
-| LocalSend 适配器 | 已实现，回环测试（双向、文件夹、文本、链接、拒绝、隐藏、取消清理、换证书、FreeDrop 标记）；未测官方客户端 |
-| Quick Share 适配器（局域网） | 已实现，回环测试（双向、文件夹、核对码一致、文本和链接、拒绝、隐藏、取消清理）；未测真机 |
+| LocalSend 适配器 | 已实现，回环测试（双向、文件夹、文本、链接、拒绝、隐藏、取消清理、换证书、FreeDrop 标记），也在真实 `Node` 里测过（`tests/node.rs`）；未测官方客户端 |
+| Quick Share 适配器（局域网） | 已实现，回环测试（双向、文件夹、核对码一致、文本和链接、拒绝、隐藏、取消清理），也在真实 `Node` 里测过；未测真机 |
 | Quick Share 电脑 → 手机的 BLE 叫醒（`0xFE2C` 广告） | 未做；要经 `freedrop-ble` 的广告调度（`EXTERNAL-PROTOCOLS.md` 第 9 节）。没有它，只能发给正打开着 Quick Share 的手机 |
-| 共享 mDNS 中心（`freedrop-net` 的 `MdnsHub`） | 已实现：一个响应器，同一服务类型只浏览一次、分发给所有订阅者，晚来的订阅者先收到已解析的实例。`NetConfig.mdns_hub` 让 FreeDrop 自己的发现用它，`QuickShare::with_hub` 让 Quick Share 用它。宿主（Node 接线）要建一个 hub 同时交给两边，这一步归 AirDrop 会话。没有真实网络上的测试（真起响应器会触发 Windows 防火墙提示） |
+| 共享 mDNS 中心（`freedrop-net` 的 `MdnsHub`） | 已实现：一个响应器，同一服务类型只浏览一次、分发给所有订阅者，晚来的订阅者先收到已解析的实例。`NetConfig.mdns_hub` 让 FreeDrop 自己的发现用它，`QuickShare::with_hub` 让 Quick Share 用它。桌面端和 CLI 已经这样接好。没有真实网络上的测试（真起响应器会触发 Windows 防火墙提示） |
 | 按地址隐藏已是 FreeDrop 的外部设备（第 4 节） | 未做，需要宿主侧 |
 | LocalSend 私钥在 Windows 上用 DPAPI 包裹 | 未做，现在是数据目录里的普通文件（其他平台 `0600` 也未做） |
 | LocalSend 发送时输入对方 PIN | 未做 |
 | 互传联盟 MTA、小米 Lyra、华为分享 | 只有设计（第 6.3–6.5 节） |
-| Node 接线、设置页开关、界面提示 | AirDrop 会话负责（`EXTERNAL-PROTOCOLS.md` 第 11 节） |
+| Node 宿主侧、来件提示和协议标记 | AirDrop 会话已做（`EXTERNAL-PROTOCOLS.md` 第 12 节） |
+| 应用接线（开关） | 已做。`freedrop_interop::switch::Switchable` 包住每个适配器：关着时报 `Off`，在设置里打开或关闭时当场建起或停掉真正的适配器，不用重启节点；关掉时它找到的设备一并报丢失。`standard_modules` 建出 LocalSend 和 Quick Share 两个开关。桌面端：`ui.json` 的 `protocols`（`ProtocolId → bool`，缺省为关），设置页“其他互传应用”一节每个协议一个开关和状态行（来自 `get_protocols` 和 `protocols_changed`），雷达页在屏且窗口可见时 `set_browsing(true)`。CLI：`--with localsend,quickshare`，`devices`、`send`、`send-text` 期间浏览，发送方打印比对码。安卓端暂不接（`android.rs` 起节点时不带外部协议） |

@@ -29,6 +29,7 @@ pub mod known;
 pub mod localsend;
 #[cfg(feature = "quickshare")]
 pub mod quickshare;
+pub mod switch;
 
 /// What every adapter is built with.
 #[derive(Clone, Debug)]

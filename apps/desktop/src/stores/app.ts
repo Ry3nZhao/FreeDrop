@@ -7,6 +7,8 @@ import type {
   PairingState,
   PendingShare,
   Platform,
+  Protocol,
+  ProtocolStatus,
   SafeInsets,
   Settings,
   Transfer,
@@ -47,6 +49,8 @@ function createApp(backend: Backend) {
   const transfers = ref<Transfer[]>([])
   const visibility = ref<VisibilityState>({ mode: 'mine', expiresAt: null })
   const settings = ref<Settings | null>(null)
+  /** Other vendors' protocols this build can speak (settings page); empty where there are none. */
+  const protocols = ref<ProtocolStatus[]>([])
   const pairing = ref<PairingState>({ phase: 'idle' })
   const ready = ref(false)
   const now = ref(Date.now())
@@ -270,6 +274,7 @@ function createApp(backend: Backend) {
     backend.on('incoming_request', onIncoming)
     backend.on('pairing_state', (s) => (pairing.value = s))
     backend.on('visibility_changed', (v) => (visibility.value = v))
+    backend.on('protocols_changed', (p) => (protocols.value = p))
 
     platform.value = await backend.getPlatform().catch(() => 'web' as Platform)
     document.documentElement.dataset.platform = platform.value
@@ -285,6 +290,7 @@ function createApp(backend: Backend) {
     self.value = s
     settings.value = st
     visibility.value = vis
+    void backend.getProtocols().then((p) => (protocols.value = p)).catch(() => {})
     // Transfers already finished when we start must not flash on the avatars.
     for (const t of tr) if (!isActive(t)) finishedAt[t.id] = 0
     transfers.value = tr
@@ -302,10 +308,26 @@ function createApp(backend: Backend) {
     })
   }
 
+  async function setProtocol(protocol: Protocol, enabled: boolean) {
+    try {
+      protocols.value = await backend.setProtocol(protocol, enabled)
+    } catch (e) {
+      notify(describeError(e))
+    }
+  }
+
+  /** The radar is on screen (and the window visible): look for devices over protocols that only do so meanwhile. */
+  let browsing = false
+  function setBrowsing(on: boolean) {
+    if (on === browsing) return
+    browsing = on
+    void backend.setBrowsing(on).catch(() => {})
+  }
+
   return {
     backend,
     // state
-    self, devices, myDevices, transfers, visibility, settings, pairing, ready, now,
+    self, devices, myDevices, transfers, visibility, settings, protocols, pairing, ready, now,
     platform, isAndroid, share, androidStatus, openPage,
     incomingQueue, receiveToasts, infoToasts, drag,
     // derived
@@ -314,7 +336,7 @@ function createApp(backend: Backend) {
     // actions
     init, notify, dismissInfo, dismissReceiveToast,
     sendFiles, sendText, respondIncoming, cancelTransfer, resendTransfer, revealTransfer,
-    setVisibility, updateSettings,
+    setVisibility, updateSettings, setProtocol, setBrowsing,
     pairingStart, pairingJoin, pairingCancel, removeDevice,
     refreshAndroid, androidAction, sendShare,
   }

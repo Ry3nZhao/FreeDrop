@@ -12,6 +12,8 @@ import type {
   ImeConfig,
   PendingShare,
   Platform,
+  Protocol,
+  ProtocolStatus,
   SafeInsets,
   Settings,
   SystemTheme,
@@ -78,6 +80,11 @@ export class TauriBackend implements Backend {
   setSettings = (patch: Partial<Settings>) => invoke<Settings>('set_settings', { patch })
 
   getClipboardStatus = () => invoke<ClipboardStatus>('get_clipboard_status')
+
+  getProtocols = () => invoke<ProtocolStatus[]>('get_protocols')
+  setProtocol = (protocol: Protocol, enabled: boolean) =>
+    invoke<ProtocolStatus[]>('set_protocol', { protocol, enabled })
+  setBrowsing = (on: boolean) => invoke<void>('set_browsing', { on })
 
   setUiLocale = (locale: string) => invoke<void>('set_ui_locale', { locale })
 

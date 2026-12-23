@@ -65,6 +65,16 @@ struct Global {
     /// share no network with this one (experimental; Windows can only host).
     #[arg(long, global = true, env = "FREEDROP_LINK")]
     link: bool,
+    /// Also speak another vendor's protocol with devices that have no
+    /// FreeDrop (all off by default; repeat or separate with commas).
+    #[arg(
+        long = "with",
+        global = true,
+        value_name = "PROTOCOL",
+        value_delimiter = ',',
+        value_parser = ["localsend", "quickshare"]
+    )]
+    with: Vec<String>,
     /// More log output on stderr (-v info, -vv debug, -vvv trace).
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -275,12 +285,35 @@ fn profile_config(global: &Global) -> ProfileConfig {
 }
 
 async fn start_node(global: &Global) -> Result<Node> {
+    // Other vendors' protocols share one mDNS responder with FreeDrop's own discovery.
+    let hub = if global.no_mdns {
+        None
+    } else {
+        Some(freedrop_net::MdnsHub::new().context("cannot start mDNS")?)
+    };
+    let data_dir = match &global.data_dir {
+        Some(dir) => dir.clone(),
+        None => freedrop_core::Profile::default_data_dir()?,
+    };
+    let external = if global.with.is_empty() {
+        Vec::new()
+    } else {
+        freedrop_interop::switch::standard_modules(&data_dir, hub.clone(), |p| {
+            global.with.iter().any(|w| w == p.as_str())
+        })
+        .into_iter()
+        .filter(|p| p.enabled())
+        .map(|p| p as _)
+        .collect()
+    };
     freedrop_net::start_node(
         profile_config(global),
         NetConfig {
             port: global.port,
             ble: global.ble,
             mdns: !global.no_mdns,
+            mdns_hub: hub,
+            external,
             links: if global.link {
                 freedrop_link::platform_link().into_iter().collect()
             } else {
@@ -370,6 +403,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         Command::Devices { wait, json } => {
             let node = start_node(&global).await?;
+            node.set_browsing(true).await;
             tokio::time::sleep(Duration::from_secs(wait)).await;
             let devices = node.list_devices();
             if json {
@@ -412,6 +446,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             timeout,
         } => {
             let node = start_node(&global).await?;
+            node.set_browsing(true).await;
             let target = wait_for_device(&node, &device, Duration::from_secs(timeout)).await?;
             let mut events = node.subscribe();
             let id = node.send_files(target.id, paths).await?;
@@ -429,6 +464,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             timeout,
         } => {
             let node = start_node(&global).await?;
+            node.set_browsing(true).await;
             let target = wait_for_device(&node, &device, Duration::from_secs(timeout)).await?;
             let mut events = node.subscribe();
             let id = node.send_text(target.id, text).await?;
@@ -550,6 +586,7 @@ async fn follow_transfer(
     id: freedrop_core::TransferId,
 ) -> ExitCode {
     let mut last_print = std::time::Instant::now() - Duration::from_secs(10);
+    let mut code_shown = false;
     loop {
         let transfer = tokio::select! {
             _ = tokio::signal::ctrl_c() => {
@@ -566,6 +603,13 @@ async fn follow_transfer(
                 Err(_) => return ExitCode::FAILURE,
             }
         };
+        // Quick Share: the receiver shows the same code; the user compares them.
+        if let Some(code) = &transfer.verification_code
+            && !code_shown
+        {
+            println!("verification code {code}: check that the other screen shows the same");
+            code_shown = true;
+        }
         let is_final = transfer.state.is_final();
         if is_final || last_print.elapsed() >= Duration::from_secs(1) {
             print_transfer_line(&transfer);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { EVERYONE_DURATION_MS, type Device } from '../backend'
 import DeviceAvatar from '../components/DeviceAvatar.vue'
@@ -30,6 +30,20 @@ const shareSummary = computed(() => {
   if (s.files.length === 1) return s.files[0]!.name
   if (s.files.length > 1) return t('share.files', { count: s.files.length })
   return s.text ? t('share.text', { text: s.text.replace(/\s+/g, ' ').slice(0, 60) }) : null
+})
+
+// Protocols that only look for devices while someone is choosing one (LocalSend announces itself,
+// AirDrop browses) do so while this page is on screen and the window is visible.
+function syncBrowsing() {
+  app.setBrowsing(document.visibilityState === 'visible')
+}
+onMounted(() => {
+  syncBrowsing()
+  document.addEventListener('visibilitychange', syncBrowsing)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', syncBrowsing)
+  app.setBrowsing(false)
 })
 
 function activate(d: Device) {

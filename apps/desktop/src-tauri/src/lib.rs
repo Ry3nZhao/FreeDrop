@@ -50,7 +50,14 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     // Bluetooth LE discovery is always part of the node where a backend exists; whether it does
     // anything is the user's setting, applied through the switch `ble::init` returns.
     let window_open = !std::env::args().any(|a| a == "--minimized");
-    let ble_control = ble::init(&state::load_prefs(&data_dir), false, window_open);
+    let prefs = state::load_prefs(&data_dir);
+    let ble_control = ble::init(&prefs, false, window_open);
+    // Other vendors' protocols, each behind its switch in settings (all off by default). One mDNS
+    // responder serves FreeDrop's own discovery and Quick Share.
+    let hub = freedrop_net::MdnsHub::new().map_err(|e| e.to_string())?;
+    let protocols = freedrop_interop::switch::standard_modules(&data_dir, Some(hub.clone()), |p| {
+        prefs.protocols.get(&p).copied().unwrap_or(false)
+    });
     let node = tauri::async_runtime::block_on(freedrop_net::start_node(
         profile,
         NetConfig {
@@ -60,6 +67,8 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
             // Only used for devices seen over Bluetooth that share no network with this one, and
             // only hosts when such a device asks (and would be let in).
             links: freedrop_link::platform_link().into_iter().collect(),
+            mdns_hub: Some(hub),
+            external: protocols.iter().map(|p| p.clone() as _).collect(),
             ..NetConfig::default()
         },
     ))
@@ -78,7 +87,9 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     // recorded in the status (with a reason) instead of failing startup.
     let clipboard = tauri::async_runtime::block_on(async { freedrop_clipboard::start_system_clipboard(&node) });
     eprintln!("freedrop: clipboard {:?} backend={:?} reason={:?}", clipboard.state, clipboard.backend, clipboard.reason);
-    Ok(AppState::new(node, data_dir))
+    let mut state = AppState::new(node, data_dir);
+    state.protocols = protocols;
+    Ok(state)
 }
 
 /// Android: the application class already started the node (it must also run while no
@@ -158,6 +169,9 @@ pub fn run() {
             commands::set_settings,
             commands::set_ui_locale,
             commands::get_clipboard_status,
+            commands::get_protocols,
+            commands::set_protocol,
+            commands::set_browsing,
             commands::get_platform,
             commands::get_system_theme,
             commands::android_call,

@@ -951,6 +951,7 @@ dependencies = [
  "freedrop-ble",
  "freedrop-clipboard",
  "freedrop-core",
+ "freedrop-interop",
  "freedrop-link",
  "freedrop-net",
  "serde_json",

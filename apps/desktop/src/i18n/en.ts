@@ -199,6 +199,22 @@ const en: typeof zh = {
     autoCap: 'Capitalise English sentences',
     credits: 'Dictionary: rime-ice, GPL-3.0.',
   },
+  interop: {
+    section: 'Other sharing apps',
+    hint: 'Exchange files with devices that do not have FreeDrop. All off by default. Devices found this way show on the radar with the app\'s name, and can send to you only while you are visible to everyone.',
+    desc: {
+      localsend: 'Phones and computers with the LocalSend app. Encrypted; a device is recognised by its certificate from the first transfer on.',
+      quickshare: 'Android phones (Quick Share). Encrypted, but who is sending is only proven by comparing the 4-digit code on both screens. Sends only reach a phone that has Quick Share open.',
+    },
+    state: {
+      off: 'Off',
+      starting: 'Starting…',
+      ready: 'On',
+      readyVisible: 'On, visible to everyone nearby',
+      degraded: 'On, limited: {reason}',
+      unavailable: 'Not available: {reason}',
+    },
+  },
   settings: {
     title: 'Settings',
     general: 'General',
