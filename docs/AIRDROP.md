@@ -241,6 +241,9 @@ AirDrop“所有人”模式按协议设计做不到“确认身份”，所以�
 1. **加密：满足。** 只走 TLS，没有任何明文回落；TLS 握手失败就失败，不重试明文。TLS 只允许 1.2（ECDHE + AEAD）和 1.3。
 2. **目标绑定：** 发送时把 `/Discover` 那一步看到的接收方证书公钥钉住，`/Ask` 和 `/Upload` 的连接必须是同一把公钥，
    防止中途换成另一台同名设备（nekodrop #507 修过同类问题）。
+   **现状（2026-12-24）：还没做。** `owly-airdrop` 的发送驱动对每个连接都接受任意证书，连接器也不对外开放；
+   要做到这一条，得在 `freedrop-proto-airdrop` 里照它的样子自己写发送循环（协议核心 `proto::sender` 是公开的），
+   换上一个只认指定公钥的证书校验器。上真机前补上。
 3. **身份认证：做不到，作为明示的例外。** 只在用户主动打开“所有人（10 分钟）”时接收；发送需要用户在雷达上亲手选设备。
    外部设备一律 `Stranger`，不自动接受，不参与剪贴板、配对、组同步（`EXTERNAL-PROTOCOLS.md` 第 7 节）。
    确认框和记录里注明“通过 AirDrop，对方身份未经验证”。
@@ -264,9 +267,9 @@ AirDrop“所有人”模式按协议设计做不到“确认身份”，所以�
 
 | 位置 | 内容 | 状态 |
 |------|------|------|
-| `crates/freedrop-core/src/external.rs` | 外部协议接口和模型（`EXTERNAL-PROTOCOLS.md`） | 开始实现 |
-| `crates/freedrop-radio-link/` | `radio_link` v3 的 Rust 编解码和管道客户端，带假网卡测试 | 开始实现 |
-| `crates/freedrop-proto-airdrop/` | AirDrop 适配器：`owly-airdrop` + 目标绑定 + 接 `ExternalProtocol` | 待做 |
+| `crates/freedrop-core/src/external.rs`、`node/ext.rs` | 外部协议接口、模型和宿主侧（`EXTERNAL-PROTOCOLS.md`） | 已实现，有假适配器测试 |
+| `crates/freedrop-radio-link/` | `radio_link` v3 的 Rust 编解码和管道客户端，带假网卡测试 | 已实现，未接真网卡 |
+| `crates/freedrop-proto-airdrop/` | AirDrop 适配器：接收用 `owly-airdrop` 的无 IO 协议核心、自己的连接循环，写盘走宿主的 `IncomingSink`；发送用 `owly-airdrop` 的发送驱动；`awdl0` 上的 mDNS 注册和浏览 | 已实现，回环测试通过（节点 ↔ owly 的收发两端）；目标绑定待做；未上真机 |
 | `crates/freedrop-airdropd/` | 服务：网卡目录、接管/归还、`owly-awdl` 节点、Wintun / `owly-radio`、控制管道 | 待做 |
 | `radios/` | 网卡后端和寄存器代理的源码，固定到上游提交，各带 `LICENSE`；单独用 CMake + MSVC + WDK 构建，不进 Cargo 工作区 | 待做 |
 | `installer/airdrop/` | AirDrop 组件安装包、还原脚本、卸载脚本 | 待做 |

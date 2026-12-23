@@ -368,6 +368,39 @@ async fn one_waiting_offer_per_peer() {
     node.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_offer_is_cancelled() {
+    let (node, fake, _dir) = start().await;
+    let host = fake.host();
+    host.peer_found(iphone("k1"));
+    node.set_visibility(Visibility::Everyone);
+
+    let mut events = node.subscribe();
+    let pending = {
+        let host = host.clone();
+        tokio::spawn(async move {
+            host.incoming(offer("k1", vec![file_item("a", 1)])).await;
+        })
+    };
+    let id = loop {
+        if let Ok(Event::IncomingRequest(request)) = events.recv().await {
+            break request.transfer.id;
+        }
+    };
+    // The sender went away: the adapter drops the request.
+    pending.abort();
+    until(|| node.get_transfer(&id).unwrap().state == TransferState::Cancelled).await;
+    // And the peer may ask again.
+    let asked = answer_next(&node, false);
+    assert!(
+        host.incoming(offer("k1", vec![file_item("b", 1)]))
+            .await
+            .is_none()
+    );
+    asked.await.unwrap();
+    node.shutdown().await;
+}
+
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
