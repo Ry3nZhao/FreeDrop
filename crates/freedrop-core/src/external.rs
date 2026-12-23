@@ -112,8 +112,9 @@ impl PeerCaps {
     };
 }
 
-/// How far a protocol proves who the peer is (`docs/INTEROP.md` section 3).
-/// Ordered from strongest to weakest. The UI warns from `Pinned` down.
+/// How far a protocol proves who the peer is (`docs/INTEROP.md` section 3,
+/// `docs/EXTERNAL-PROTOCOLS.md` section 7). Listed from strongest to weakest;
+/// use [`PeerAuth::warns`] rather than comparing variants.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -132,6 +133,13 @@ pub enum PeerAuth {
     /// pose as this peer.
     #[default]
     None,
+}
+
+impl PeerAuth {
+    /// The UI must warn that anyone in range could be this peer.
+    pub fn warns(self) -> bool {
+        matches!(self, PeerAuth::CompareCode | PeerAuth::None)
+    }
 }
 
 /// The synthetic [`DeviceId`] of an external peer.
@@ -537,6 +545,15 @@ mod tests {
         assert_eq!(json["caps"]["folders"], false);
         assert_eq!(json["caps"]["links"], true);
         assert_eq!(json["auth"], "pinned");
+    }
+
+    #[test]
+    fn weak_authentication_warns() {
+        assert!(!PeerAuth::Verified.warns());
+        assert!(!PeerAuth::Pinned.warns());
+        assert!(PeerAuth::CompareCode.warns());
+        assert!(PeerAuth::None.warns());
+        assert_eq!(PeerAuth::default(), PeerAuth::None);
     }
 
     #[test]

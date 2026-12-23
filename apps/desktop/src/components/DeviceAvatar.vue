@@ -45,7 +45,8 @@ const caption = computed(() => {
   if (props.dropTarget) return t('nearby.dropHere')
   if (tr) {
     switch (tr.state) {
-      case 'waiting': return t('status.waiting')
+      case 'waiting':
+        return tr.verificationCode ? t('status.compareCode', { code: tr.verificationCode }) : t('status.waiting')
       case 'transferring': return `${percent.value}%`
       case 'done': return t(tr.direction === 'send' ? 'status.sent' : 'status.received')
       case 'declined': return t('status.declined')

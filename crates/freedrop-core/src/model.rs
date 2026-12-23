@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::external::{PeerAuth, PeerCaps, ProtocolId};
+use crate::external::{PeerAuth, PeerCaps, ProtocolId, ProtocolStatus};
 use crate::id::{DeviceId, TransferId};
 
 /// Platform family of a device, used for icons.
@@ -227,6 +227,10 @@ pub struct Transfer {
     /// The protocol of the transfer; omitted for FreeDrop's own.
     #[serde(default, skip_serializing_if = "ProtocolId::is_freedrop")]
     pub protocol: ProtocolId,
+    /// Outgoing transfers over external protocols that show a code on both
+    /// screens (`PeerAuth::CompareCode`): the code to compare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_code: Option<String>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -318,6 +322,8 @@ pub enum Event {
     IncomingRequest(IncomingRequest),
     PairingState(PairingState),
     VisibilityChanged(VisibilityState),
+    /// The state of an external protocol changed (`docs/EXTERNAL-PROTOCOLS.md`).
+    ProtocolsChanged(Vec<ProtocolStatus>),
 }
 
 #[cfg(test)]

@@ -47,6 +47,7 @@ export default {
   },
   status: {
     waiting: '等对方接受',
+    compareCode: '核对码 {code}',
     transferring: '传输中',
     sent: '已送达',
     received: '已收到',
@@ -81,6 +82,10 @@ export default {
     accept: '接收',
     decline: '拒绝',
     queue: '还有 {count} 个请求',
+    via: '经 {protocol}',
+    unverified: '这个协议无法证明发送者是谁，只接收你预期的内容。',
+    identityChanged: '这不是之前见过的“{name}”：名字相同，设备密钥不同。除非确定，请拒绝。',
+    compareCode: '请确认对方屏幕上显示同一个核对码',
   },
   toast: {
     receiving: '正在从 {name} 接收',

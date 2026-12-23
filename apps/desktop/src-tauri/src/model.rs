@@ -41,6 +41,18 @@ pub struct UiTransfer {
     resumable: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     direct: bool,
+    /// Set for transfers over another vendor's protocol (`airdrop`, `localsend`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protocol: Option<&'static str>,
+    /// Code both screens show, to compare before accepting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification_code: Option<String>,
+    /// Incoming only: the sender uses a known name with a different key.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    identity_changed: bool,
+    /// Incoming only: the protocol does not prove who the sender is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unverified: bool,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -106,7 +118,26 @@ pub fn transfer(t: &core::Transfer, text: Option<&str>, thumbnail: Option<&core:
         resumed_bytes: t.resumed_bytes,
         resumable: t.resumable,
         direct: t.direct,
+        protocol: (!t.protocol.is_freedrop()).then(|| t.protocol.as_str()),
+        verification_code: t.verification_code.clone(),
+        identity_changed: false,
+        unverified: false,
     }
+}
+
+/// An incoming request, with the warnings the prompt has to show.
+pub fn incoming(r: &core::IncomingRequest) -> UiTransfer {
+    let mut ui = transfer(&r.transfer, r.text_preview.as_deref(), r.thumbnail.as_ref());
+    ui.identity_changed = r.identity_changed;
+    ui.unverified = r.peer.auth.is_some_and(|auth| auth.warns());
+    if ui.verification_code.is_none() {
+        ui.verification_code = r.verification_code.clone();
+    }
+    ui
+}
+
+pub fn protocols(statuses: &[core::external::ProtocolStatus]) -> Value {
+    serde_json::to_value(statuses).unwrap_or(Value::Null)
 }
 
 pub fn visibility(v: &core::VisibilityState) -> Value {

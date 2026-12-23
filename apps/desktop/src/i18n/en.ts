@@ -49,6 +49,7 @@ const en: typeof zh = {
   },
   status: {
     waiting: 'Waiting',
+    compareCode: 'Code {code}',
     transferring: 'Transferring',
     sent: 'Delivered',
     received: 'Received',
@@ -83,6 +84,10 @@ const en: typeof zh = {
     accept: 'Accept',
     decline: 'Decline',
     queue: '{count} more request waiting | {count} more requests waiting',
+    via: 'over {protocol}',
+    unverified: 'This protocol cannot prove who is sending. Accept only what you expect.',
+    identityChanged: 'Not the {name} seen before: same name, different device key. Decline unless you are sure.',
+    compareCode: 'Check that the sender shows the same code',
   },
   toast: {
     receiving: 'Receiving from {name}',

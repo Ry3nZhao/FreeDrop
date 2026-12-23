@@ -168,6 +168,15 @@ impl Shell {
             Event::VisibilityChanged(state) => {
                 println!("[visibility] {}", describe_visibility(&state));
             }
+            Event::ProtocolsChanged(statuses) => {
+                for status in statuses {
+                    println!(
+                        "[protocol] {}: {:?}",
+                        status.protocol.as_str(),
+                        status.state
+                    );
+                }
+            }
         }
     }
 
@@ -181,6 +190,12 @@ impl Shell {
             trust_label(request.peer.trust),
             describe_items(transfer)
         );
+        if request.identity_changed {
+            println!("    WARNING: same name as a device seen before, but a different key");
+        }
+        if let Some(code) = &request.verification_code {
+            println!("    compare this code with the sender's screen: {code}");
+        }
         if let Some(preview) = &request.text_preview {
             println!("    preview: {preview}");
         }
