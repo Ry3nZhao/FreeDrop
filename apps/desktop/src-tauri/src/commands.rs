@@ -43,7 +43,7 @@ fn transfer_id(text: &str) -> CmdResult<TransferId> {
 #[tauri::command]
 pub fn get_self(state: State<'_, AppState>) -> Device {
     let me = state.node.get_self();
-    Device { id: me.id, name: me.name, kind: me.kind, trust: Trust::Mine, online: true }
+    Device::native(me.id, me.name, me.kind, Trust::Mine, true)
 }
 
 /// Devices nearby plus paired devices that are offline right now (the UI filters by `online`).

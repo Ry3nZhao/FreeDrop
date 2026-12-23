@@ -20,7 +20,8 @@ const en: typeof zh = {
     receiveFailed: 'Receiving from {name} failed: {detail}',
   },
   tabs: { nearby: 'Nearby', history: 'History', devices: 'My devices', settings: 'Settings' },
-  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', unknown: 'Other device' },
+  kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', ios: 'iPhone', ipados: 'iPad', harmonyos: 'HarmonyOS', unknown: 'Other device' },
+  protocol: { freedrop: 'FreeDrop', airdrop: 'AirDrop', localsend: 'LocalSend', quickshare: 'Quick Share', xiaomi: 'Xiaomi Share', oppo: 'OPPO Share', huawei: 'Huawei Share', unknown: 'Other protocol' },
   size: { unknown: 'Unknown size' },
   trust: { mine: 'My device', known: 'Known device', stranger: 'Stranger' },
   nearby: {

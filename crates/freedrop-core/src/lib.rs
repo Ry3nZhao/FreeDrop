@@ -17,6 +17,7 @@ pub mod backend;
 pub mod beacon;
 pub mod clipboard;
 pub mod error;
+pub mod external;
 pub mod group;
 pub mod id;
 pub mod identity;

@@ -43,3 +43,29 @@ Rust crates, npm packages and Android libraries are pulled in by Cargo.lock,
 apps/desktop/package.json and the Gradle build. Their licenses (MIT, Apache-2.0, BSD-2/3-Clause,
 ISC, Zlib, MPL-2.0, Unicode-3.0, CC0, Unlicense and combinations of these) are all compatible
 with GPL-3.0. Each package carries its own license text.
+
+-------------------------------------------------------------------------------------------
+AirDrop support / AirDrop 支持（docs/AIRDROP.md）
+-------------------------------------------------------------------------------------------
+
+winawdl — radio_link pipe protocol (radio/radio_link.h, version 3)
+  Source:   https://github.com/raph559/winawdl  (commit 70fa66c5529860fa9c9cf4b73962197d367dd21c)
+  License:  MIT, full text in licenses/winawdl-MIT.txt
+  Copyright (c) 2026 Raphaël Richaud
+
+  crates/freedrop-radio-link is a Rust implementation of that protocol definition, so that
+  FreeDrop's AWDL service can talk to separately running user-mode radio processes.
+  crates/freedrop-radio-link 按该协议定义用 Rust 实现，用于和独立运行的用户态网卡进程通信。
+
+Referenced only, no code copied / 仅参考，未复制代码:
+  - zheznanohana/nekodrop (GPL-2.0): architecture, card list, driver signing approach
+  - seemoo-lab/opendrop, seemoo-lab/owl (GPL-3.0): AirDrop and AWDL protocol behaviour
+  - t4t5/owly (MIT): card list for Linux; its owly-awdl / owly-airdrop crates are planned
+    dependencies and will be listed here when added
+  - Linux ath12k (GPL-2.0): parameters quoted in docs/WCN7850-FEASIBILITY.md
+
+The Wi-Fi radio back ends (GPL-2.0) and the register-proxy driver (MIT) will ship as separate
+programs in the optional AirDrop component, each with its own license file; none is linked
+into FreeDrop.
+网卡后端（GPL-2.0）和寄存器代理驱动（MIT）将作为独立程序放在可选的 AirDrop 组件里，各带许可文件，
+都不链接进 FreeDrop。

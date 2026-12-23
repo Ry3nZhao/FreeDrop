@@ -1,0 +1,293 @@
+# 原生 AirDrop 支持：设计
+
+目标：iPhone、iPad、Mac **不装任何东西**，在系统自带的 AirDrop 面板里就能看到 FreeDrop 设备，双向传文件；
+FreeDrop 这边也能在雷达上看到附近的 Apple 设备，直接发过去。
+
+本文是总体设计。和其他协议共用的那一层（设备模型、适配器接口、雷达、可见性）见 `docs/EXTERNAL-PROTOCOLS.md`；
+开发机网卡的调研见 `docs/WCN7850-FEASIBILITY.md`。
+
+状态（2026-12-23）：设计完成，开始实现。**开发机现有网卡（高通 WCN7850）跑不了 AWDL，真机联调需要换卡**（第 12 节）。
+
+## 1. AirDrop 怎么工作（简述）
+
+1. **BLE：** 发送方打开分享面板时发 Apple 的 AirDrop BLE 广告，附近“所有人”模式的设备听到后打开 AWDL。
+2. **AWDL：** Apple 私有的 Wi‑Fi 直连协议。设备之间同步 16 ms 的时隙，轮流停在信道 6/44/149 上，链路上跑 IPv6（`fe80::`）。
+   AirDrop **只走 AWDL**，同一个局域网帮不上忙。
+3. **mDNS：** 在 AWDL 链路上广播和浏览 `_airdrop._tcp`。
+4. **HTTPS：** 发送方 `POST /Discover`（问名字）、`/Ask`（请求发送，带预览图）、`/Upload`（上传 CPIO 归档，gzip 或 DVZip 压缩）。
+   “所有人”模式下接收方用自签证书，身份全是自报；“仅限联系人”要 Apple 签发的证书和记录，本期不做。
+
+所以要实现的是四层：**网卡能在 AWDL 上收发帧 → AWDL 协议栈 → 链路上的 IPv6 网卡 → AirDrop 本身**。最难的是第一层：
+普通 Wi‑Fi 驱动不提供“任意信道、按时隙、注入自定义帧”的能力，所以 Windows 上要把网卡从原厂驱动手里接管过来，用用户态驱动来跑。
+
+## 2. 各平台能做到什么
+
+| 平台 | 能不能做 | 怎么做 |
+|------|----------|--------|
+| **Windows** | 能，**限部分网卡** | 用户态网卡驱动接管内置或 USB 网卡（借鉴 nekodrop / winawdl），见 2.1 |
+| **Linux** | 能，**限部分网卡** | 内核驱动支持监听和注入的网卡，用 Owly 的方案（`owly-radio`，MIT），见 2.2 |
+| **Android** | 基本做不到 | 见 2.3 |
+| **macOS / iOS / iPadOS** | 不需要做 | 系统自带 AirDrop。Mac 上的 FreeDrop 不启用 AirDrop 适配器；iPhone、Mac 直接用自己的 AirDrop 面板和 Windows/Linux 上的 FreeDrop 互传 |
+
+### 2.1 Windows：哪些网卡能用
+
+按 nekodrop `docs/COMPATIBILITY.md`（2026-12 的版本），有真机双向 AirDrop 记录的：
+
+| 厂商 | 网卡 | 同时上网 | 按需接管 | nekodrop 后端 |
+|------|------|:--:|:--:|------|
+| Intel | AX200、AX201、AX210、AX211（含 SoF、Meteor Lake） | ✅ | ✅ | `iwxradio` |
+| Intel | 9560/9462/9461、AX203、AX411 | ✅（已内置，待实测） | ✅ | `iwxradio` |
+| Intel | BE200、BE201、BE211（Wi‑Fi 7） | 实验性 | ✅ | `iwxradio` |
+| MediaTek | MT7922/RZ616、MT7920、MT7925/RZ717、MT7902 | 只连 5 GHz | ✅ | `mtkradio` / `mtradio` |
+| MediaTek | MT7921/RZ608、MT7927/RZ738 | ❌ | ✅ | `mtkradio` / `mtradio` |
+| Realtek PCIe | RTL8852CE、RTL8852BE、RTL8822CE、RTL8821CE、RTL8922AE | ❌ | ✅ | `devourer` / `rtw89radio` |
+| Realtek USB | RTL8832CU（`2357:0150`）、RTL8821CU、RTL8811CU | ❌ | ✅（WinUSB） | `devourer` |
+| 不支持 | 高通全系（含开发机的 WCN7850）、博通、Intel 9260 及更老 | — | — | — |
+
+两种模式：
+
+- **按需接管（第一期只做这个）：** 平时网卡归 Windows 原厂驱动，上网不受影响。要发 AirDrop、或者处于“所有人”模式时有 iPhone 打开分享面板，
+  才临时接管网卡；空闲 90 秒（可调）后还给 Windows，Windows 自动连回原来的 Wi‑Fi。**接管期间这块网卡不能上网**（走有线的机器不受影响）。
+- **同时上网（第二期）：** 网卡一直由 FreeDrop 接管，用户态驱动同时跑 AWDL 和普通 Wi‑Fi（STA），Windows 经一块虚拟网卡上网。
+  要做 WPA2 握手、Wi‑Fi 管理、虚拟网卡桥接、Wi‑Fi 密码导入，工作量和风险都大，等第一期稳定后再做，只对表里“同时上网 ✅”的卡开放。
+
+### 2.2 Linux：哪些网卡能用
+
+Linux 不用接管网卡，内核驱动只要支持监听接口和帧注入就行。按 Owly README 的表（2026-12）：
+
+| 状态 | 网卡（内核驱动） |
+|------|------------------|
+| ✅ 共享（Wi‑Fi 不断） | MediaTek MT7925（`mt7925e`）；Realtek RTL8851BE、RTL8852AE、RTL8852BE、RTL8852CE（`rtw89`）；Atheros AR9287、AR9271（`ath9k`/`ath9k_htc`） |
+| ✅ 独占（期间断 Wi‑Fi） | Intel 9260、9560、AX200、AX201、AX210、AX211（`51f0` 可并发）、BE200、Panther Lake BE（`iwlwifi`）；Realtek RTL8822BE、RTL8922AE；USB：RTL8188FTV、RTL8852BU、RTL8812BU |
+| ⚠️ 需手动打开 | MediaTek MT7921、MT7922（独占可用，共享失败） |
+| ❌ 不行 | 高通 WCN6855、**WCN7850**；MediaTek MT7927；Realtek RTL8821CE、RTL8821AU；Intel AC 7265/3168/8260/8265 |
+
+Linux 上的实现见第 4.3 节。
+
+### 2.3 Android：为什么做不到
+
+- AirDrop 只走 AWDL。Android 的公开接口（包括 Wi‑Fi Aware/NAN、Wi‑Fi Direct）都不是 AWDL，不能按 AWDL 的时隙换信道，也不能注入自定义 802.11 帧。
+- 手机的 Wi‑Fi 芯片（高通、联发科、博通）固件闭源，大多数不支持监听加注入；即使 root，也没有类似 PC 上“换驱动”的办法。
+  少数打了 Nexmon 补丁的博通芯片设备理论上可以，但覆盖面太小、维护成本太高。
+- 只有 BLE 不够：BLE 只能唤醒，数据必须走 AWDL。
+- 结论：Android 不做原生 AirDrop。Android 用户和苹果设备之间，可以经 Windows/Linux 上的 FreeDrop 中转，或者用其他协议（见 `EXTERNAL-PROTOCOLS.md`）。
+
+## 3. 代码从哪里来（许可证）
+
+用户已定：网卡后端保留 GPL-2.0，做成独立进程；AWDL 和 AirDrop 优先用授权更宽的原始上游；FreeDrop 主程序保持 GPL-3.0-only。
+
+| 部分 | 选用 | 上游 | 许可 | 放在哪 |
+|------|------|------|------|--------|
+| 寄存器代理驱动（UMDF 2） | winawdl `driver/regproxy` | raph559/winawdl | **MIT** | 独立驱动包 |
+| 网卡后端（用户态驱动） | nekodrop 的 `iwxradio`、`mtradio`、`mtkradio`、`rtw89radio`；winawdl 的 `radio/` + devourer | zheznanohana/nekodrop、raph559/winawdl、raph559/devourer | **GPL-2.0** | 独立进程 `freedrop-radio-*.exe` |
+| 网卡进程 ↔ AWDL 的管道协议 | winawdl `radio_link.h` v3（nekodrop 沿用同一份） | raph559/winawdl | **MIT** | 用 Rust 重写为 `crates/freedrop-radio-link` |
+| AWDL 协议栈 | **Owly 的 `owly-awdl`**（Rust，sans-IO，`no_std`） | t4t5/owly | **MIT** | 链接进 `freedrop-airdropd` |
+| AirDrop 协议 | **Owly 的 `owly-airdrop`**（Rust，sans-IO 核心 + tokio/rustls 驱动） | t4t5/owly | **MIT** | 链接进 FreeDrop（AirDrop 适配器） |
+| Linux 网卡层 | Owly 的 `owly-radio`（nl80211 监听接口 + TAP） | t4t5/owly | **MIT** | 链接进 Linux 版 `freedrop-airdropd` |
+| 协议参考 | seemoo-lab/opendrop、seemoo-lab/owl | — | GPL-3.0 | 只参考，不复制 |
+| 虚拟网卡 | Wintun | wintun.net | Wintun 预编译许可 | `wintun.dll`，WireGuard 签名 |
+| 固件 | linux-firmware（iwlwifi、mt76、rtw89） | — | 各厂商再分发许可 | 安装时按网卡下载，校验 SHA-256 |
+
+为什么 AWDL 选 `owly-awdl` 而不是 winawdl 的 `awdld`（OWL）：
+
+- `owly-awdl` 是 Rust、MIT、不做 I/O，可以直接链接、直接单测，Windows 和 Linux 共用一份。
+- `awdld` 是 GPL-3.0-or-later 的 GNU C，要 MinGW GCC 单独编译；nekodrop 给它加的高吞吐补丁是 nekodrop 自己写的 GPL-2.0-only 代码，
+  和 GPL-3.0 的 `awdld` 合在一起本身就有许可证冲突，我们不能拿。
+- 退路：两者都在 `radio_link` 管道的另一侧。万一 `owly-awdl` 在 Windows 上时序不达标，可以原样换成 winawdl 的 `awdld` 独立进程，网卡后端不用改。
+
+为什么 AirDrop 选 `owly-airdrop`：winawdl 的 AirDrop 引擎（MIT）是 Python，进不了 Rust 程序；nekodrop 的 Rust 引擎是 GPL-2.0-only。
+`owly-airdrop` 是 MIT 的 Rust 实现，已有回环测试、抓包向量和模糊测试。
+
+每一份引入的代码都在 `NOTICE` 和 `licenses/` 里写明出处、提交号和许可全文（第 11 节）。
+
+## 4. 进程架构
+
+### 4.1 Windows
+
+```
+用户会话                                         系统服务（LocalSystem）
+┌──────────────────────────────┐   控制管道（JSON Lines）   ┌────────────────────────────────────┐
+│ FreeDrop（GPL-3.0-only）      │ ◄───────────────────────► │ freedrop-airdropd（GPL-3.0-only）    │
+│  核心 Node                    │  \\.\pipe\freedrop-airdropd │  网卡目录、接管/归还、看门狗         │
+│  AirDrop 适配器（owly-airdrop）│                            │  AWDL 节点（owly-awdl）              │
+│   mDNS + HTTPS，只在 awdl0 上 │                            │  awdl0 虚拟网卡（Wintun）            │
+│  BLE 唤醒（freedrop-ble）     │                            └──────┬─────────────────────────────┘
+└───────────┬──────────────────┘                                   │ radio_link v3（命名管道）
+            │ TCP/TLS over IPv6 fe80::%awdl0                        │ Job 对象绑定生命周期
+            ▼                                                       ▼
+      Windows IPv6 协议栈 ◄──── awdl0（Wintun）◄────────── freedrop-radio-<厂商>.exe（GPL-2.0，独立进程）
+                                                                    │ 寄存器读写（IOCTL）+ 用户态 DMA（AWE）
+                                                                    ▼
+                                                     freedrop_regproxy（UMDF 2 驱动，MIT）→ 网卡
+```
+
+- **FreeDrop 主程序**（用户会话）：AirDrop 协议本身。文件内容只在这里经过，落到用户自己的下载目录，权限就是用户自己的。
+- **`freedrop-airdropd`**（系统服务，本项目代码 + MIT 依赖）：管网卡，不碰文件内容。它要 SYSTEM 权限，因为换驱动、建虚拟网卡、
+  锁定物理内存（`SeLockMemoryPrivilege`，SYSTEM 自带，用户不用去改本地安全策略）都需要。
+- **`freedrop-radio-<厂商>.exe`**（GPL-2.0）：由服务启动，放进 Job 对象，服务崩溃时系统自动结束它。只通过 `radio_link` 管道和服务说话。
+- **寄存器代理驱动**：只把 BAR 寄存器映射给一个用户态进程，并保存“句柄关闭时重放的停 DMA 序列”，进程被杀时内核也会停掉网卡 DMA。
+
+### 4.2 IPC
+
+**`radio_link` v3**（服务 ↔ 网卡进程，命名管道，小端）：头部 `type:u16, reserved:u16, length:u32`，载荷最长 16 KiB。
+
+| type | 方向 | 载荷 |
+|------|------|------|
+| 1 HELLO | 网卡 → 服务 | `version:u32, channel:u8, width_mhz:u8, reserved[2]` |
+| 2 RX | 网卡 → 服务 | radiotap 头 + 802.11 帧 |
+| 3 TX | 服务 → 网卡 | radiotap 头 + 802.11 帧（不含 FCS） |
+| 4 SET_CHANNEL | 服务 → 网卡 | 1 字节信道号 |
+| 5 SET_BSSID_FILTER | 服务 → 网卡 | 6 字节，只转发第三地址匹配的帧，全零 = 全部 |
+| 6 SET_ADDRESS | 服务 → 网卡 | 6 字节，本机 AWDL 地址（网卡据此回 ACK） |
+
+第二期为了吞吐，可以加 nekodrop 那样的共享内存环（4+4 MiB），协议版本升到 4，HELLO 里协商。
+
+**控制管道**（FreeDrop ↔ 服务）：`\\.\pipe\freedrop-airdropd`，每行一个 JSON。管道 ACL：SYSTEM、管理员、交互式登录用户。
+
+| 请求 | 作用 |
+|------|------|
+| `hello {api: 1}` | 返回服务版本、网卡信息（型号、PCI/USB ID、支持的模式、是否已装驱动包） |
+| `acquire {reason, lease_ms}` | 申请使用 AWDL（发送面板打开、或“所有人”模式下被 BLE 唤醒）。按租约计：客户端要定期续约，断开即释放 |
+| `release` | 释放租约。所有租约都释放后，过空闲超时就还卡 |
+| `set_mode {off｜on_demand}` | 第二期加 `concurrent` |
+| `restore_windows_wifi` | 一键还卡（第 7 节） |
+| `subscribe` | 推送事件：`radio {state}`（`windows`/`taking`/`up`/`returning`/`error`）、`awdl {interface_index, address}`、`peer_count`、`error {code, message}` |
+
+AirDrop 适配器拿到 `awdl {interface_index}` 后，自己在 `awdl0` 上开 mDNS 和 HTTPS 套接字（IPv6 链路本地地址带 scope id），不经服务中转数据。
+
+### 4.3 Linux
+
+```
+FreeDrop（用户）── 控制套接字 /run/freedrop/airdropd.sock ── freedrop-airdropd（systemd 服务，CAP_NET_ADMIN + CAP_NET_RAW）
+   AirDrop 适配器（owly-airdrop，awdl0 上）                       owly-radio（nl80211 监听接口 + TAP awdl0）+ owly-awdl
+```
+
+控制协议和 Windows 相同。按 Owly 的分类，网卡跑“共享”（Wi‑Fi 不断）、“独占”或“并发”模式，`owly-radio` 的 `drivers.toml` 决定。
+deb/rpm 包安装服务；不支持的网卡上服务报告 `Unavailable` 后退出。Owly 自己的 `owlyd` 如果已经装了并占着网卡，FreeDrop 检测到后提示，不抢。
+
+### 4.4 AWDL 节点在 Windows 上的时序
+
+`owly-awdl` 的 `Node` 不读时钟、不做 I/O，由我们自己的循环驱动：一条专用线程，用高精度可等待定时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`），
+不依赖 tokio 的毫秒定时器（Windows 默认 15.6 ms 的时钟粒度会错过 16 ms 的时隙）。winawdl 的 `ev_win.c` 遇到的是同一个问题。
+
+## 5. 发现与雷达
+
+- AirDrop 设备经 `EXTERNAL-PROTOCOLS.md` 的接口进入设备列表：`protocol = "airdrop"`，`kind` 按 mDNS/Discover 里的型号判断
+  （`iPhone*` → `ios`，`iPad*` → `ipados`，`Mac*` → `macos`），`trust = stranger`，带协议角标。
+- **发送方向：** 用户打开发送面板 → 适配器 `set_browsing(true)` → 向服务 `acquire` → 按需接管网卡 → 发 AirDrop BLE 广告唤醒附近设备 →
+  在 `awdl0` 上浏览 `_airdrop._tcp` → `POST /Discover` 拿到名字和型号 → 出现在雷达上。面板关闭后释放租约。
+- **接收方向：** 只在 FreeDrop“所有人（10 分钟）”期间进行：
+  - 按需模式下，FreeDrop 用 BLE 扫描 iPhone 打开分享面板时的 AirDrop 广告，听到就 `acquire`、接管网卡、在 `awdl0` 上广播自己；
+  - 来件走 `/Ask` → FreeDrop 弹确认框（标明“通过 AirDrop，未经 FreeDrop 验证”）→ 同意后 `/Upload` 流式解包，经宿主的 `IncomingSink` 落盘。
+- 雷达底部的协议状态：网卡不支持 → “这张网卡不支持 AirDrop”；未装组件 → “安装 AirDrop 组件”；按需模式空闲 → 不提示，打开发送面板时显示“正在接管网卡…”。
+
+## 6. 安装与驱动签名
+
+### 6.1 nekodrop / winawdl 是怎么做到不开测试签名的
+
+- 寄存器代理是 **UMDF（用户态）驱动**，跑在 `WUDFHost.exe` 里。Windows 的内核态代码签名要求（含安全启动下的微软签名要求）只针对内核驱动，
+  UMDF 驱动包只需要目录文件（`.cat`）的签名能链到本机信任的根证书。
+- 所以安装程序**在用户自己的电脑上**现场生成一张代码签名证书，加进本机的“受信任的根证书颁发机构”和“受信任的发布者”，
+  用 Windows 自带的 `Set-AuthenticodeSignature` 签目录文件和驱动 DLL，然后**立刻删除这张证书的私钥**，以后它什么也签不了。
+- 目录文件本身只列哈希、不含签名者，构建机上用 Inf2Cat 生成未签名的 `.cat` 随包发布。
+- 原厂驱动的排名比我们高，要用 `UpdateDriverForPlugAndPlayDevices`（带强制标志）把设备换到我们的驱动上。
+- winawdl 实测：开着安全启动、Kernel DMA Protection 和 VBS 都能装上并正常工作。开发机的 VBS 和 HVCI 也都开着，同属这种情况。
+- 用户态 DMA 用文档化的 AWE 接口 `AllocateUserPhysicalPages2`（`MEM_EXTENDED_PARAMETER_NONPAGED_LARGE`），拿到带物理地址的锁定 2 MiB 块。
+  需要 `SeLockMemoryPrivilege`。winawdl 里要用户自己去本地安全策略加；我们由 SYSTEM 服务启动网卡进程，天然有这个权限。
+
+### 6.2 FreeDrop 的做法
+
+- **单独的“AirDrop 组件”安装包**（`FreeDrop-AirDrop-<版本>-x64.msi`），不进主安装包：
+  - 大多数用户的网卡用不了，不必装驱动和服务；
+  - GPL-2.0 的网卡程序单独分发，和主程序的边界清楚；
+  - 设置页“AirDrop”里检测网卡：支持才显示“安装 AirDrop 组件”，下载后校验 SHA-256 再运行。
+- **安装时一定会弹 UAC**（一次）。安装程序做这些事，任何一步失败就把已做的撤回：
+  1. 检测网卡，不在支持列表里就什么都不改直接退出；
+  2. 复制文件到 `C:\Program Files\FreeDrop\airdrop\`，只下载这张卡需要的固件并校验 SHA-256；
+  3. 生成本机证书、签驱动、删私钥（主题名固定为 `FreeDrop AirDrop local driver signing`，便于卸载时精确删除）；
+  4. `pnputil /add-driver` 把驱动包放进驱动库，**但不绑定**（按需模式到用的时候才换驱动）；
+  5. 安装并启动 `freedrop-airdropd` 服务；
+  6. 防火墙：只放行 `awdl0` 上来自 `fe80::/10` 的 AirDrop 端口（TCP 8771 及备用段，沿用 nekodrop 的端口避开 Apple 默认的 8770）和 mDNS。
+- 以后日常使用**不再弹 UAC**：接管和归还由服务以 SYSTEM 身份完成。
+- 远期：如果项目有了 EV 证书，可以走微软 Partner Center 的认证签名，省掉本机根证书这一步。那时再评估。
+
+## 7. 一键把网卡还给 Windows
+
+三档，从轻到重：
+
+| 操作 | 入口 | 做什么 |
+|------|------|--------|
+| 暂停 AirDrop | 设置页 / 托盘“AirDrop：关” | 服务立即还卡并不再接管，FreeDrop 照常工作 |
+| 把网卡还给 Windows | 设置页按钮；开始菜单“FreeDrop - 还原 Windows Wi‑Fi”（独立脚本，会弹 UAC） | 停服务并设为手动；网卡重新绑定原厂驱动；关掉 `awdl0`；确认 WLAN 服务在运行。**独立脚本不依赖 FreeDrop 主程序**，安装目录坏了、安全模式下也能跑 |
+| 卸载 AirDrop 组件 | Windows 设置 → 应用 | 先还卡，再删服务、驱动包、本机证书信任、防火墙规则、文件。收到的文件不删 |
+
+兜底：网卡进程被 Job 对象绑在服务上；寄存器代理在句柄关闭时重放停 DMA 序列；服务每次启动先检查“网卡是不是还绑在我们的驱动上而没有网卡进程在跑”，是就先还卡。
+已知没兜住的情况（和 winawdl 相同）：驱动宿主进程本身崩溃、网卡接管中睡眠或休眠。服务在睡眠前（`PBT_APMSUSPEND`）主动还卡。
+
+## 8. 安全
+
+### 8.1 AirDrop 自己的保护
+
+- 传输层：HTTPS（TLS 1.2/1.3）跑在 AWDL 的 IPv6 上。**两个方向的内容都是加密的。**
+- 认证：“所有人”模式下，接收方出示自签证书，发送方不出示证书（nekodrop #13 的做法，iPhone 也接受）。**双方都无法确认对方是谁**，
+  名字和型号是自报的。“仅限联系人”模式才有 Apple 签发的身份，本期不做。
+- AWDL 链路层本身不加密，同一空间里的人能看到有一次 AirDrop 在发生、双方的 AWDL 地址，看不到内容。
+
+### 8.2 FreeDrop 的“双向加密”要求怎么满足
+
+对照 `docs/SECURITY-TRANSPORT.md`（crypto 会话，分支 `claude/e2e-crypto-722ea5`）。那份审计的原则是“用户数据只在双方都确认过身份的加密通道里传输”。
+AirDrop“所有人”模式按协议设计做不到“确认身份”，所以：
+
+1. **加密：满足。** 只走 TLS，没有任何明文回落；TLS 握手失败就失败，不重试明文。TLS 只允许 1.2（ECDHE + AEAD）和 1.3。
+2. **目标绑定：** 发送时把 `/Discover` 那一步看到的接收方证书公钥钉住，`/Ask` 和 `/Upload` 的连接必须是同一把公钥，
+   防止中途换成另一台同名设备（nekodrop #507 修过同类问题）。
+3. **身份认证：做不到，作为明示的例外。** 只在用户主动打开“所有人（10 分钟）”时接收；发送需要用户在雷达上亲手选设备。
+   外部设备一律 `Stranger`，不自动接受，不参与剪贴板、配对、组同步（`EXTERNAL-PROTOCOLS.md` 第 7 节）。
+   确认框和记录里注明“通过 AirDrop，对方身份未经验证”。
+4. **暴露面：**
+   - `awdl0` 上只开 AirDrop 端口和 mDNS，防火墙规则限 `fe80::/10`；
+   - 服务在 AWDL 出口处过滤 Windows 自己的组播（LLMNR、SSDP、NetBIOS 和非 AirDrop 的 mDNS），不把主机名、共享服务漏给附近的苹果设备
+     （winawdl 记录过这个问题）；
+   - AWDL 地址每次开机随机派生、开机期间不变（兼顾对端缓存和防跟踪）；
+   - 解包在宿主的 `IncomingSink` 里做，复用 `sanitize.rs`：拒绝绝对路径、`..`、设备名、符号链接；声明大小和实际不符就中止；
+   - 收到的文件只存不开。
+5. 这一条会作为第 14 行写进 `SECURITY-TRANSPORT.md` 的审计总表（等 crypto 分支合并后补）。
+
+## 9. 和 FreeDrop 现有功能的关系
+
+- AirDrop 不影响 FreeDrop 自己的 mDNS、BLE、QUIC、Wi‑Fi Direct。按需接管只动 AirDrop 用的那块网卡；
+  如果这块网卡也是 FreeDrop 局域网传输用的网卡，接管期间 FreeDrop 设备会暂时离线（有线机器不受影响），UI 提示一行。
+- Wi‑Fi Direct 和 AirDrop 用同一块网卡时不能同时进行：服务接管网卡前，若 FreeDrop 正在用 Wi‑Fi Direct 传输，先等它结束。
+- 剪贴板：AirDrop 收到的纯文本，按 FreeDrop 现有的“收到文本”处理（显示、可一键复制），不写进共享剪贴板。
+
+## 10. 代码结构
+
+| 位置 | 内容 | 状态 |
+|------|------|------|
+| `crates/freedrop-core/src/external.rs` | 外部协议接口和模型（`EXTERNAL-PROTOCOLS.md`） | 开始实现 |
+| `crates/freedrop-radio-link/` | `radio_link` v3 的 Rust 编解码和管道客户端，带假网卡测试 | 开始实现 |
+| `crates/freedrop-proto-airdrop/` | AirDrop 适配器：`owly-airdrop` + 目标绑定 + 接 `ExternalProtocol` | 待做 |
+| `crates/freedrop-airdropd/` | 服务：网卡目录、接管/归还、`owly-awdl` 节点、Wintun / `owly-radio`、控制管道 | 待做 |
+| `radios/` | 网卡后端和寄存器代理的源码，固定到上游提交，各带 `LICENSE`；单独用 CMake + MSVC + WDK 构建，不进 Cargo 工作区 | 待做 |
+| `installer/airdrop/` | AirDrop 组件安装包、还原脚本、卸载脚本 | 待做 |
+
+## 11. 出处登记
+
+引入代码时同步更新 `NOTICE` 的“AirDrop 组件”一节和 `licenses/`：
+
+- `licenses/winawdl-MIT.txt`：寄存器代理驱动、`radio_link.h`（Rust 重写所依据的协议定义）。
+- `licenses/owly-MIT.txt`：`owly-awdl`、`owly-airdrop`、`owly-radio`（crate 依赖，固定到 git 提交）。
+- `licenses/nekodrop-GPL-2.0.txt`、`licenses/devourer-GPL-2.0.txt`、`licenses/itlwm-GPL-2.0.txt`、`licenses/mt76-ISC.txt` 等：随网卡后端，每个后端写明上游仓库和提交号。
+- `licenses/wintun.txt`；固件各自的再分发许可。
+- seemoo-lab/opendrop、seemoo-lab/owl：只参考协议，`NOTICE` 里列为参考，不附代码。
+
+## 12. 分期与需要用户配合的事
+
+| 期 | 内容 | 需要用户 |
+|----|------|----------|
+| 一 | 外部协议接口、`radio_link`、AirDrop 适配器（先在 Linux 或回环上测协议层）、Windows 服务和按需接管、AirDrop 组件安装包 | **一块支持的网卡**（推荐见 `WCN7850-FEASIBILITY.md` 第 6 节，首选 USB 的 RTL8832CU，免拆机）；装组件时点一次 UAC；iPhone/Mac 真机测试的时间 |
+| 二 | Linux 服务（`owly-radio`）、更多网卡后端、共享内存环提速 | Linux 机器上的支持网卡（10.0.0.83 的网卡型号待查） |
+| 三 | 同时上网模式 | — |
+| 不做 | 仅限联系人（需要模拟 Apple ID 登录）；Android 原生 AirDrop；开发机的 WCN7850（除非 Linux 上 Owly 独占模式先证明固件能跑 AWDL） | — |
+
+驱动签名不需要用户另外处理：本机证书方案不要求关安全启动、不开测试签名；只是每台机器安装时会多一张本机根证书（私钥已删）。

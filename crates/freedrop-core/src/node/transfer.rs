@@ -34,6 +34,7 @@ use tracing::{debug, warn};
 use super::session::linger;
 use super::{Inner, Session};
 use crate::backend::{BiStream, Connection};
+use crate::external::ProtocolId;
 use crate::id::{DeviceId, TransferId};
 use crate::model::{
     Device, Direction, Event, IncomingRequest, ItemKind, Thumbnail, Transfer, TransferItem,
@@ -778,6 +779,7 @@ impl Inner {
             created_at: now_unix_ms(),
             resumed_bytes: 0,
             resumable: false,
+            protocol: ProtocolId::FreeDrop,
             direct: false,
         };
         let cancel = CancellationToken::new();
@@ -1096,6 +1098,7 @@ pub(crate) async fn receive(
         resumed_bytes: 0,
         resumable: false,
         direct: inner.over_link(&session.conn),
+        protocol: ProtocolId::FreeDrop,
     };
     let cancel = CancellationToken::new();
     let (decision_tx, decision_rx) = oneshot::channel();
