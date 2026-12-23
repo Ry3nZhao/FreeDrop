@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::external::{PeerCaps, ProtocolId};
 use crate::id::{DeviceId, TransferId};
 
 /// Platform family of a device, used for icons.
@@ -19,6 +20,12 @@ pub enum DeviceKind {
     Android,
     #[serde(rename = "macos")]
     MacOs,
+    /// iPhone. Only seen through external protocols (AirDrop) so far.
+    Ios,
+    /// iPad.
+    Ipados,
+    /// Huawei devices on HarmonyOS.
+    Harmonyos,
     /// A platform this build does not know about yet.
     #[serde(other)]
     Unknown,
@@ -32,6 +39,9 @@ impl DeviceKind {
             DeviceKind::Linux => "linux",
             DeviceKind::Android => "android",
             DeviceKind::MacOs => "macos",
+            DeviceKind::Ios => "ios",
+            DeviceKind::Ipados => "ipados",
+            DeviceKind::Harmonyos => "harmonyos",
             DeviceKind::Unknown => "unknown",
         }
     }
@@ -43,6 +53,9 @@ impl DeviceKind {
             "linux" => DeviceKind::Linux,
             "android" => DeviceKind::Android,
             "macos" => DeviceKind::MacOs,
+            "ios" => DeviceKind::Ios,
+            "ipados" => DeviceKind::Ipados,
+            "harmonyos" => DeviceKind::Harmonyos,
             _ => DeviceKind::Unknown,
         }
     }
@@ -83,6 +96,38 @@ pub struct Device {
     pub kind: DeviceKind,
     pub trust: Trust,
     pub online: bool,
+    /// The protocol the device is reached over; omitted for FreeDrop's own.
+    /// See `docs/EXTERNAL-PROTOCOLS.md`.
+    #[serde(default, skip_serializing_if = "ProtocolId::is_freedrop")]
+    pub protocol: ProtocolId,
+    /// Model as the device states it (external protocols), for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// What the device accepts (external protocols); `None` means everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<PeerCaps>,
+}
+
+impl Device {
+    /// A FreeDrop device.
+    pub fn native(
+        id: DeviceId,
+        name: String,
+        kind: DeviceKind,
+        trust: Trust,
+        online: bool,
+    ) -> Self {
+        Device {
+            id,
+            name,
+            kind,
+            trust,
+            online,
+            protocol: ProtocolId::FreeDrop,
+            model: None,
+            caps: None,
+        }
+    }
 }
 
 /// The local device.
@@ -174,6 +219,9 @@ pub struct Transfer {
     /// (Wi-Fi Direct) rather than a network both devices were already on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct: bool,
+    /// The protocol of the transfer; omitted for FreeDrop's own.
+    #[serde(default, skip_serializing_if = "ProtocolId::is_freedrop")]
+    pub protocol: ProtocolId,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -267,18 +315,22 @@ mod tests {
 
     #[test]
     fn json_shapes_match_the_ui_contract() {
-        let device = Device {
-            id: DeviceId::from_public_key(&[1; 32]),
-            name: "Laptop".into(),
-            kind: DeviceKind::Windows,
-            trust: Trust::Mine,
-            online: true,
-        };
+        let device = Device::native(
+            DeviceId::from_public_key(&[1; 32]),
+            "Laptop".into(),
+            DeviceKind::Windows,
+            Trust::Mine,
+            true,
+        );
         let json = serde_json::to_value(&device).unwrap();
         assert_eq!(json["kind"], "windows");
         assert_eq!(json["trust"], "mine");
         assert_eq!(json["online"], true);
         assert!(json["id"].is_string());
+        // FreeDrop devices keep the shape older front ends know.
+        assert!(json.get("protocol").is_none());
+        assert!(json.get("model").is_none());
+        assert!(json.get("caps").is_none());
 
         let event = Event::PairingState(PairingState::Hosting {
             code: "123456".into(),

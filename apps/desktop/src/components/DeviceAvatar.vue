@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Device, Transfer } from '../backend'
+import { isExternal } from '../backend'
 import DeviceShape from './DeviceShape.vue'
 import Icon from './Icon.vue'
 
@@ -52,6 +53,8 @@ const caption = computed(() => {
       case 'failed': return tr.resumable ? t('status.resumable') : t('status.failed')
     }
   }
+  // External devices say which protocol they are reached over instead of their platform.
+  if (isExternal(props.device)) return t(`protocol.${props.device.protocol}`)
   return t(`kind.${props.device.kind}`)
 })
 

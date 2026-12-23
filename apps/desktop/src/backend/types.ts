@@ -3,8 +3,17 @@
 // Fields marked "optional extension" are additions the UI can live without.
 
 /** 'unknown' is a platform this UI build has no icon for. */
-export type DeviceKind = 'windows' | 'linux' | 'android' | 'macos' | 'unknown'
+export type DeviceKind = 'windows' | 'linux' | 'android' | 'macos' | 'ios' | 'ipados' | 'harmonyos' | 'unknown'
 export type Trust = 'mine' | 'known' | 'stranger'
+/** Transfer protocol, see docs/EXTERNAL-PROTOCOLS.md. Absent means FreeDrop's own. */
+export type Protocol = 'freedrop' | 'airdrop' | 'localsend' | 'quickshare' | 'xiaomi' | 'oppo' | 'huawei' | 'unknown'
+
+export interface PeerCaps {
+  files: boolean
+  folders: boolean
+  text: boolean
+  links: boolean
+}
 
 export interface Device {
   id: string
@@ -12,6 +21,17 @@ export interface Device {
   kind: DeviceKind
   trust: Trust
   online: boolean
+  /** optional extension: set for devices found over another vendor's protocol (always strangers) */
+  protocol?: Protocol
+  /** optional extension: model as the device states it, e.g. "iPhone16,1" */
+  model?: string
+  /** optional extension: what an external device accepts; absent means everything */
+  caps?: PeerCaps
+}
+
+/** True for devices reached over another vendor's protocol (AirDrop, LocalSend, ...). */
+export function isExternal(device: Device): boolean {
+  return !!device.protocol && device.protocol !== 'freedrop'
 }
 
 export type ItemKind = 'file' | 'folder' | 'image' | 'text'

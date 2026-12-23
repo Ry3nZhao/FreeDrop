@@ -7,6 +7,7 @@ members = [
     "crates/freedrop-link",
     "crates/freedrop-clipboard",
     "crates/freedrop-cli",
+    "crates/freedrop-radio-link",
     "crates/freedrop-ime",
     "crates/freedrop-keyboard",
     "crates/freedrop-ime-android",

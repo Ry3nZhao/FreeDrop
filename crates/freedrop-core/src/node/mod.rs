@@ -729,13 +729,7 @@ impl Inner {
                 claimed_kind.unwrap_or(DeviceKind::Unknown),
             )
         });
-        Device {
-            id: *id,
-            name,
-            kind,
-            trust: self.trust_of(st, id),
-            online,
-        }
+        Device::native(*id, name, kind, self.trust_of(st, id), online)
     }
 
     fn devices(&self, st: &State) -> Vec<Device> {

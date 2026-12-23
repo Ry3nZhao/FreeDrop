@@ -255,13 +255,13 @@ mod tests {
     use freedrop_core::{DeviceId, DeviceKind};
 
     fn device(seed: u8, name: &str) -> Device {
-        Device {
-            id: DeviceId::from_public_key(&[seed; 32]),
-            name: name.into(),
-            kind: DeviceKind::Linux,
-            trust: Trust::Stranger,
-            online: true,
-        }
+        Device::native(
+            DeviceId::from_public_key(&[seed; 32]),
+            name.into(),
+            DeviceKind::Linux,
+            Trust::Stranger,
+            true,
+        )
     }
 
     #[test]
