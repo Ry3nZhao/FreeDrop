@@ -1129,6 +1129,8 @@ pub(crate) async fn receive(
                 .as_ref()
                 .map(|text| text.chars().take(TEXT_PREVIEW_CHARS).collect()),
             thumbnail,
+            verification_code: None,
+            identity_changed: false,
         }));
         tokio::select! {
             decision = decision_rx => decision.unwrap_or(false),
