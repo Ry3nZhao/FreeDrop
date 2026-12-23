@@ -1,0 +1,96 @@
+name: AirDrop component
+
+# The Windows AirDrop component (docs/AIRDROP.md): the service, the GPL-2.0
+# radio programs, the driver packages and the install / uninstall / restore
+# scripts. Runs on any branch that touches them. Nothing here signs,
+# installs or binds a driver: the scripts only run as dry runs, on a runner
+# with no Wi-Fi card.
+on:
+  push:
+    paths:
+      - 'crates/freedrop-airdropd/**'
+      - 'crates/freedrop-radio-link/**'
+      - 'radios/**'
+      - 'installer/airdrop/**'
+      - '.github/workflows/airdrop.yml'
+  pull_request:
+    paths:
+      - 'crates/freedrop-airdropd/**'
+      - 'radios/**'
+      - 'installer/airdrop/**'
+      - '.github/workflows/airdrop.yml'
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Build the radios, drivers and the full install stage
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: airdrop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  scripts:
+    name: Service and scripts
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Service tests
+        run: |
+          cargo clippy -p freedrop-airdropd --all-targets -- -D warnings
+          cargo test -p freedrop-airdropd
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          $files = @(Get-ChildItem installer/airdrop -Filter *.ps1) + (Get-Item radios/build.ps1)
+          $found = $files | ForEach-Object {
+            Invoke-ScriptAnalyzer -Path $_.FullName -Severity Error, Warning `
+              -ExcludeRule PSAvoidUsingWriteHost, PSUseShouldProcessForStateChangingFunctions, PSUseSingularNouns
+          }
+          $found | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          if ($found) { throw "$(@($found).Count) findings" }
+      - name: Dry runs (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          cargo build -p freedrop-airdropd
+          $stage = Join-Path $env:RUNNER_TEMP 'stage'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target\debug\freedrop-airdropd.exe $stage
+          # No Wi-Fi card on the runner: install finds none and changes nothing.
+          & .\installer\airdrop\install.ps1 -Source $stage -DryRun
+          if ($LASTEXITCODE) { throw "install dry run: $LASTEXITCODE" }
+          & .\installer\airdrop\restore.ps1 -DryRun
+          & .\installer\airdrop\uninstall.ps1 -DryRun
+          if (Test-Path "$env:ProgramData\FreeDrop\airdrop") { throw 'a dry run wrote to ProgramData' }
+
+  stage:
+    name: Radios, drivers and install stage
+    if: github.event_name == 'workflow_dispatch' && inputs.stage || github.event_name == 'push' && contains(github.event.head_commit.message, '[radios]')
+    runs-on: windows-2025
+    steps:
+      - name: Keep Defender off the build folders
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Stage
+        shell: pwsh
+        run: ./installer/airdrop/stage.ps1 -Out "$env:RUNNER_TEMP\freedrop-airdrop"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freedrop-airdrop-stage
+          path: ${{ runner.temp }}/freedrop-airdrop
+          retention-days: 14

@@ -158,15 +158,21 @@ fn parse_rx(buffer: &[u8]) -> Option<io::Result<Received>> {
 }
 
 /// The host's interface: packets from its IP stack come in on a channel,
-/// packets for it go out through `deliver`.
+/// packets for it go out through `deliver`. What the host sends is
+/// filtered by [`egress`] first.
 pub struct ChannelNetif<D: FnMut(Vec<u8>)> {
     outbound: mpsc::Receiver<Vec<u8>>,
     deliver: D,
+    filter: Egress,
 }
 
 impl<D: FnMut(Vec<u8>)> ChannelNetif<D> {
-    pub fn new(outbound: mpsc::Receiver<Vec<u8>>, deliver: D) -> Self {
-        ChannelNetif { outbound, deliver }
+    pub fn new(outbound: mpsc::Receiver<Vec<u8>>, deliver: D, filter: Egress) -> Self {
+        ChannelNetif {
+            outbound,
+            deliver,
+            filter,
+        }
     }
 }
 
@@ -179,6 +185,9 @@ impl<D: FnMut(Vec<u8>)> Netif for ChannelNetif<D> {
                     "the AWDL interface went away",
                 ));
             };
+            if !self.filter.allows(&data) {
+                continue;
+            }
             // Only link-local unicast and multicast reach a peer; the rest
             // (IPv4, global addresses) has nowhere to go on this link.
             if let Some(packet) = Ipv6Packet::from_ip(data) {
@@ -190,6 +199,114 @@ impl<D: FnMut(Vec<u8>)> Netif for ChannelNetif<D> {
     fn deliver(&mut self, packet: Ipv6Packet) {
         (self.deliver)(packet.data);
     }
+}
+
+/// What of the host's own traffic may leave on AWDL (`docs/AIRDROP.md`
+/// section 8.2): unicast to a peer, neighbour discovery, and mDNS that does
+/// not name this computer. Windows' LLMNR, SSDP, WS-Discovery, MLD reports
+/// and its own mDNS answers (the computer's name, its shares) stay home.
+#[derive(Clone, Debug, Default)]
+pub struct Egress {
+    /// DNS labels never to send, lower case: the computer's name.
+    pub private_labels: Vec<String>,
+}
+
+const UDP: u8 = 17;
+const ICMPV6: u8 = 58;
+const MDNS_PORT: u16 = 5353;
+
+impl Egress {
+    pub fn allows(&self, ip: &[u8]) -> bool {
+        if ip.len() < 40 || ip[0] >> 4 != 6 {
+            return false;
+        }
+        // Unicast goes to a peer that asked for it.
+        if ip[24] != 0xff {
+            return true;
+        }
+        // No extension headers on anything we let through.
+        match ip[6] {
+            ICMPV6 => ip.get(40).is_some_and(|t| (133..=137).contains(t)),
+            UDP => {
+                let Some(udp) = ip.get(40..48) else {
+                    return false;
+                };
+                let dst = u16::from_be_bytes([udp[2], udp[3]]);
+                dst == MDNS_PORT && !self.names_private(&ip[48..])
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a DNS message names this computer anywhere (or can't be
+    /// read, which counts as yes).
+    fn names_private(&self, dns: &[u8]) -> bool {
+        let Some(names) = dns_names(dns) else {
+            return true;
+        };
+        names.iter().any(|labels| {
+            labels.iter().any(|label| {
+                self.private_labels
+                    .iter()
+                    .any(|private| label.eq_ignore_ascii_case(private))
+            })
+        })
+    }
+}
+
+/// Every name in a DNS message's questions and records, as labels.
+fn dns_names(msg: &[u8]) -> Option<Vec<Vec<String>>> {
+    let count = |at: usize| -> Option<usize> {
+        Some(u16::from_be_bytes([*msg.get(at)?, *msg.get(at + 1)?]) as usize)
+    };
+    let questions = count(4)?;
+    let records = count(6)? + count(8)? + count(10)?;
+    let mut at = 12;
+    let mut names = Vec::new();
+    for i in 0..questions + records {
+        let (name, next) = dns_name(msg, at)?;
+        names.push(name);
+        at = next;
+        if i < questions {
+            at += 4;
+        } else {
+            let rtype = count(at)?;
+            let rdlen = count(at + 8)?;
+            let rdata = at + 10;
+            // SRV and PTR carry a name too.
+            match rtype {
+                12 => names.push(dns_name(msg, rdata)?.0),
+                33 => names.push(dns_name(msg, rdata + 6)?.0),
+                _ => {}
+            }
+            at = rdata + rdlen;
+        }
+        if at > msg.len() {
+            return None;
+        }
+    }
+    Some(names)
+}
+
+fn dns_name(msg: &[u8], mut at: usize) -> Option<(Vec<String>, usize)> {
+    let mut labels = Vec::new();
+    let mut end = None;
+    for _ in 0..64 {
+        let len = *msg.get(at)? as usize;
+        if len == 0 {
+            return Some((labels, end.unwrap_or(at + 1)));
+        }
+        if len & 0xc0 == 0xc0 {
+            let target = ((len & 0x3f) << 8) | *msg.get(at + 1)? as usize;
+            end.get_or_insert(at + 2);
+            at = target;
+            continue;
+        }
+        let label = msg.get(at + 1..at + 1 + len)?;
+        labels.push(String::from_utf8_lossy(label).into_owned());
+        at += 1 + len;
+    }
+    None
 }
 
 /// A random locally administered unicast address, new each time the card
@@ -299,6 +416,66 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::watch;
 
+    fn ip(next: u8, dst: [u8; 16], payload: &[u8]) -> Vec<u8> {
+        let mut p = vec![0x60, 0, 0, 0];
+        p.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        p.extend_from_slice(&[next, 255]);
+        p.extend_from_slice(&MacAddr([2, 0, 0, 0, 0, 1]).link_local().octets());
+        p.extend_from_slice(&dst);
+        p.extend_from_slice(payload);
+        p
+    }
+
+    fn mdns(names: &[&str]) -> Vec<u8> {
+        let mut dns = vec![0, 0, 0x84, 0, 0, 0, 0, names.len() as u8, 0, 0, 0, 0];
+        for name in names {
+            for label in name.split('.') {
+                dns.push(label.len() as u8);
+                dns.extend_from_slice(label.as_bytes());
+            }
+            dns.push(0);
+            // AAAA, IN, ttl, 16 bytes
+            dns.extend_from_slice(&[0, 28, 0, 1, 0, 0, 0, 120, 0, 16]);
+            dns.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        }
+        let mut udp = vec![0x14, 0xe9, 0x14, 0xe9];
+        udp.extend_from_slice(&((8 + dns.len()) as u16).to_be_bytes());
+        udp.extend_from_slice(&[0, 0]);
+        udp.extend_from_slice(&dns);
+        udp
+    }
+
+    #[test]
+    fn the_hosts_own_multicast_stays_home() {
+        let filter = Egress {
+            private_labels: vec!["desktop-ryen".into()],
+        };
+        let mdns_group: [u8; 16] = "ff02::fb".parse::<std::net::Ipv6Addr>().unwrap().octets();
+        let llmnr: [u8; 16] = "ff02::1:3".parse::<std::net::Ipv6Addr>().unwrap().octets();
+        let peer = MacAddr([2, 0, 0, 0, 0, 2]).link_local().octets();
+
+        assert!(filter.allows(&ip(6, peer, &[0; 20])));
+        assert!(filter.allows(&ip(UDP, mdns_group, &mdns(&["0a1b2c3d4e5f.local"]))));
+        assert!(filter.allows(&ip(
+            UDP,
+            mdns_group,
+            &mdns(&["0a1b2c3d4e5f._airdrop._tcp.local"])
+        )));
+        assert!(!filter.allows(&ip(UDP, mdns_group, &mdns(&["DESKTOP-RYEN.local"]))));
+        let mut llmnr_udp = mdns(&["x.local"]);
+        llmnr_udp[2..4].copy_from_slice(&5355u16.to_be_bytes());
+        assert!(!filter.allows(&ip(UDP, llmnr, &llmnr_udp)));
+        // Neighbour solicitation passes, MLD reports do not.
+        assert!(filter.allows(&ip(ICMPV6, llmnr, &[135, 0, 0, 0])));
+        assert!(!filter.allows(&ip(ICMPV6, llmnr, &[143, 0, 0, 0])));
+        // Garbage mDNS counts as naming us.
+        assert!(!filter.allows(&ip(
+            UDP,
+            mdns_group,
+            &[0x14, 0xe9, 0x14, 0xe9, 0, 9, 0, 0, 0xff]
+        )));
+    }
+
     #[test]
     fn radiotap_fields() {
         // present: flags + dBm antsignal; flags = FCS at end.
@@ -362,9 +539,13 @@ mod tests {
                 let (read, write) = tokio::io::split(service_end);
                 Ok((
                     LinkAir::new(read, write, setup(6, addr.0)),
-                    ChannelNetif::new(outbound, move |p| {
-                        let _ = delivered_tx.send(p);
-                    }),
+                    ChannelNetif::new(
+                        outbound,
+                        move |p| {
+                            let _ = delivered_tx.send(p);
+                        },
+                        Egress::default(),
+                    ),
                 ))
             },
             peers_tx,

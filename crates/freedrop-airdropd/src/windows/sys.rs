@@ -437,3 +437,16 @@ pub fn load_wintun(path: &std::path::Path) -> io::Result<wintun::Wintun> {
     // FreeDrop's installer into the service's own (admin-only) folder.
     unsafe { wintun::load_from_path(path) }.map_err(io::Error::other)
 }
+
+/// The process serving the other end of a pipe.
+pub fn pipe_server_pid(pipe: &impl AsRawHandle) -> io::Result<u32> {
+    let mut pid = 0;
+    // SAFETY: a live pipe handle.
+    check(unsafe {
+        windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(
+            pipe.as_raw_handle(),
+            &mut pid,
+        )
+    })?;
+    Ok(pid)
+}

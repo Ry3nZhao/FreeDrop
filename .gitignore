@@ -7,3 +7,8 @@ Thumbs.db
 
 # Local Claude Code preview config
 .claude/
+
+# AirDrop component builds (radios/build.ps1, installer/airdrop/stage.ps1)
+radios/work/
+radios/out/
+installer/airdrop/stage/

@@ -1,0 +1,54 @@
+; SPDX-License-Identifier: MIT
+; FreeDrop's WinUSB binding for the USB Wi-Fi adapters its Realtek radio
+; drives over libusb: TP-Link RTL8832CU (2357:0150), the RTL8821CU's WLAN
+; function (0BDA:C820, MI_02) and the RTL8811CU (0BDA:C811). Written after nekodrop's
+; driver/winusb/nekodrop_winusb.inf (MIT, commit 663f396).
+;
+; Ships no binary: the function driver is Windows' own winusb.sys, through
+; Include/Needs of the inbox winusb.inf. Matches only generic IDs, which
+; rank below the vendor driver, so adding it takes over nothing; the
+; service binds it explicitly. DeviceInterfaceGUIDs is the interface the
+; radio's libusb opens; keep it stable.
+;
+; docs/AIRDROP.md section 6.3, option C: whether binding Windows' generic
+; "WinUsb Device" instead (no INF of ours, no certificate) is enough for
+; libusb is to be checked on a real adapter. Until then, this INF.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %Provider%
+CatalogFile = freedrop_winusb.cat
+DriverVer   = 12/24/2026,0.1.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models, NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%Rtl8832cu% = WinUSB_Install, USB\VID_2357&PID_0150
+%Rtl8821cu% = WinUSB_Install, USB\VID_0BDA&PID_C820&MI_02
+%Rtl8811cu% = WinUSB_Install, USB\VID_0BDA&PID_C811
+
+[WinUSB_Install.NT]
+Include = winusb.inf
+Needs   = winusb.NT
+
+[WinUSB_Install.NT.Services]
+Include = winusb.inf
+Needs   = winusb.NT.Services
+
+[WinUSB_Install.NT.HW]
+Include = winusb.inf
+Needs   = winusb.NT.HW
+AddReg  = WinUSB_HwAddReg
+
+[WinUSB_HwAddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{F1524FB8-F010-49B1-908D-EAAEF1A5261C}"
+
+[Strings]
+Provider  = "FreeDrop"
+Rtl8832cu = "Wi-Fi adapter in use by FreeDrop AirDrop (RTL8832CU)"
+Rtl8821cu = "Wi-Fi adapter in use by FreeDrop AirDrop (RTL8821CU)"
+Rtl8811cu = "Wi-Fi adapter in use by FreeDrop AirDrop (RTL8811CU)"

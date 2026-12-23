@@ -1,0 +1,142 @@
+; SPDX-License-Identifier: MIT
+; FreeDrop's copy of the user-mode register proxy INF. Adapted from
+; nekodrop's driver/regproxy/winawdl_regproxy.inf (MIT, commit 663f396),
+; itself adapted from winawdl's RTL8852CE proxy (MIT). See NOTICE.
+;
+; Binds the PCIe Wi-Fi cards in crates/freedrop-airdropd/src/catalog.rs
+; (a test keeps the two lists equal) to a UMDF 2 driver that only maps the
+; card's registers to the radio process FreeDrop's AirDrop service starts.
+; Matches only the generic IDs (no SUBSYS), which rank below the vendors'
+; own drivers: adding the package to the driver store takes over nothing.
+; The service binds it explicitly while AirDrop is in use, and gives the
+; card back after.
+;
+; Unsigned here. The catalog is made with Inf2Cat at build time and signed
+; on the user's computer at install (docs/AIRDROP.md section 6.3).
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = WinAwdlRadio
+ClassGuid   = {42c93386-3172-4834-9a73-d5dbe38443f8}
+Provider    = %Provider%
+CatalogFile = freedrop_regproxy.cat
+DriverVer   = 12/24/2026,0.1.0.0
+PnpLockdown = 1
+
+[ClassInstall32]
+AddReg = Class_AddReg
+
+[Class_AddReg]
+HKR,,,,%ClassName%
+HKR,,Icon,,"-5"
+
+[Manufacturer]
+%Provider% = Models, NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_2723
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_2725
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_43F0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_A0F0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_02F0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_06F0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_34F0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_3DF0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_4DF0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_51F0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_51F1
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_54F0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_7A70
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_7AF0
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_7E40
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_7F70
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_7740
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_E440
+%Iwm% = RegProxy, PCI\VEN_8086&DEV_A370
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_272B
+%Iwx% = RegProxy, PCI\VEN_8086&DEV_A840
+%Rtl% = RegProxy, PCI\VEN_10EC&DEV_C852
+%Rtl% = RegProxy, PCI\VEN_10EC&DEV_B852
+%Rtl% = RegProxy, PCI\VEN_10EC&DEV_B85B
+%Rtl% = RegProxy, PCI\VEN_10EC&DEV_C822
+%Rtl% = RegProxy, PCI\VEN_10EC&DEV_C821
+%Rtw89% = RegProxy, PCI\VEN_10EC&DEV_8922
+%Rtw89% = RegProxy, PCI\VEN_10EC&DEV_892B
+%Mt792x% = RegProxy, PCI\VEN_14C3&DEV_0616
+%Mt792x% = RegProxy, PCI\VEN_14C3&DEV_7922
+%Mt792x% = RegProxy, PCI\VEN_0B48&DEV_7922
+%Mt792x% = RegProxy, PCI\VEN_14C3&DEV_7920
+%Mt792x% = RegProxy, PCI\VEN_14C3&DEV_7961
+%Mt792x% = RegProxy, PCI\VEN_14C3&DEV_0608
+%Mt7925% = RegProxy, PCI\VEN_14C3&DEV_7902
+%Mt7925% = RegProxy, PCI\VEN_14C3&DEV_7925
+%Mt7925% = RegProxy, PCI\VEN_14C3&DEV_0717
+%Mt7925% = RegProxy, PCI\VEN_14C3&DEV_7927
+%Mt7925% = RegProxy, PCI\VEN_14C3&DEV_6639
+%Mt7925% = RegProxy, PCI\VEN_14C3&DEV_0738
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+freedrop_regproxy.dll = 1
+
+[DestinationDirs]
+RegProxy_Copy = 13
+
+[RegProxy.NT]
+CopyFiles = RegProxy_Copy
+Include   = WUDFRD.inf
+Needs     = WUDFRD.NT
+
+[RegProxy_Copy]
+freedrop_regproxy.dll
+
+[RegProxy.NT.HW]
+Include = WUDFRD.inf
+Needs   = WUDFRD.NT.HW
+AddReg  = RegProxy_HwAddReg
+
+[RegProxy_HwAddReg]
+; The device object: SYSTEM and Administrators only.
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+; Ask for MSI, as the vendor drivers do: some boards route no line-based
+; interrupt to the Wi-Fi slot (nekodrop #236).
+HKR,"Interrupt Management\MessageSignaledInterruptProperties",MSISupported,0x00010001,1
+
+[RegProxy.NT.Services]
+; The reflector as the function driver (Windows 10 22H2 needs it added here:
+; nekodrop #18, #12).
+AddService = WUDFRd, 0x000001fa, WUDFRD_ServiceInstall
+
+[WUDFRD_ServiceInstall]
+DisplayName   = %WudfRdDisplayName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[RegProxy.NT.Wdf]
+UmdfService               = freedrop_regproxy, RegProxy_Umdf
+UmdfServiceOrder          = freedrop_regproxy
+UmdfDirectHardwareAccess  = AllowDirectHardwareAccess
+UmdfRegisterAccessMode    = RegisterAccessUsingUserModeMapping
+; A host process of its own, so another UMDF driver's crash cannot take the
+; proxy (and its DMA stop) with it (nekodrop #346).
+UmdfHostProcessSharing    = ProcessSharingDisabled
+
+[RegProxy_Umdf]
+UmdfLibraryVersion = 2.31.0
+ServiceBinary      = %13%\freedrop_regproxy.dll
+
+[Strings]
+Provider     = "FreeDrop"
+ClassName    = "FreeDrop AirDrop radios"
+Iwx          = "Wi-Fi card in use by FreeDrop AirDrop (Intel)"
+Iwm          = "Wi-Fi card in use by FreeDrop AirDrop (Intel 9560)"
+Rtl          = "Wi-Fi card in use by FreeDrop AirDrop (Realtek)"
+Rtw89        = "Wi-Fi card in use by FreeDrop AirDrop (Realtek RTL8922AE)"
+Mt792x       = "Wi-Fi card in use by FreeDrop AirDrop (MediaTek MT792x)"
+Mt7925       = "Wi-Fi card in use by FreeDrop AirDrop (MediaTek MT7902/7925/7927)"
+DiskName     = "FreeDrop AirDrop register proxy"
+WudfRdDisplayName = "Windows Driver Foundation - User-mode Driver Framework Reflector"

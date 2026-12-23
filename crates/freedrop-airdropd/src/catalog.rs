@@ -9,6 +9,8 @@ use crate::protocol::Bus;
 pub enum Backend {
     /// Intel AX200 and later (nekodrop `iwxradio`).
     Iwx,
+    /// Intel Wireless-AC 9560 at 8086:A370 (nekodrop `iwmradio`).
+    Iwm,
     /// MediaTek MT7920/7921/7922 (nekodrop `mtkradio`).
     Mt792x,
     /// MediaTek MT7902/7925/7927 (nekodrop `mtradio`).
@@ -23,6 +25,7 @@ impl Backend {
     pub fn program(self) -> &'static str {
         match self {
             Backend::Iwx => "freedrop-radio-iwx.exe",
+            Backend::Iwm => "freedrop-radio-iwm.exe",
             Backend::Mt792x => "freedrop-radio-mt792x.exe",
             Backend::Mt7925 => "freedrop-radio-mt7925.exe",
             Backend::Rtl => "freedrop-radio-rtl.exe",
@@ -33,6 +36,7 @@ impl Backend {
     pub fn name(self) -> &'static str {
         match self {
             Backend::Iwx => "iwx",
+            Backend::Iwm => "iwm",
             Backend::Mt792x => "mt792x",
             Backend::Mt7925 => "mt7925",
             Backend::Rtl => "rtl",
@@ -59,6 +63,27 @@ pub struct Entry {
     pub support: Support,
 }
 
+impl Entry {
+    /// The radio's command line (nekodrop's grammar, shared by its radios:
+    /// channel, width, then chip flags). It serves `radio_link` on
+    /// winawdl's pipe and finds the card through the register proxy or
+    /// WinUSB itself.
+    pub fn radio_args(&self, channel: u8) -> Vec<String> {
+        let width = if channel <= 14 { 20 } else { 80 };
+        let mut args = vec![channel.to_string(), "--width".into(), width.to_string()];
+        match (self.backend, self.bus) {
+            (Backend::Rtl, Bus::Usb) => {
+                args.push("--usb".into());
+                args.push(format!("{:04x}:{:04x}", self.vendor, self.device));
+            }
+            (Backend::Mt7925, _) if self.name.contains("MT7925") => args.push("--mt7925".into()),
+            (Backend::Mt7925, _) if self.name.contains("MT7927") => args.push("--mt7927".into()),
+            _ => {}
+        }
+        args
+    }
+}
+
 const fn pci(device: u16, name: &'static str, backend: Backend, support: Support) -> Entry {
     Entry {
         bus: Bus::Pci,
@@ -79,6 +104,8 @@ const INTEL: u16 = 0x8086;
 const REALTEK: u16 = 0x10EC;
 const MEDIATEK: u16 = 0x14C3;
 const QUALCOMM: u16 = 0x17CB;
+/// ITTIM, which ships MediaTek MT7922 modules under its own vendor ID.
+const ITTIM: u16 = 0x0B48;
 
 use Backend::*;
 use Support::*;
@@ -109,7 +136,7 @@ pub const CARDS: &[Entry] = &[
     ),
     with_vendor(pci(0xE440, "Intel Wi-Fi 7 BE201", Iwx, Experimental), INTEL),
     with_vendor(
-        pci(0xA370, "Intel Wireless-AC 9560", Iwx, Experimental),
+        pci(0xA370, "Intel Wireless-AC 9560", Iwm, Experimental),
         INTEL,
     ),
     with_vendor(pci(0x272B, "Intel Wi-Fi 7 BE200", Iwx, Experimental), INTEL),
@@ -126,6 +153,10 @@ pub const CARDS: &[Entry] = &[
         MEDIATEK,
     ),
     with_vendor(pci(0x7922, "MediaTek MT7922", Mt792x, Tested), MEDIATEK),
+    with_vendor(
+        pci(0x7922, "MediaTek MT7922 (ITTIM)", Mt792x, Tested),
+        ITTIM,
+    ),
     with_vendor(pci(0x7920, "MediaTek MT7920", Mt792x, Tested), MEDIATEK),
     with_vendor(pci(0x7961, "MediaTek MT7921", Mt792x, Tested), MEDIATEK),
     with_vendor(
@@ -166,6 +197,14 @@ pub const CARDS: &[Entry] = &[
         vendor: 0x0BDA,
         device: 0xC820,
         name: "Realtek RTL8821CU (USB)",
+        backend: Rtl,
+        support: Experimental,
+    },
+    Entry {
+        bus: Bus::Usb,
+        vendor: 0x0BDA,
+        device: 0xC811,
+        name: "Realtek RTL8811CU (USB)",
         backend: Rtl,
         support: Experimental,
     },
@@ -330,6 +369,43 @@ mod tests {
         };
         assert_eq!(device, wifi);
         assert_eq!(hardware_id, r"USB\VID_0BDA&PID_C820&MI_02");
+    }
+
+    #[test]
+    fn radio_command_lines() {
+        let usb = CARDS.iter().find(|e| e.vendor == 0x2357).unwrap();
+        assert_eq!(
+            usb.radio_args(149),
+            ["149", "--width", "80", "--usb", "2357:0150"]
+        );
+        let mt7927 = CARDS.iter().find(|e| e.device == 0x6639).unwrap();
+        assert_eq!(mt7927.radio_args(6), ["6", "--width", "20", "--mt7927"]);
+    }
+
+    /// The register proxy's INF binds exactly the PCIe cards listed here.
+    #[test]
+    fn the_regproxy_inf_matches_the_catalog() {
+        let inf = include_str!("../../../installer/airdrop/driver/regproxy/freedrop_regproxy.inf");
+        let mut in_inf: Vec<(u16, u16)> = inf
+            .lines()
+            .filter(|l| l.contains("= RegProxy,"))
+            .filter_map(|l| parse_id(l.split(',').nth(1)?.trim()))
+            .map(|(_, v, d)| (v, d))
+            .collect();
+        let mut in_catalog: Vec<(u16, u16)> = CARDS
+            .iter()
+            .filter(|e| e.bus == Bus::Pci)
+            .map(|e| (e.vendor, e.device))
+            .collect();
+        in_inf.sort();
+        in_catalog.sort();
+        assert_eq!(in_inf, in_catalog);
+
+        let usb = include_str!("../../../installer/airdrop/driver/winusb/freedrop_winusb.inf");
+        for entry in CARDS.iter().filter(|e| e.bus == Bus::Usb) {
+            let id = format!("USB\\VID_{:04X}&PID_{:04X}", entry.vendor, entry.device);
+            assert!(usb.contains(&id), "{id}");
+        }
     }
 
     #[test]

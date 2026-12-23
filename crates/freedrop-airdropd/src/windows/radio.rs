@@ -2,7 +2,8 @@
 //! Wintun interface, and owly-awdl's node between them.
 
 use std::io;
-use std::process::{Child, Command};
+use std::io::Write;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ use tracing::{info, warn};
 
 use super::platform::Paths;
 use super::sys::{self, Job, TimerResolution};
-use crate::awdl::{self, ChannelNetif, DEFAULT_CHANNEL, LinkAir};
+use crate::awdl::{self, ChannelNetif, DEFAULT_CHANNEL, Egress, LinkAir};
 use crate::service::{Card, Radio};
 
 /// The interface FreeDrop's AirDrop adapter looks for.
@@ -31,6 +32,7 @@ const HOST_QUEUE: usize = 512;
 pub struct WindowsRadio {
     running: Option<Running>,
     child: Arc<Mutex<Child>>,
+    stdin: Option<ChildStdin>,
     exited: Arc<AtomicBool>,
     _job: Job,
     session: Arc<wintun::Session>,
@@ -70,17 +72,14 @@ impl WindowsRadio {
                 .map_err(io::Error::other)?,
         );
 
-        let pipe = format!(
-            r"\\.\pipe\freedrop-radio-{}",
-            crate::service::mac(awdl::random_address().0).replace(':', "")
-        );
+        let pipe = freedrop_radio_link::WINAWDL_PIPE_NAME;
         let job = Job::kill_on_close()?;
-        let child = Command::new(&program)
-            .arg("--pipe")
-            .arg(&pipe)
-            .arg("--device")
-            .arg(&card.device.instance_id)
+        let mut child = Command::new(&program)
+            .args(card.entry.radio_args(DEFAULT_CHANNEL))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
             .spawn()?;
+        let stdin = child.stdin.take();
         job.assign(&child)?;
         info!(
             "started {} for {} (pid {})",
@@ -141,7 +140,10 @@ impl WindowsRadio {
         };
 
         let timer = TimerResolution::fine();
-        let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "FreeDrop".into());
+        // The computer's name never goes on the air: the AWDL host name is
+        // the (random) address, and the egress filter drops mDNS naming it.
+        let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+        let name = crate::service::mac(addr.0).replace(':', "");
         let cfg = Config::new(
             addr,
             &name,
@@ -151,15 +153,21 @@ impl WindowsRadio {
             },
         );
         let (peers_tx, peer_list) = watch::channel(Vec::<PeerInfo>::new());
-        let open_pipe = pipe.clone();
+        let radio_pid = child.lock().unwrap_or_else(|e| e.into_inner()).id();
         let running = driver::spawn(
             cfg,
             move || {
-                let client = connect(&open_pipe)?;
+                let client = connect(pipe, radio_pid)?;
                 let (read, write) = tokio::io::split(client);
                 Ok((
                     LinkAir::new(read, write, awdl::setup(DEFAULT_CHANNEL, addr.0)),
-                    ChannelNetif::new(host_rx, deliver),
+                    ChannelNetif::new(
+                        host_rx,
+                        deliver,
+                        Egress {
+                            private_labels: vec![computer.to_ascii_lowercase()],
+                        },
+                    ),
                 ))
             },
             peers_tx,
@@ -193,6 +201,7 @@ impl WindowsRadio {
         Ok(WindowsRadio {
             running: Some(running),
             child,
+            stdin,
             exited,
             _job: job,
             session,
@@ -208,14 +217,25 @@ impl WindowsRadio {
 
 /// The radio process's pipe, once it is listening. Runs inside the node's
 /// runtime, so the pipe is registered with it.
-fn connect(name: &str) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+/// Only the pipe our own child serves: the name is fixed (winawdl's), so
+/// another process could have taken it first.
+fn connect(name: &str, pid: u32) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     // winerror.h
     const ERROR_FILE_NOT_FOUND: i32 = 2;
     const ERROR_PIPE_BUSY: i32 = 231;
     let deadline = Instant::now() + RADIO_START;
     loop {
         match ClientOptions::new().open(name) {
-            Ok(client) => return Ok(client),
+            Ok(client) => {
+                let server = sys::pipe_server_pid(&client)?;
+                if server != pid {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("{name} is served by process {server}, not the radio ({pid})"),
+                    ));
+                }
+                return Ok(client);
+            }
             Err(e)
                 if matches!(
                     e.raw_os_error(),
@@ -255,10 +275,14 @@ impl Radio for WindowsRadio {
         if let Some(running) = self.running.take() {
             running.stop();
         }
-        // The radio process stops DMA when its pipe closes; give it a
-        // moment, then end it. The register proxy replays its stop
+        // Ask the radio to stop (the Intel and MediaTek radios power the
+        // firmware and DMA down on "quit"; the Realtek one stops once its
+        // pipe closes), then end it. The register proxy replays its stop
         // sequence when the process's handle closes in any case.
-        let deadline = Instant::now() + Duration::from_secs(3);
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(b"quit\n");
+        }
+        let deadline = Instant::now() + Duration::from_secs(6);
         while !self.exited.load(Ordering::SeqCst) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
