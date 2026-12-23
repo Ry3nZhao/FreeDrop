@@ -1,0 +1,317 @@
+# 与其他厂商分享协议互通（设计）
+
+本文说明 FreeDrop 怎样和不装 FreeDrop 的设备互传文件：LocalSend、Google Quick Share、小米互传、
+OPPO 互传（互传联盟）、华为分享。原生 AirDrop 由另一条分支负责（`claude/native-airdrop-*`），这里只在抽象层上和它对齐。
+
+状态标记：**已实现** = 代码在本分支、有自动测试；**设计** = 只有本文；**未测** = 没有在真机上验证。
+所有“真机”结论都标明了出处；没有标出处的协议细节来自下表的上游代码，未经本项目在真机上复核。
+
+---
+
+## 1. 原则
+
+1. **每个协议都是可选模块，默认关。** 设置页“互通”里逐个打开。关着的模块不开端口、不发广播、不连任何服务器。
+2. **外部设备第一次发来东西，一律要用户确认**，不管可见性设成什么。确认框写明协议名和该协议的安全等级（第 3 节）。
+   用户可以把某台外部设备标为“以后自动接收”，但弱认证协议（第 3 节 C、D 级）的这个选项旁边有醒目提示：对方身份是可以被同一网络里的人冒充的。
+3. **绝不在 FreeDrop 设备之间退回外部协议。** 判定和做法见第 4 节。
+4. **只走加密的路线。** 协议本身有明文模式的（LocalSend 的 HTTP 模式、下载 API），FreeDrop 不实现、也不接受。
+5. **账号信息只存在本机。** 唯一需要账号的是小米互传；FreeDrop 只和小米自己的账号服务器通信，不经任何第三方（第 6.3 节、第 9 节）。
+6. **代码来源：** 只用授权兼容 GPL-3.0-only 的上游（MIT、Apache-2.0、GPL-3.0）。nekodrop（GPL-2.0-only）只读文档做对照，**不拷贝、不链接**它的代码，
+   因此不需要独立进程。每份参考或引入的代码在 `NOTICE` 和 `licenses/` 里写明（第 10 节）。
+
+---
+
+## 2. 总体结构
+
+```
+freedrop-core   ── 现有：身份、组、FreeDrop 协议、传输状态机、Node 门面
+freedrop-net    ── 现有：mDNS + QUIC
+freedrop-interop  ── 新：外部协议模块（本分支）
+   ├─ common     外部设备、报价、决定、进度、安全等级（抽象层草案，第 5 节）
+   ├─ localsend  LocalSend v2.x（HTTPS）
+   ├─ quickshare Quick Share（mDNS + UKEY2 + SecureMessage）
+   ├─ mta        互传联盟 MTA（OPPO / 一加 / realme / vivo / 小米 …，BLE GATT + 局域网 HTTPS/WSS）
+   ├─ xiaomi     小米互传 Lyra（mDNS + KCP + 账号证书）
+   └─ huawei     华为分享（CoAP 发现 + RSA 身份 + AES-GCM + DFile）
+```
+
+- 每个模块是 `freedrop-interop` 里的一个 Cargo feature，桌面和 Android 构建按平台开关。
+- 全部在 FreeDrop 主进程里运行：上游都是 MIT 或 GPL-3.0，没有 GPL-2.0 代码，不需要独立进程。
+  如果以后确需借用 nekodrop 自己写的代码（GPL-2.0-only），只能放进单独的可执行文件，经管道通信，单独列在 `licenses/` 里；目前没有这样的部分。
+- 模块之间不共享连接或密钥。每个模块有自己的长期身份文件，放在数据目录的 `interop/<协议>/` 下，
+  Windows 用 DPAPI 包裹，其他平台 `0600`（与 `identity.key` 的做法一致）。FreeDrop 自己的 Ed25519 身份**不**拿去给外部协议用，免得外部协议的弱点牵连到它。
+
+---
+
+## 3. 安全等级
+
+FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`docs/SECURITY-TRANSPORT.md`）。外部协议做不到这么强，
+安全性由对方协议决定。界面按下面的等级显示徽标和提示：
+
+| 等级 | 含义 | 界面 |
+|------|------|------|
+| A | 加密，双方都由可信根认证（例如厂商账号签发的证书） | 普通徽标，不额外提示 |
+| B | 加密，首次接触信任（TOFU）后钉住对方证书；首次接触可被同网段的主动攻击者冒充 | 首次接收确认框显示对方指纹；以后指纹变了就拦下并警告 |
+| C | 加密，但不认证对方；协议提供**核对码**，用户核对一致才算安全 | 确认框里大字显示核对码，提示“请确认对方屏幕上的数字相同” |
+| D | 加密，不认证，也没有核对码；同一网络或蓝牙范围内的主动攻击者可以冒充或做中间人 | 橙色提示：“此协议无法确认对方身份，只在你信任的网络中使用” |
+| — | 明文 | 不实现 |
+
+各协议的等级（详见第 6 节）：
+
+| 协议 | 链路加密 | 认证 | 等级 |
+|------|----------|------|------|
+| LocalSend v2（HTTPS） | TLS 1.2/1.3 | 服务端证书指纹由组播报文自报，首次信任后钉住；客户端证书 FreeDrop 会要，但官方 LocalSend 不一定给 | B（FreeDrop 发送时）；接收时对方没给客户端证书则为 D |
+| Quick Share | UKEY2（P-256 ECDH）→ AES-256-CBC + HMAC-SHA256 | 匿名；4 位核对码（由握手密钥导出） | C |
+| 互传联盟 MTA | BLE 上 P-256 ECDH 交换会话密钥（AES-CBC，固定 IV），传输走 HTTPS（自签证书）+ WSS | 无 | D |
+| 小米互传 Lyra（已登录） | KCP 之上的认证加密会话，MiShare 文件流 AES-128-GCM | 双方出示小米账号签发的设备证书（同账号） | A |
+| 华为分享（兼容路径） | AES-GCM（会话密钥由 RSA 交换） | 对方 RSA 公钥首次信任；华为“标准路径”要求华为根证书，FreeDrop 拿不到，所以只能走对苹果/PC 开放的兼容路径 | D（经核实后可能是 B，见 6.5） |
+
+> 说明：上表 MTA、Lyra、华为的细节来自上游代码（mtapy / CatShare、HyperClix、anDrop），尚未由本项目在真机上复核。
+
+---
+
+## 4. 不在 FreeDrop 设备之间降级
+
+1. **发送选路：** 同一台物理设备如果既以 FreeDrop 身份出现、又以外部协议出现，雷达只显示 FreeDrop 那一项，发送一律走 FreeDrop 协议。
+   判定“同一台设备”：
+   - FreeDrop 打开某个外部模块时，在该协议允许附加字段的地方带上标记（LocalSend 报文里的 `"freedrop": 1`，官方实现会忽略未知字段）。
+     带标记的外部设备不进雷达。
+   - 没有地方放标记的协议（Quick Share、MTA、华为），用地址判定：外部设备的 IP 与某台在线 FreeDrop 设备的已知地址相同，就隐藏外部项。
+2. **接收：** 外部协议发来的东西永远按“外部设备”处理，不会被当成“我的设备”自动接收，哪怕名字一样。
+3. **标记不是认证。** 攻击者可以去掉标记冒充一台外部设备，但这只会让它以“外部设备 + 弱认证提示”的身份出现，碰不到 FreeDrop 的信任关系。
+4. FreeDrop 自己的协议不会因为外部模块的存在而改变：不加任何回落开关，外部模块失败也不影响 FreeDrop 通道。
+
+---
+
+## 5. 外部设备抽象层（草案，待与 AirDrop 会话对齐）
+
+原生 AirDrop 会话负责最终的抽象层。在它的文档转来之前，本分支先按下面的草案写各协议模块，
+模块只依赖 `freedrop-interop::common` 里的这几个类型；接入 `freedrop-core` 的 `Node` 和界面的那一层等抽象层定稿后再写，
+改动只在适配层，不影响各协议内部。
+
+### 5.1 类型
+
+```rust
+/// 外部协议的名字，也是设置项和数据目录的键。
+pub enum ProtocolId { LocalSend, QuickShare, Mta, Xiaomi, Huawei, AirDrop }
+
+/// 安全等级，见第 3 节。
+pub enum SecurityLevel { A, B, C, D }
+
+/// 一台外部设备。`key` 在本协议内稳定（LocalSend 用证书指纹，Quick Share 用 endpoint id，……），
+/// 全局唯一键是 `"<protocol>:<key>"`。
+pub struct ExternalPeer {
+    pub protocol: ProtocolId,
+    pub key: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub kind: PeerKind,            // phone / tablet / desktop / laptop / unknown
+    pub security: SecurityLevel,   // 这台设备在这个协议下实际达到的等级
+    pub fingerprint: Option<String>, // 给用户核对的指纹（B 级）
+    pub addrs: Vec<SocketAddr>,
+    pub freedrop_marker: bool,     // 自报是 FreeDrop（第 4 节）
+}
+
+/// 对方发来的报价，等用户决定。
+pub struct IncomingOffer {
+    pub peer: ExternalPeer,
+    pub items: Vec<OfferItem>,     // 名字、大小、MIME、是否文本
+    pub text_preview: Option<String>,
+    pub verification_code: Option<String>, // C 级协议的核对码
+}
+
+pub enum Decision { Accept, Decline }
+
+pub enum InteropEvent {
+    PeerFound(ExternalPeer),
+    PeerLost { protocol: ProtocolId, key: String },
+    Offer { id: OfferId, offer: IncomingOffer, reply: oneshot::Sender<Decision> },
+    Progress { transfer: ExternalTransferId, bytes_done: u64, bytes_total: u64 },
+    Finished { transfer: ExternalTransferId, result: Result<Vec<PathBuf>, String> },
+}
+```
+
+### 5.2 每个模块实现
+
+```rust
+#[async_trait]
+pub trait ShareProtocol: Send + Sync + 'static {
+    fn id(&self) -> ProtocolId;
+    /// 打开模块：开端口、开始发现和广播。事件从 `events` 送出。
+    async fn start(&self, ctx: ModuleContext, events: mpsc::Sender<InteropEvent>) -> Result<()>;
+    /// 关闭模块：撤回广播、关端口、断开所有连接。
+    async fn stop(&self);
+    /// 发送文件或文本，返回传输号；进度和结果走事件。
+    async fn send(&self, peer: &str, items: Vec<OutgoingItem>) -> Result<ExternalTransferId>;
+    async fn cancel(&self, transfer: ExternalTransferId);
+}
+
+pub struct ModuleContext {
+    pub device_name: String,
+    pub device_kind: PeerKind,
+    pub download_dir: PathBuf,
+    pub state_dir: PathBuf,   // interop/<协议>/
+}
+```
+
+### 5.3 接入 Node 和界面（定稿后实现）
+
+- `Device` 增加可选字段 `protocol`（缺省为 FreeDrop）和 `security`；外部设备的 `id` 用全局唯一键。
+  另一种做法是单独的 `external_devices_changed` 事件，由界面合并显示。**两种都可以，等 AirDrop 会话的方案。**
+- 雷达和列表：外部设备和 FreeDrop 设备在同一视图，头像角上画协议小徽标（LocalSend / Quick Share / 小米 / OPPO / 华为 / AirDrop），
+  弱认证的设备名旁边加一个小锁图标的变体（C 级为“需核对”，D 级为“未认证”）。
+- 传输记录沿用 `Transfer`，`peer_id` 用全局唯一键，增加 `protocol`。
+- 设置页新增“互通”一节：每个协议一个开关，附一句话说明它连到哪里、安全等级；小米多一个“登录小米账号”按钮。
+
+---
+
+## 6. 各协议
+
+### 6.1 LocalSend v2（**已实现**：发现、接收、发送；未测官方客户端）
+
+依据：官方公开的协议文档（`localsend/protocol` 的 README，v2.2）。按文档自行实现，未参考任何实现代码。
+
+- **发现：** UDP 组播 `224.0.0.167:53317`，JSON 报文（`alias`、`version`、`deviceModel`、`deviceType`、`fingerprint`、`port`、`protocol`、`download`、`announce`）。
+  收到 `announce: true` 的报文后，用 `POST /api/localsend/v2/register` 回应对方（失败时退回组播应答）。
+  FreeDrop 在报文里多带 `"freedrop": 1`。
+- **传输：** 接收方开 HTTPS 服务，发送方 `prepare-upload` → 每个文件 `upload?sessionId&fileId&token` → 可 `cancel`。
+  文本用 LocalSend 的惯例：`fileType: text/plain` 加 `preview` 字段放正文（不落盘）。
+- **加密与认证：**
+  - 只用 HTTPS。`protocol: "http"` 的设备在雷达里显示为“不加密，FreeDrop 不支持”，不能发送；对方用 HTTP 发来的请求根本到不了（FreeDrop 不开 HTTP 端口）。
+  - 本机证书：自签 ECDSA P-256，长期保存；指纹 = 证书 DER 的 SHA-256（大写十六进制，与官方一致）。
+  - 发送时：拨号方钉住对方组播报文里自报的指纹，TLS 握手里的服务端证书对不上就中止。第一次见到的指纹记入“已知设备”，
+    以后同一别名/地址换了指纹就警告（B 级）。
+  - 接收时：服务端**请求**客户端证书但不强制。对方给了证书（FreeDrop 对 FreeDrop 时会给），就用证书指纹认出对方、按 B 级处理；
+    没给（官方 LocalSend 的行为以实测为准），只能凭 IP 对应到组播里见过的设备，按 D 级提示。
+  - `prepare-upload` 里的 `token` 每个文件一个、随机 128 位；上传必须来自同一个 IP，否则 403。
+- **PIN：** 协议有可选 PIN。FreeDrop 接收时不设 PIN（改用确认框）；发送时对方要求 PIN（401），界面弹框让用户输入。
+- **端口冲突：** 53317 是固定端口。本机已有官方 LocalSend 在跑时绑定会失败，设置页提示“本机已有 LocalSend 在运行”。
+- **不实现：** 下载 API（第 5 节，明文 HTTP）、HTTP 模式、逐 IP 扫描的“遗留发现”（会对整个网段发请求，默认不做；以后可以加成手动“扫描”按钮）。
+
+### 6.2 Google Quick Share（**已实现**：UKEY2、加密帧、mDNS 名字编码、接收与发送流程；未测真机）
+
+依据：`adityatelange/quickshare-cli-py`（MIT，提交见 `licenses/`），其中的 `.proto` 文件来自 Google（Apache-2.0）。按它的结构用 Rust 重写。
+
+- **发现：** mDNS 服务类型 `_FC9F5ED42C8A._tcp`（`SHA-256("NearbySharing")` 前 6 字节）。实例名是 10 字节结构
+  （版本/PCP、4 字符 endpoint id、服务 ID 哈希 3 字节、两个 0）的 URL 安全 Base64；TXT `n` 是 endpoint info（设备类型、随机盐和元数据键、设备名）。
+- **手机 → 电脑：** 手机经 mDNS 看到电脑，直接连电脑的 TCP 端口。电脑端只需要广播 mDNS，FreeDrop 现有能力即可。
+- **电脑 → 手机：** 手机平时**不在 mDNS 上广播**，要靠 BLE 广告（服务 UUID `0xFE2C`）“叫醒”它，手机才开始广播。
+  FreeDrop 已有 BLE 广播（Windows / Linux / Android），需要在 `freedrop-ble` 里加一种广告内容。**设计，未实现**。
+- **传输：** TCP，4 字节大端长度前缀 + protobuf。`ConnectionRequest` → UKEY2（ClientInit / ServerInit / ClientFinished）→
+  双方 `ConnectionResponse` → 之后每帧包进 SecureMessage（AES-256-CBC 加密，HMAC-SHA256 签名，先加密后 MAC），帧内带递增序号。
+  应用层：`PairedKeyEncryption` → `Introduction`（文件元数据）→ 接收方 `ConsentResponse` → 分块 `PayloadTransfer`。
+- **加密与认证：** 匿名 ECDH，**C 级**。双方由握手的认证串算出同一个 4 位核对码，FreeDrop 在确认框里显示，用户核对手机上的数字。
+  FreeDrop 比上游多做的：校验对方帧序号严格递增（防重放和重排）；帧长上限 5 MiB。
+- **“仅联系人”可见性** 需要谷歌账号证书，FreeDrop 不做，只做“所有人”可见。
+- **小米 HyperOS 国内版没有谷歌服务，自带的分享里一般没有 Quick Share**，用户的测试手机大概率测不了这一项（需要用户确认手机上有没有 Quick Share）。
+
+### 6.3 小米互传 Lyra（**设计**）
+
+依据：`ZeroFormStudio/HyperClix`（MIT）的协议定义和线上行为；anDrop（GPL-3.0-only）的 `lyra_*.py` 作对照。
+
+- **账号：** 用户在 FreeDrop 设置里点“登录小米账号”，FreeDrop 显示小米官方的扫码登录二维码（`account.xiaomi.com` 的长轮询登录），
+  用户用手机上已登录的小米账号扫码确认。之后 FreeDrop 在本机生成 P-256 设备密钥，把证书签名请求（CSR）发给小米的设备身份服务
+  （`idm.api.io.mi.com`，按账号地区可能是 `de-` / `sg-` / `us-` / `ru-` / `i2-` 前缀）换回设备证书。
+  - 私钥只在本机生成、只存本机（DPAPI / `0600`），从不上传。
+  - 存在本机的还有：账号 UID、登录换来的服务令牌（用于证书续期）、设备证书。都在 `interop/xiaomi/` 下，可在设置里“退出登录并删除”。
+  - 之后局域网直传**不再连小米服务器**；只在证书快到期时续期一次。
+- **发现：** mDNS（小米的服务类型和 AppData TXT 字段，按 HyperClix 的定义）。
+- **传输：** UDP 上的 KCP 可靠传输，账号证书双向认证（同一个小米账号），MiShare/MiExpress 文件流 AES-128-GCM。**A 级**。
+- **范围：** 只做同账号的文件互传。HyperClix 里的投屏、通话、相机、剪贴板都不做。
+- **不登录的路线：** 小米手机也是互传联盟成员，可以走 6.4 的 MTA（D 级，无需账号）。所以“登录小米账号”是可选的增强，不登录也能和小米手机互传。
+
+### 6.4 互传联盟 MTA：OPPO / 一加 / realme（及 vivo、小米等成员）（**设计**）
+
+依据：`kmod-midori/CatShare`（MIT，Android 上的 MTA 实现）和 `est/mtapy`（GPL-3.0，基于 CatShare 的 Python 实现）。
+
+- **发现与协商：** 接收方广播 BLE GATT 服务；发送方连上去读设备信息，双方经 GATT 交换 P-256 临时公钥，导出会话密钥，
+  用它加密传递下一步的连接信息（v1：发送方建的 Wi-Fi Direct 组的 SSID/密码和端口；v2：同一局域网内的地址和端口）。
+- **传输：** 发送方开 HTTPS 服务（自签证书），接收方连 `wss://…/websocket` 做版本协商和发送请求，再 `GET /download` 拉一个 ZIP。
+- **加密与认证：** BLE 上的 ECDH 是匿名的，会话密钥加密用固定 IV 的 AES-CBC；HTTPS 证书无从校验（只能在同一次传输里把 WSS 和下载钉到同一张证书）。**D 级**。
+- **平台：** Windows 用 WinRT 的 GATT 客户端/服务端（FreeDrop 已有 `winrt_gatt.rs`）；v1 需要 Wi-Fi Direct 建组（FreeDrop 的 `freedrop-link` 在 Windows 上能建组，开发机网卡支持 GO）。
+  Linux 用 BlueZ GATT（已有 `bluez_gatt.rs`），v1 的 Wi-Fi Direct 在 Linux 上 FreeDrop 还没有实现，所以 Linux 先只做 v2（同一局域网）。
+- **OPPO 手机的细节**（品牌识别字段、`@olive.zip` 一类的约定）以 CatShare 的代码为准，需真机确认。
+
+### 6.5 华为分享（**设计**）
+
+依据：`TakeruF/androp`（GPL-3.0-only，提交 `e16323d` 之后的版本）里的 `huawei_runtime.py`、`HuaweiLANDiscovery.swift` 和它的实机调查记录 `docs/huawei-share-research.md`。
+
+- **发现：** CoAP（UDP）组播/广播发现，交换设备信息。
+- **身份与会话：** 每台设备一把 RSA 长期密钥；会话密钥经 RSA 交换后用 AES-GCM 加密控制和数据；文件走 DFile 传输（动态端口）。
+- **认证：** anDrop 的调查记录显示，华为的“标准接收路径”在“所有人可见”时要求华为根证书签发的证书链，第三方拿不到；
+  能用的是华为对 Mac/苹果设备开放的兼容路径，它只做密钥交换、不验证证书链。所以对 FreeDrop 而言是**未认证（D 级）**；
+  如果实测确认对方 RSA 公钥能长期固定，可在首次信任后钉住，升为 B 级。
+- **已知限制**（来自 anDrop 的记录，未复核）：鸿蒙 4.2 及更早版本可能互相发现不了；熄屏/锁屏时的发现未完成。
+- **授权：** anDrop 是 GPL-3.0-only，与 FreeDrop 相同，可以直接移植进主进程，文件头保留原作者版权。
+
+---
+
+## 7. 平台可行性
+
+✔ = 计划做；△ = 能做但有前提；✗ = 不做或做不到。括号里是前提或理由。
+
+| 协议 | Windows | Linux | Android（FreeDrop App） | macOS | iOS |
+|------|---------|-------|------------------------|-------|-----|
+| LocalSend v2 | ✔ | ✔ | ✔（需组播锁；与官方 App 抢 53317 端口） | ✔ | △（另一会话；需本地网络权限） |
+| Quick Share 收（手机→电脑） | ✔ | ✔ | ✗（系统自带 Quick Share，重复） | ✔ | ✗ |
+| Quick Share 发（电脑→手机） | △（BLE 叫醒，开发机蓝牙支持外设广播） | △（BlueZ 广播） | ✗ | △ | ✗ |
+| 小米 Lyra（登录后） | ✔ | ✔ | ✗（小米手机自带；其他手机冒充小米 PC 意义不大） | △ | ✗ |
+| 互传联盟 MTA v2（同一局域网） | ✔（WinRT GATT） | △（BlueZ GATT 服务端，需 bluetoothd） | ✗（手机自带） | △ | ✗ |
+| 互传联盟 MTA v1（Wi-Fi Direct） | △（需网卡支持 GO） | ✗（暂无 Wi-Fi Direct） | ✗ | ✗ | ✗ |
+| 华为分享（兼容路径） | ✔ | ✔ | ✗（华为手机自带） | ✔ | ✗ |
+| 原生 AirDrop | 见 AirDrop 会话 | | | | |
+
+Android 列的理由：这些协议在对应品牌的手机上都是系统自带的，FreeDrop App 在 Android 上再实现一遍，只对“非该品牌的 Android 手机”有意义，
+而这些手机能装 FreeDrop 时直接用 FreeDrop 协议更安全。LocalSend 是例外：任何平台的 LocalSend 用户都可能需要，所以 Android 上也做。
+
+---
+
+## 8. 第一次接收的确认
+
+- 外部设备第一次发来：确认框显示协议、设备名、型号、安全等级徽标；B 级显示对方指纹；C 级大字显示核对码；D 级显示橙色提示。
+- 选项“以后自动接收来自此设备”默认不勾。D 级设备勾选时再弹一次说明。
+- 已知外部设备记录在 `interop/known.json`：协议、键、名字、首次时间、指纹（B 级）、是否自动接收。设置页可以逐个删除。
+- B 级设备的指纹变了：不自动接收，确认框标红“此设备的证书变了”。
+
+---
+
+## 9. 隐私：FreeDrop 会连哪些厂商服务器
+
+只有一处：**小米账号登录和设备证书续期**。
+
+| 什么时候 | 连哪里 | 发送什么 |
+|----------|--------|----------|
+| 用户在设置里点“登录小米账号”并扫码 | `account.xiaomi.com`（扫码登录） | 登录请求本身；用户在手机上确认 |
+| 登录成功后、证书快到期时 | `idm.api.io.mi.com`（或同一服务的地区节点） | 本机生成的证书签名请求（只含公钥和设备标识）、登录令牌 |
+
+- 其他协议全部只在局域网或蓝牙范围内通信，不连互联网。
+- 不经过任何第三方服务器，FreeDrop 没有自己的服务器。
+- 账号令牌、设备证书和私钥只存本机；“退出登录并删除”会删掉这些文件。
+- 每个模块关着时不发任何包。打开时会在局域网里广播设备名（各协议都需要，界面写明）。
+
+---
+
+## 10. 授权与出处
+
+| 上游 | 授权 | 用法 | 在 FreeDrop 里 |
+|------|------|------|----------------|
+| LocalSend 协议文档（`localsend/protocol`） | 仓库未声明授权 | 只读文档，自行实现 | `crates/freedrop-interop/src/localsend/` |
+| adityatelange/quickshare-cli-py | MIT | 参考结构，用 Rust 重写 | `crates/freedrop-interop/src/quickshare/`；许可证 `licenses/quickshare-cli-py-MIT.txt` |
+| Google Nearby 的 `.proto`（经 quickshare-cli-py） | Apache-2.0 | 消息定义，手写成 Rust 结构 | 同上；`licenses/google-nearby-Apache-2.0.txt` |
+| ZeroFormStudio/HyperClix | MIT | 小米 Lyra 协议定义（计划） | `xiaomi/`；`licenses/HyperClix-MIT.txt` |
+| kmod-midori/CatShare | MIT | MTA 协议（计划） | `mta/`；`licenses/CatShare-MIT.txt` |
+| est/mtapy | GPL-3.0 | MTA 协议对照（计划） | `mta/`；`licenses/mtapy-GPL-3.0.txt`（与 FreeDrop 同一许可证文本，只记出处） |
+| TakeruF/androp | GPL-3.0-only | 华为分享移植（计划） | `huawei/`；出处和版权写进 `NOTICE` |
+| zheznanohana/nekodrop | GPL-2.0-only | 只读文档做对照，**不使用其代码** | — |
+
+许可证文本在实际引入对应代码时放进 `licenses/`；`NOTICE` 同步更新。
+
+---
+
+## 11. 需要用户配合
+
+1. 真机：小米（用户已有，HyperOS / Android 16）可测 LocalSend（装官方 App）、MTA、小米 Lyra；
+   OPPO / 一加 / realme、华为 / 荣耀、一台带谷歌服务的 Android（Pixel 或三星）分别需要借到。
+2. 小米账号扫码登录：做到 6.3 时需要用户在 FreeDrop 里扫一次码。
+3. 防火墙：外部模块会监听 UDP 53317（LocalSend）、动态 TCP 端口（Quick Share、MTA、华为）、mDNS 和 CoAP。
+   Windows 第一次打开某个模块会弹防火墙提示，需要用户放行（FreeDrop 不会自己改防火墙）。
