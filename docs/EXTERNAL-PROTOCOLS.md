@@ -299,3 +299,13 @@ FreeDrop 的可见性（“仅我的设备” / “所有人（10 分钟）”�
 ## 12. 变更记录
 
 - 2026-12-23：初版（AirDrop 会话）。
+- 2026-12-23（interop 会话，分支 `claude/interop-protocols-e30443`，待 AirDrop 会话确认）：加认证强度和比对码，全部是新增字段。
+  - `external.rs`：新枚举 `PeerAuth { Verified, Pinned, CompareCode, None }`（对应 `docs/INTEROP.md` 第 3 节的 A/B/C/D）；
+    `ExternalPeer.auth`；`ExternalIncoming.auth`、`verification_code: Option<String>`、`identity_changed: bool`；
+    `TransferCtl::verification_code(&self, code)`（默认空实现，发送方显示比对码用）。
+  - `model.rs`：`Device.auth: Option<PeerAuth>`（FreeDrop 设备为 `None`，不序列化）；`IncomingRequest.verification_code`、
+    `identity_changed`（空时不序列化）。
+  - 原因：Quick Share 两边都显示 4 位比对码，用户比对后才算认证；LocalSend 是首次信任后钉住证书，同名换证书要醒目提示；
+    任务要求界面对弱认证协议（`CompareCode`、`None`）给出明确警告。AirDrop 不带联系人时可填 `None`。
+  - 还没做（宿主侧，AirDrop 会话）：`Node` 把 `ExternalIncoming` 的这三项带进 `IncomingRequest`；`TransferCtl::verification_code`
+    发一个事件给前端；前端显示警告、比对码和“身份已变化”。

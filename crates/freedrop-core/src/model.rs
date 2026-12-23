@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::external::{PeerCaps, ProtocolId};
+use crate::external::{PeerAuth, PeerCaps, ProtocolId};
 use crate::id::{DeviceId, TransferId};
 
 /// Platform family of a device, used for icons.
@@ -106,6 +106,10 @@ pub struct Device {
     /// What the device accepts (external protocols); `None` means everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<PeerCaps>,
+    /// What the external protocol proves about the device; `None` for
+    /// FreeDrop devices (mutually authenticated TLS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<PeerAuth>,
 }
 
 impl Device {
@@ -126,6 +130,7 @@ impl Device {
             protocol: ProtocolId::FreeDrop,
             model: None,
             caps: None,
+            auth: None,
         }
     }
 }
@@ -245,6 +250,12 @@ pub struct IncomingRequest {
     pub text_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<Thumbnail>,
+    /// External protocols: code to compare with the sender's screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_code: Option<String>,
+    /// External protocols: a known name with a new key (possible impostor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_changed: bool,
 }
 
 /// Who may see this device and send to it. Mirrors AirDrop's three settings.

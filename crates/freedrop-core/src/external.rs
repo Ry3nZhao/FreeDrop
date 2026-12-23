@@ -112,6 +112,28 @@ impl PeerCaps {
     };
 }
 
+/// How far a protocol proves who the peer is (`docs/INTEROP.md` section 3).
+/// Ordered from strongest to weakest. The UI warns from `Pinned` down.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerAuth {
+    /// Encrypted, the peer's certificate chains to a trusted root (a vendor
+    /// account certificate, for example).
+    Verified,
+    /// Encrypted, the peer's key is pinned after the first contact (trust on
+    /// first use): the first contact can be impersonated.
+    Pinned,
+    /// Encrypted but unauthenticated; both screens show a short code the
+    /// users should compare (see `ExternalIncoming::verification_code`).
+    CompareCode,
+    /// Encrypted but unauthenticated, nothing to compare: anyone in range can
+    /// pose as this peer.
+    #[default]
+    None,
+}
+
 /// The synthetic [`DeviceId`] of an external peer.
 ///
 /// `key` is the adapter's identifier for the peer, stable for as long as the
@@ -213,6 +235,8 @@ pub struct ExternalPeer {
     pub kind: DeviceKind,
     pub model: Option<String>,
     pub caps: PeerCaps,
+    /// What the protocol proves about this peer.
+    pub auth: PeerAuth,
 }
 
 /// An offer from a stranger, waiting for the local user.
@@ -225,6 +249,15 @@ pub struct ExternalIncoming {
     pub items: Vec<TransferItem>,
     pub text_preview: Option<String>,
     pub thumbnail: Option<Thumbnail>,
+    /// What the protocol proves about the sender of this offer (may be
+    /// weaker than what was seen at discovery, e.g. no client certificate).
+    pub auth: PeerAuth,
+    /// Code to compare with the sender's screen before accepting
+    /// (`PeerAuth::CompareCode`).
+    pub verification_code: Option<String>,
+    /// The sender uses the name of a peer seen before but a different key:
+    /// the prompt must say so prominently.
+    pub identity_changed: bool,
 }
 
 /// Progress and cancellation of an outgoing transfer, provided by the host.
@@ -235,6 +268,11 @@ pub trait TransferCtl: Send + Sync {
     fn progress(&self, bytes_done: u64);
     /// Cancelled once the local user cancels the transfer.
     fn cancelled(&self) -> CancellationToken;
+    /// A code to show while the peer decides, for the users to compare
+    /// (`PeerAuth::CompareCode` protocols).
+    fn verification_code(&self, code: &str) {
+        let _ = code;
+    }
 }
 
 /// Where an accepted incoming transfer is written, provided by the host.
@@ -387,6 +425,7 @@ impl ExternalPeers {
                 protocol: entry.peer.protocol,
                 model: entry.peer.model.clone(),
                 caps: Some(entry.peer.caps),
+                auth: Some(entry.peer.auth),
             })
             .collect();
         devices.sort_by(|a, b| {
@@ -417,6 +456,7 @@ mod tests {
                 text: true,
                 links: true,
             },
+            auth: PeerAuth::Pinned,
         }
     }
 
@@ -496,6 +536,7 @@ mod tests {
         assert_eq!(json["model"], "iPhone16,1");
         assert_eq!(json["caps"]["folders"], false);
         assert_eq!(json["caps"]["links"], true);
+        assert_eq!(json["auth"], "pinned");
     }
 
     #[test]
