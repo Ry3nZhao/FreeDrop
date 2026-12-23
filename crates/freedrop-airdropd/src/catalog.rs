@@ -288,12 +288,18 @@ pub fn find(devices: &[Device]) -> Found {
             qualcomm = Some(product);
         }
     }
+    // Shown as they are in FreeDrop's settings: whole sentences, no paths.
+    // Why WCN7850 is out: docs/WCN7850-FEASIBILITY.md; the list: docs/AIRDROP.md
+    // section 2.1.
     Found::None(match qualcomm {
-        Some(0x1107) => "Qualcomm WCN7850: its firmware is not known to run AWDL \
-                         (docs/WCN7850-FEASIBILITY.md)"
+        Some(0x1107) => "this Wi-Fi card (Qualcomm WCN7850) cannot do AirDrop: its firmware \
+                         is not known to run AWDL"
             .into(),
-        Some(product) => format!("Qualcomm 17CB:{product:04X}: Qualcomm cards cannot run AirDrop"),
-        None => "no supported Wi-Fi card (docs/AIRDROP.md section 2.1)".into(),
+        Some(product) => format!(
+            "this Wi-Fi card (Qualcomm 17CB:{product:04X}) cannot do AirDrop: Qualcomm cards \
+             cannot run AWDL"
+        ),
+        None => "no Wi-Fi card that can do AirDrop was found".into(),
     })
 }
 

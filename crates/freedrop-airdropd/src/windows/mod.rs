@@ -104,7 +104,7 @@ fn devices() -> ExitCode {
             ExitCode::SUCCESS
         }
         Found::None(reason) => {
-            println!("\nNo AirDrop card: {reason}");
+            println!("\n{reason}");
             ExitCode::from(2)
         }
     }

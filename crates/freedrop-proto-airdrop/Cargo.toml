@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 async-trait = "0.1"
+freedrop-airdrop-ctl = { path = "../freedrop-airdrop-ctl" }
 freedrop-core = { path = "../freedrop-core", default-features = false }
 getrandom = "0.4"
 if-addrs = "0.15"
@@ -16,6 +17,7 @@ if-addrs = "0.15"
 owly-airdrop = { git = "https://github.com/t4t5/owly", rev = "b611c3024924cf9fa20a048dfeaaafd3ce1e39c2", features = ["mdns"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1.54", features = ["rt", "sync", "time", "net", "io-util", "macros", "fs"] }
+serde_json = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7"
 tracing = "0.1"

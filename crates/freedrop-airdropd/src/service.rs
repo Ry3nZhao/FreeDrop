@@ -126,6 +126,14 @@ impl<P: Platform> Service<P> {
         self.lock().state
     }
 
+    /// The `awdl` event of the running radio.
+    pub fn awdl(&self) -> Option<Event> {
+        self.lock().radio.as_ref().map(|radio| Event::Awdl {
+            interface_index: radio.interface_index(),
+            address: mac(radio.address()),
+        })
+    }
+
     pub fn lease_count(&self) -> usize {
         self.lock().leases.len()
     }

@@ -26,9 +26,13 @@ where
     let mut lines = BufReader::new(read.take(MAX_LINE as u64));
     let mut events: Option<broadcast::Receiver<crate::protocol::Event>> = None;
     let mut greeted = false;
+    // A client may send its last requests and close without reading the
+    // answers (FreeDrop's adapter does when switched off): once writing
+    // fails, the rest of what it sent is still carried out.
+    let mut writable = true;
     loop {
         let mut line = String::new();
-        let reply = tokio::select! {
+        let replies = tokio::select! {
             read = lines.read_line(&mut line) => match read {
                 Ok(0) | Err(_) => break,
                 Ok(_) if !line.ends_with('\n') => {
@@ -43,15 +47,20 @@ where
                 }
             },
             event = next_event(&mut events) => match event {
-                Some(event) => Reply::Event(event),
+                Some(event) => vec![Reply::Event(event)],
                 None => {
                     events = None;
                     continue;
                 }
             },
         };
-        if write.write_all(reply.to_line().as_bytes()).await.is_err() {
-            break;
+        if !writable {
+            continue;
+        }
+        let out: String = replies.iter().map(Reply::to_line).collect();
+        if write.write_all(out.as_bytes()).await.is_err() {
+            writable = false;
+            events = None;
         }
     }
     debug!("control connection {id} closed");
@@ -81,15 +90,15 @@ async fn handle<P: Platform>(
     line: &str,
     greeted: &mut bool,
     events: &mut Option<broadcast::Receiver<crate::protocol::Event>>,
-) -> Reply {
+) -> Vec<Reply> {
     let request: Request = match serde_json::from_str(line.trim_end()) {
         Ok(request) => request,
-        Err(e) => return Reply::error(ErrorCode::BadRequest, e.to_string()),
+        Err(e) => return vec![Reply::error(ErrorCode::BadRequest, e.to_string())],
     };
     if !*greeted && !matches!(request, Request::Hello { .. }) {
-        return Reply::error(ErrorCode::BadRequest, "say hello first");
+        return vec![Reply::error(ErrorCode::BadRequest, "say hello first")];
     }
-    match request {
+    let reply = match request {
         Request::Hello { api } if api != API => Reply::error(
             ErrorCode::BadRequest,
             format!("this service speaks api {API}"),
@@ -111,11 +120,16 @@ async fn handle<P: Platform>(
         Request::RestoreWindowsWifi => service.restore_windows_wifi().await,
         Request::Subscribe => {
             *events = Some(service.subscribe());
-            Reply::Event(crate::protocol::Event::Radio {
+            // Where things stand: the radio's state and, while it is up,
+            // the interface, which was announced before this client came.
+            let mut now = vec![Reply::Event(crate::protocol::Event::Radio {
                 state: service.state(),
-            })
+            })];
+            now.extend(service.awdl().map(Reply::Event));
+            return now;
         }
-    }
+    };
+    vec![reply]
 }
 
 #[cfg(test)]

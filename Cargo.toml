@@ -8,6 +8,7 @@ members = [
     "crates/freedrop-clipboard",
     "crates/freedrop-cli",
     "crates/freedrop-radio-link",
+    "crates/freedrop-airdrop-ctl",
     "crates/freedrop-proto-airdrop",
     "crates/freedrop-airdropd",
     "crates/freedrop-ime",

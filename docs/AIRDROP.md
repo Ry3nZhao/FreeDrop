@@ -155,6 +155,17 @@ Linux 上的实现见第 4.3 节。
 
 AirDrop 适配器拿到 `awdl {interface_index}` 后，自己在 `awdl0` 上开 mDNS 和 HTTPS 套接字（IPv6 链路本地地址带 scope id），不经服务中转数据。
 
+协议类型在 `crates/freedrop-airdrop-ctl`，服务和适配器共用。适配器一侧（`freedrop-proto-airdrop` 的 `service` 模块）的约定：
+
+- 一个适配器一条连接：`hello` → `subscribe`（服务回当前的 `radio`，已经接管时紧跟一条 `awdl`，后来连上的客户端也能拿到接口）。
+- 需要网卡时（发送面板打开、正在发送、“所有人”可见）`acquire`，租约 45 秒，每 15 秒续一次；不再需要时立刻 `release`。
+- 接管失败（`acquire` 返回错误，或网卡进程中途退出）不自动重试：每试一次都要换一次驱动、断一次 Wi‑Fi。设置页显示原因，
+  等用户下一次打开发送面板或重新设为可见时再试。
+- FreeDrop 设置里关掉 AirDrop（或退出 FreeDrop）时发 `set_mode off`，服务立刻还卡（第 7 节“暂停 AirDrop”）；再打开时如果服务处于 `off`，
+  适配器发 `set_mode on_demand`。
+- 只认名为 `awdl0` 的接口（Wintun 适配器，创建要管理员权限），管道另一头报的接口号只用来核对：冒充服务的普通进程没法把 AirDrop 引到别的网卡上。
+- 连不上服务时每 10 秒重试，所以装好组件后不用重开开关。服务断开时网卡相关的状态全部清掉，雷达上的 AirDrop 设备随之消失。
+
 ### 4.3 Linux
 
 ```
@@ -180,6 +191,7 @@ deb/rpm 包安装服务；不支持的网卡上服务报告 `Unavailable` 后退
   在 `awdl0` 上浏览 `_airdrop._tcp` → `POST /Discover` 拿到名字和型号 → 出现在雷达上。面板关闭后释放租约。
 - **接收方向：** 只在 FreeDrop“所有人（10 分钟）”期间进行：
   - 按需模式下，FreeDrop 用 BLE 扫描 iPhone 打开分享面板时的 AirDrop 广告，听到就 `acquire`、接管网卡、在 `awdl0` 上广播自己；
+    **现状：BLE 唤醒还没做，适配器在“所有人（10 分钟）”期间一直持有接收租约，这段时间网卡一直被接管**；
   - 来件走 `/Ask` → FreeDrop 弹确认框（标明“通过 AirDrop，未经 FreeDrop 验证”）→ 同意后 `/Upload` 流式解包，经宿主的 `IncomingSink` 落盘。
 - 雷达底部的协议状态：网卡不支持 → “这张网卡不支持 AirDrop”；未装组件 → “安装 AirDrop 组件”；按需模式空闲 → 不提示，打开发送面板时显示“正在接管网卡…”。
 
@@ -345,7 +357,8 @@ AirDrop“所有人”模式按协议设计做不到“确认身份”，所以�
 |------|------|------|
 | `crates/freedrop-core/src/external.rs`、`node/ext.rs` | 外部协议接口、模型和宿主侧（`EXTERNAL-PROTOCOLS.md`） | 已实现，有假适配器测试 |
 | `crates/freedrop-radio-link/` | `radio_link` v3 的 Rust 编解码和管道客户端，带假网卡测试 | 已实现，未接真网卡 |
-| `crates/freedrop-proto-airdrop/` | AirDrop 适配器：接收用 `owly-airdrop` 的无 IO 协议核心、自己的连接循环，写盘走宿主的 `IncomingSink`；发送用 `owly-airdrop` 的发送驱动；`awdl0` 上的 mDNS 注册和浏览 | 已实现，含目标绑定；回环测试通过（节点 ↔ owly 的收发两端、中途换设备）；未上真机 |
+| `crates/freedrop-proto-airdrop/` | AirDrop 适配器：接收用 `owly-airdrop` 的无 IO 协议核心、自己的连接循环，写盘走宿主的 `IncomingSink`；发送用 `owly-airdrop` 的发送驱动；`awdl0` 上的 mDNS 注册和浏览；Windows 上经控制管道按需向服务申请 `awdl0`（4.2），`awdl0` 起落时跟着开关接收和浏览 | 已实现，含目标绑定；回环测试通过（节点 ↔ owly 的收发两端、中途换设备）；和真实控制服务器（假网卡）的联调测试通过：按需接管、释放、关开关立刻还卡、接管失败不自动重试、后连上的客户端、服务没装时的原因；未上真机 |
+| `crates/freedrop-airdrop-ctl/` | 控制协议的类型和客户端连接（Windows 命名管道 / Linux Unix 套接字） | 已实现 |
 | `crates/freedrop-airdropd/` | Windows 服务：网卡目录（和寄存器代理 INF 由测试保持一致）、租约和 90 秒空闲归还、控制管道（JSON Lines，ACL 限本机交互用户，拒绝远程）、接管前记下原厂驱动和备份 Wi‑Fi 配置、归还（原厂 INF 重绑，失败就删设备重扫）、启动时归还上次遗留的接管、睡眠前归还；网卡进程放进 Job 对象、只连自己子进程开的管道、停时先发 `quit`；`owly-awdl` 节点跑在 `radio_link` 和 `awdl0`（Wintun）之间；`awdl0` 出口过滤主机自己的组播（LLMNR、SSDP、MLD、带计算机名的 mDNS），AWDL 主机名用随机地址不用计算机名 | 已实现。测试 17 个（Windows 和 Linux）：租约、空闲归还、遗留接管、网卡进程崩溃、控制管道会话、两个 AWDL 节点经 `radio_link` 互相发现并收发 IPv6 包、出口过滤。真机上只跑过只读的 `freedrop-airdropd devices`（开发机：认出 WCN7850 并拒绝）；接管、Wintun、网卡进程都**没有在真卡上跑过** |
 | `radios/` | 网卡程序（GPL-2.0）：`manifest.json` 固定 nekodrop 的提交，`build.ps1` 克隆该提交、跑它自己的取依赖和构建脚本、改名为 `freedrop-radio-*.exe`，收集固件、许可证和 `SOURCES.txt`（GPL-2.0 第 3 条的源码位置）。寄存器代理 DLL（MIT）同样从这里构建 | CI 的 `stage` 任务（手动触发，或提交说明带 `[radios]`）已跑通：6 个网卡程序、寄存器代理、固件、许可证、两个驱动包的 `.cat`（未签名）、`wintun.dll` 和安装脚本，共 74 个文件，作为构建产物 `freedrop-airdrop-stage` 保留 14 天 |
 | `installer/airdrop/` | `install.ps1`（检测网卡→复制→本机证书签名并删私钥→驱动进驱动库不绑定→服务→防火墙，失败整体回滚）、`uninstall.ps1`、`restore.ps1` + `restore.cmd`（第 7 节）、`stage.ps1`（拼装安装来源）、两个 INF（寄存器代理、WinUSB，Provider 都是 `FreeDrop`）。都支持 `-DryRun` | 在开发机上只跑过 `-DryRun`（不需要管理员，不写任何东西）；CI 跑 PSScriptAnalyzer 和三个脚本的 `-DryRun`。外层 MSI 包装还没做；证书一步等用户决定（6.3） |

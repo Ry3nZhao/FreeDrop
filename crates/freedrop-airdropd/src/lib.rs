@@ -6,6 +6,8 @@
 //! The service never sees file contents: FreeDrop speaks AirDrop itself, on
 //! the interface this service brings up.
 
+#[cfg(test)]
+mod adapter_tests;
 pub mod awdl;
 pub mod catalog;
 pub mod protocol;

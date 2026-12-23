@@ -11,6 +11,7 @@ name = "freedrop-airdropd"
 path = "src/main.rs"
 
 [dependencies]
+freedrop-airdrop-ctl = { path = "../freedrop-airdrop-ctl" }
 freedrop-radio-link = { path = "../freedrop-radio-link" }
 # MIT, https://github.com/t4t5/owly (NOTICE, licenses/owly-MIT.txt), the same
 # commit as freedrop-proto-airdrop's owly-airdrop.
@@ -43,6 +44,11 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+# The AirDrop adapter against the control server (src/adapter_tests.rs).
+async-trait = "0.1"
+freedrop-core = { path = "../freedrop-core", default-features = false }
+freedrop-proto-airdrop = { path = "../freedrop-proto-airdrop" }
+tempfile = "3"
 tokio = { version = "1.54", features = ["test-util"] }
 
 # FFI (driver binding, job objects, the pipe's ACL, addresses, Wintun) is
