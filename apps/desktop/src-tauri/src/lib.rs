@@ -55,9 +55,23 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     // Other vendors' protocols, each behind its switch in settings (all off by default). One mDNS
     // responder serves FreeDrop's own discovery and Quick Share.
     let hub = freedrop_net::MdnsHub::new().map_err(|e| e.to_string())?;
-    let protocols = freedrop_interop::switch::standard_modules(&data_dir, Some(hub.clone()), |p| {
-        prefs.protocols.get(&p).copied().unwrap_or(false)
-    });
+    let enabled = |p| prefs.protocols.get(&p).copied().unwrap_or(false);
+    let mut protocols = freedrop_interop::switch::standard_modules(&data_dir, Some(hub.clone()), enabled);
+    // AirDrop runs on the awdl0 interface of the FreeDrop AirDrop component; without it, it shows as
+    // unavailable with the reason.
+    let airdrop_dir = data_dir.join("interop").join("airdrop");
+    protocols.insert(
+        0,
+        freedrop_interop::switch::Switchable::new(
+            freedrop_core::external::ProtocolId::AirDrop,
+            enabled(freedrop_core::external::ProtocolId::AirDrop),
+            Box::new(move || {
+                std::sync::Arc::new(freedrop_proto_airdrop::AirDrop::new(freedrop_proto_airdrop::AirDropConfig::new(
+                    airdrop_dir.clone(),
+                )))
+            }),
+        ),
+    );
     let node = tauri::async_runtime::block_on(freedrop_net::start_node(
         profile,
         NetConfig {

@@ -193,7 +193,7 @@ export class MockBackend implements Backend {
   private transfers: Transfer[] = []
   private visibility: VisibilityState = { mode: 'mine', expiresAt: null }
   /** Other vendors' protocols, all off like in the real app. */
-  private protocols: ProtocolStatus[] = (['localsend', 'quickshare'] as Protocol[]).map((protocol) => ({
+  private protocols: ProtocolStatus[] = (['airdrop', 'localsend', 'quickshare'] as Protocol[]).map((protocol) => ({
     protocol,
     state: 'off',
     discoverable: false,
@@ -661,6 +661,9 @@ export class MockBackend implements Backend {
     this.protocols = this.protocols.map((p) => {
       if (p.protocol !== protocol) return p
       if (!enabled) return { protocol, state: 'off', discoverable: false }
+      if (protocol === 'airdrop') {
+        return { protocol, state: 'unavailable', reason: 'no awdl0 interface: AirDrop needs the FreeDrop AirDrop component and a supported Wi-Fi card', discoverable: false }
+      }
       return protocol === 'quickshare'
         ? { protocol, state: 'degraded', reason: 'phones are found only while their Quick Share is open', discoverable: this.visibility.mode === 'everyone' }
         : { protocol, state: 'ready', discoverable: this.visibility.mode === 'everyone' }
