@@ -45,13 +45,15 @@
 
 Discovery (mDNS, Bluetooth LE) and transport (QUIC) are pluggable backends behind the `Discovery` / `Transport`
 traits; the core library (`crates/freedrop-core`) depends on no UI or network library. The protocol is FreeDrop's
-own and does not interoperate with AirDrop — see [docs/PROTOCOL.md](docs/PROTOCOL.md).
+own — see [docs/PROTOCOL.md](docs/PROTOCOL.md). Modules that speak AirDrop, LocalSend, Quick Share and other
+vendors' protocols are experimental; see "Untested / experimental" below.
 
 | Platform | Form | Status |
 |----------|------|--------|
 | Windows | desktop app, CLI | verified on real hardware |
 | Android | app (same code base as the desktop app) | verified on a Xiaomi 15S Pro (HyperOS); see [docs/ANDROID.md](docs/ANDROID.md) |
 | Linux | CLI; desktop app | CLI and clipboard backends (X11, Wayland data-control) implemented; desktop app not yet verified |
+| iOS, iPadOS | app (same code base as the desktop app) | run in CI and the Simulator only; see "Untested / experimental" and [docs/IOS.md](docs/IOS.md) |
 | macOS | desktop app, CLI | implemented (clipboard, Bluetooth discovery), built in CI only, not yet tested on a Mac; see [docs/MACOS.md](docs/MACOS.md) |
 
 ## Quick start
@@ -75,6 +77,29 @@ cargo build --release -p freedrop-cli      # target/release/freedrop(.exe)
 ```
 
 Rust 1.89 or newer; on Windows the MSVC build tools, on Linux a C compiler.
+
+## Untested / experimental
+
+The code for the features below is on master, but none of them has been fully verified on real devices, and some
+lack a prerequisite and cannot be used yet. Each row says how far testing got and what is missing; details are in
+the linked documents (in Chinese).
+
+| Feature | Tested so far | Missing |
+|---------|---------------|---------|
+| Native AirDrop (Windows, Linux; [docs/AIRDROP.md](docs/AIRDROP.md)) | protocol, service, radio programs and installer scripts built in CI only | never run on a real Wi-Fi card. Needs a supported card (the development machine's Qualcomm WCN7850 is not); the radio driver package is unsigned and the installer's certificate scheme is not decided |
+| LocalSend ([docs/INTEROP.md](docs/INTEROP.md) 6.1) | loopback tests (both directions, folders, text, decline, cancel, ...), also inside a real `Node` | not tried with the official LocalSend client |
+| Google Quick Share, local network (INTEROP 6.2) | loopback tests, also inside a real `Node` | not tried with a real device. Waking a phone over Bluetooth is not done, so it only reaches a phone that has Quick Share open |
+| OPPO and the Mutual Transfer Alliance, MTA (INTEROP 6.4) | protocol tested over a simulated radio; the Windows radio layer is compiled but has never run | not tried with a real phone. Windows cannot send a Bluetooth scan response, so the computer may not show up in the phone's list of receivers; no Linux or Android radio |
+| Xiaomi Share, including the same-account mode (INTEROP 6.3) | QR sign-in tested against local mock servers only; transfers only with a simulated phone | not tried with a real Xiaomi account or phone |
+| Huawei Share | design only (INTEROP 6.5) | not implemented |
+| iOS, iPadOS ([docs/IOS.md](docs/IOS.md)) | built in CI only; starts and shows its UI in the iOS Simulator (iPhone, iPad) | never run on a device; no Apple developer account signing, so it cannot be installed on one. No in-app updates, opening web links or other vendors' protocols on iOS yet |
+| macOS ([docs/MACOS.md](docs/MACOS.md)) | CLI tested on a Mac (discovery, files both ways); desktop app started on a Mac | packages are not notarised; Bluetooth discovery not tested |
+| Automatic updates ([docs/UPDATER-DESIGN.md](docs/UPDATER-DESIGN.md)) | unit tests (signatures, manifests, package choice), UI in demo mode | the update signing key has not been generated (empty public key in `tauri.conf.json`), so updates do not work yet; the CI signing and release workflow has never run; installing over an Android build after the signing key rotation is unverified; in-app install of the Linux deb untested; macOS only points to the download |
+| End-to-end encryption, protocol v2 ([docs/SECURITY-TRANSPORT.md](docs/SECURITY-TRANSPORT.md)) | automated tests | Bluetooth introductions and the Wi-Fi Direct handover not tested on devices. **Older versions' (1.1 and earlier) Bluetooth handshakes are refused by default**; allow them under Settings → Discovery |
+| Keyboard: iOS-style features ([docs/IME-IOS-PARITY.md](docs/IME-IOS-PARITY.md)) | unit and typing tests | not yet tried on a phone |
+| Shared clipboard | text: Windows ↔ Android and Windows ↔ Linux tested | images, restoring the previous content after 2 minutes, the do-not-sync marker, and anything with a Mac not tested |
+| Wi-Fi Direct when there is no shared network | implemented; unit tests only | never run end to end on devices |
+| Linux deb package | built in CI; the AppImage ran on a real machine | the deb was never installed on a real machine |
 
 ## Not there yet
 

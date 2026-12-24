@@ -59,7 +59,7 @@ flowchart LR
 ```
 
 发现和传输都是可替换的后端（`Discovery` / `Transport` 接口），核心库不依赖任何界面或网络库。
-协议是自研的，不与 AirDrop 互通，说明见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
+协议是自研的，说明见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。与 AirDrop、LocalSend、Quick Share 等其他厂商协议互通的模块是实验性的，见下文“未经测试 / 实验性”。
 
 ## 各平台状态
 
@@ -68,6 +68,7 @@ flowchart LR
 | Windows | 桌面应用、命令行 | 已在真机上验证 |
 | Android | 应用（与桌面端同一份代码） | 已在小米 15S Pro（HyperOS）上验证；其他机型未测，注意事项见 [docs/ANDROID.md](docs/ANDROID.md) |
 | Linux | 命令行；桌面应用 | 命令行和剪贴板后端（X11、Wayland data-control）、蓝牙发现（BlueZ）已实现；桌面应用和蓝牙尚未真机验证 |
+| iOS、iPadOS | 应用（与桌面端同一份代码） | 只在 CI 和模拟器上跑过，见下文“未经测试 / 实验性”和 [docs/IOS.md](docs/IOS.md) |
 | macOS | 桌面应用、命令行 | 已实现（剪贴板、蓝牙发现），只经过 CI 编译，真机待测；安装和首次打开见 [docs/MACOS.md](docs/MACOS.md) |
 
 Windows 电脑与 Android 手机之间实测过：互相发现、双向传文件、配对、双向剪贴板（文本）、手机熄屏时接收。
@@ -263,6 +264,28 @@ cargo test -p freedrop-clipboard --test x11                                     
 第一次运行时 Windows 会弹出防火墙提示（程序要监听 UDP：mDNS 的 5353 端口、单播补发的 25353 端口和 QUIC 端口）。
 同一台机器上的两个实例互测不受防火墙影响；要和**其他机器**互通，需要在弹窗里允许访问
 （或由管理员为 `freedrop.exe` 添加入站 UDP 允许规则）。FreeDrop 自己不会修改防火墙。
+
+## 未经测试 / 实验性
+
+下面这些功能的代码已经在 master 上，但还没有在真机上完整验证，有的还缺前提条件，暂时用不了。
+每一项写了测到了哪一步、还缺什么；细节见各自的文档。
+
+| 功能 | 测到哪一步 | 还缺什么 |
+|------|-----------|---------|
+| 原生 AirDrop（Windows、Linux；[docs/AIRDROP.md](docs/AIRDROP.md)） | 协议层、服务、网卡程序和安装脚本只在 CI 上构建过 | 没在真网卡上跑过。需要受支持的网卡，开发机的高通 WCN7850 不支持；网卡驱动包没有签名，安装程序用哪种证书方案还没定 |
+| LocalSend（[docs/INTEROP.md](docs/INTEROP.md) 6.1） | 回环测试（双向、文件夹、文本、拒绝、取消等），也在真实 `Node` 里测过 | 没和官方 LocalSend 客户端测过 |
+| Google Quick Share，局域网（INTEROP 6.2） | 回环测试，也在真实 `Node` 里测过 | 没测过真设备。电脑用蓝牙叫醒手机还没做，只能发给正打开着 Quick Share 的手机 |
+| OPPO 等互传联盟 MTA（INTEROP 6.4） | 协议层用模拟的无线层测过；Windows 无线层只编译过，没运行过 | 没测过真手机。Windows 发不了蓝牙扫描响应，电脑可能不会出现在手机的接收方列表里；Linux、Android 没做 |
+| 小米互传，含同账号模式（INTEROP 6.3） | 扫码登录只对本地模拟的小米服务器测过；传输只和模拟手机测过 | 没用真小米账号和真手机测过 |
+| 华为分享 | 只有设计（INTEROP 6.5） | 还没做 |
+| iOS、iPadOS（[docs/IOS.md](docs/IOS.md)） | 只在 CI 上构建过；iOS 模拟器（iPhone、iPad）能启动并显示界面 | 没在真机上跑过；没有 Apple 开发者账号的签名配置，装不到真机。iOS 上暂时没有应用内更新、打开网页链接和其他厂商的协议 |
+| macOS（[docs/MACOS.md](docs/MACOS.md)） | 命令行在 Mac 上实测过发现和双向传文件；桌面应用在 Mac 上启动过 | 安装包没有公证；蓝牙发现没实测 |
+| 自动更新（[docs/UPDATER-DESIGN.md](docs/UPDATER-DESIGN.md)） | 单元测试（验签、清单、选包）、界面演示 | 更新签名密钥还没生成（`tauri.conf.json` 里的公钥为空），所以目前用不了；CI 的签名和发布流程没跑过；Android 签名密钥轮换后的覆盖安装没验证；Linux deb 的应用内安装没测；macOS 暂不自动安装，只提示去下载 |
+| 全链路加密，协议 v2（[docs/SECURITY-TRANSPORT.md](docs/SECURITY-TRANSPORT.md)） | 自动测试 | 蓝牙引见和 Wi-Fi 直连交接没在真机上测过。**默认拒绝旧版（1.1 及更早）的蓝牙握手**，需要时在“设置 → 发现”里允许 |
+| 输入法：对标 iOS 键盘的功能（[docs/IME-IOS-PARITY.md](docs/IME-IOS-PARITY.md)） | 单元测试和打字测试 | 还没装到手机上测 |
+| 共享剪贴板 | 文本：Windows ↔ Android、Windows ↔ Linux 实测通过 | 图片、2 分钟后恢复原内容、“不要同步”标记，以及 Mac 参与的组合没实测 |
+| 无共同网络时的 Wi-Fi 直连 | 已实现，只做过自动化的单元测试 | 没在真机上走完全程 |
+| Linux deb 安装包 | CI 构建；AppImage 在真机上跑过 | deb 没在真机上装过 |
 
 ## 现状与限制
 
