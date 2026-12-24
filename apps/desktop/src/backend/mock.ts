@@ -21,6 +21,8 @@ import {
   type Unsubscribe,
   type VisibilityMode,
   type VisibilityState,
+  type XiaomiAccount,
+  type XiaomiLogin,
 } from './types'
 
 /**
@@ -193,7 +195,7 @@ export class MockBackend implements Backend {
   private transfers: Transfer[] = []
   private visibility: VisibilityState = { mode: 'mine', expiresAt: null }
   /** Other vendors' protocols, all off like in the real app. */
-  private protocols: ProtocolStatus[] = (['airdrop', 'localsend', 'quickshare', 'oppo'] as Protocol[]).map((protocol) => ({
+  private protocols: ProtocolStatus[] = (['airdrop', 'localsend', 'quickshare', 'oppo', 'xiaomi'] as Protocol[]).map((protocol) => ({
     protocol,
     state: 'off',
     discoverable: false,
@@ -661,6 +663,12 @@ export class MockBackend implements Backend {
     this.protocols = this.protocols.map((p) => {
       if (p.protocol !== protocol) return p
       if (!enabled) return { protocol, state: 'off', discoverable: false }
+      if (protocol === 'xiaomi') {
+        const reason = this.xiaomi
+          ? `signed in (account ${this.xiaomi.account}); transfers with Xiaomi phones are not built yet`
+          : 'sign in with a Xiaomi account first'
+        return { protocol, state: 'unavailable', reason, discoverable: false }
+      }
       if (protocol === 'oppo') {
         return { protocol, state: 'unavailable', reason: 'needs Bluetooth LE and Wi-Fi Direct support that this build does not have yet', discoverable: false }
       }
@@ -677,6 +685,52 @@ export class MockBackend implements Backend {
 
   async setBrowsing() {
     /* the demo peers are always there */
+  }
+
+  private xiaomi: XiaomiAccount | null = null
+  private xiaomiCancel: (() => void) | null = null
+
+  async getXiaomiAccount() {
+    return this.xiaomi ? { ...this.xiaomi } : null
+  }
+
+  async startXiaomiLogin(region: string): Promise<XiaomiLogin> {
+    const svg =
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path d='M0 0h3v3H0zM5 0h3v3H5zM0 5h3v3H0zM4 4h1v1H4zM6 5h2v1H6zM5 7h1v1H5z'/></svg>"
+    this.xiaomiRegion = region
+    return { image: `data:image/svg+xml,${encodeURIComponent(svg)}`, expiresIn: 300 }
+  }
+
+  private xiaomiRegion = 'cn'
+
+  waitXiaomiLogin(): Promise<XiaomiAccount> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.xiaomiCancel = null
+        this.xiaomi = { account: '12******89', region: this.xiaomiRegion, expires: Math.floor(Date.now() / 1000) + 365 * 86400 }
+        void this.refreshXiaomi()
+        resolve({ ...this.xiaomi })
+      }, 4000)
+      this.xiaomiCancel = () => {
+        clearTimeout(timer)
+        reject(new Error('cancelled'))
+      }
+    })
+  }
+
+  async cancelXiaomiLogin() {
+    this.xiaomiCancel?.()
+    this.xiaomiCancel = null
+  }
+
+  async signOutXiaomi() {
+    this.xiaomi = null
+    await this.refreshXiaomi()
+  }
+
+  private async refreshXiaomi() {
+    const on = this.protocols.find((p) => p.protocol === 'xiaomi')?.state !== 'off'
+    if (on) await this.setProtocol('xiaomi', true)
   }
 
   async setUiLocale() {

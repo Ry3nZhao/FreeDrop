@@ -159,9 +159,28 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
 - **“仅联系人”可见性** 需要谷歌账号证书，FreeDrop 不做，只做“所有人”可见。
 - **小米 HyperOS 国内版没有谷歌服务，自带的分享里一般没有 Quick Share**，用户的测试手机大概率测不了这一项（需要用户确认手机上有没有 Quick Share）。
 
-### 6.3 小米互传 Lyra（**设计**）
+### 6.3 小米互传 Lyra（**账号部分已实现，传输未做**）
 
-依据：`ZeroFormStudio/HyperClix`（MIT）的协议定义和线上行为；anDrop（GPL-3.0-only）的 `lyra_*.py` 作对照。
+依据：`ZeroFormStudio/HyperClix`（MIT，提交 `94b9a26`）的协议定义和线上行为；anDrop（GPL-3.0-only）的 `lyra_*.py` 作对照。
+代码在 `crates/freedrop-interop/src/xiaomi/`。
+
+**已实现：账号（`xiaomi::account`）**
+- 扫码登录：
+  - `GET account.xiaomi.com/pass/serviceLogin?sid=miconnect&_json=true` 拿到签名参数；
+  - `GET /longPolling/loginUrl` 拿到二维码图片和长轮询地址；
+  - 长轮询等手机确认，得到用户 ID 和 `ssecurity`；
+  - 跟随回调地址，从 Cookie 拿到 `serviceToken`。
+- 设备证书：向设备身份服务发两次加密请求，先 `lv2Cert` 取账号证书，再 `lyra/getCert` 交 CSR 取本机设备证书。
+  - 请求体用 AES-256-GCM 加密，密钥是 `SHA-256(ssecurity ‖ nonce)`；nonce 是 8 个随机字节加分钟数，请求另附 SHA-256 签名。
+  - CSR 的 CN 是 `lyra.<账号散列>.<设备散列>.4`（设备类型 4 = PC），密钥是本机生成的 P-256，私钥不出本机。
+- 本机存储：
+  - Windows 上令牌和私钥用 DPAPI 加密；其他平台文件权限 `0600`（`freedrop_core::secret`）。
+  - “退出登录并删除”删掉全部文件。
+- 校验对端：手机的设备证书要由同一张账号证书签发、在有效期内，且 CN 里的账号散列与本机账号一致。设备类型也要对得上。
+- 设置页里有“登录小米账号”（选地区、显示二维码）和“退出登录并删除”。
+- 测试用本地 HTTPS 模拟小米的两个服务器，走完整个流程，包括签名核对和 CSR 签发。**尚未对真实小米账号试过。**
+
+**未实现：传输**（下面是设计，细节以 HyperClix 为准）。在做完之前，模块在设置里显示为“不可用”，并写明原因。
 
 - **账号：** 用户在 FreeDrop 设置里点“登录小米账号”，FreeDrop 显示小米官方的扫码登录二维码（`account.xiaomi.com` 的长轮询登录），
   用户用手机上已登录的小米账号扫码确认。之后 FreeDrop 在本机生成 P-256 设备密钥，把证书签名请求（CSR）发给小米的设备身份服务
@@ -277,7 +296,7 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | LocalSend 协议文档（`localsend/protocol`） | 仓库未声明授权 | 只读文档，自行实现 | `crates/freedrop-interop/src/localsend/` |
 | adityatelange/quickshare-cli-py | MIT | 参考结构，用 Rust 重写 | `crates/freedrop-interop/src/quickshare/`；许可证 `licenses/quickshare-cli-py-MIT.txt` |
 | Google Nearby 的 `.proto`（经 quickshare-cli-py） | Apache-2.0 | 消息定义，手写成 Rust 结构 | 同上；`licenses/google-nearby-Apache-2.0.txt` |
-| ZeroFormStudio/HyperClix | MIT | 小米 Lyra 协议定义（计划） | `xiaomi/`；`licenses/HyperClix-MIT.txt` |
+| ZeroFormStudio/HyperClix | MIT | 小米账号登录、设备证书（提交 `94b9a26`），用 Rust 重写；传输部分计划中 | `crates/freedrop-interop/src/xiaomi/`；`licenses/HyperClix-MIT.txt` |
 | kmod-midori/CatShare | MIT | MTA 协议，用 Rust 重写（提交 `034a52b`） | `crates/freedrop-interop/src/mta/`；`licenses/CatShare-MIT.txt` |
 | est/mtapy | GPL-3.0 | 只作对照阅读，未用其代码 | `NOTICE` 记出处 |
 | TakeruF/androp | GPL-3.0-only | 华为分享移植（计划） | `huawei/`；出处和版权写进 `NOTICE` |
@@ -310,6 +329,8 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | LocalSend 发送时输入对方 PIN | 未做 |
 | 互传联盟 MTA 协议层 | 已实现（第 6.4 节）。回环测试用模拟的无线层：双向、文件夹展开、文字、拒绝、隐藏、接收方取消后清理、空口上看不到组密码；ZIP 读写与 Python `zipfile`、`unzip` 互认。原生手机未测 |
 | 互传联盟 MTA 平台无线层（`mta::Radio`） | 未做。Windows 需要 WinRT GATT 服务端/客户端和 Wi-Fi Direct；没有它时设置里显示“不可用” |
-| 小米 Lyra、华为分享 | 只有设计（第 6.3、6.5 节） |
+| 小米 Lyra 账号 | 已实现（第 6.3 节）：扫码登录、设备证书、对端证书校验、退出删除；设置页登录界面。只对本地模拟服务器测过 |
+| 小米 Lyra 传输 | 未做（mDNS `_lyra-mdns._udp`、KCP、证书握手、文件流） |
+| 华为分享 | 只有设计（第 6.5 节） |
 | Node 宿主侧、来件提示和协议标记 | AirDrop 会话已做（`EXTERNAL-PROTOCOLS.md` 第 12 节） |
 | 应用接线（开关） | 已做。`freedrop_interop::switch::Switchable` 包住每个适配器：关着时报 `Off`，在设置里打开或关闭时当场建起或停掉真正的适配器，不用重启节点；关掉时它找到的设备一并报丢失。`standard_modules` 建出 LocalSend 和 Quick Share 两个开关；桌面端另加 AirDrop 的开关（`freedrop-proto-airdrop`，没有 awdl0 接口时显示为不可用及原因）。桌面端：`ui.json` 的 `protocols`（`ProtocolId → bool`，缺省为关），设置页“其他互传应用”一节每个协议一个开关和状态行（来自 `get_protocols` 和 `protocols_changed`），雷达页在屏且窗口可见时 `set_browsing(true)`。CLI：`--with localsend,quickshare`，`devices`、`send`、`send-text` 期间浏览，发送方打印比对码。安卓端暂不接（`android.rs` 起节点时不带外部协议） |

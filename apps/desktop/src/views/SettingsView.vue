@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { BleMode, ClipboardStatus, LanguageSetting, ProtocolStatus } from '../backend'
+import type { BleMode, ClipboardStatus, LanguageSetting, ProtocolStatus, XiaomiAccount } from '../backend'
+import { describeError } from '../stores/app'
 import AndroidSetup from '../components/AndroidSetup.vue'
 import KeyboardSheet from '../components/KeyboardSheet.vue'
 import Toggle from '../components/Toggle.vue'
@@ -123,6 +124,57 @@ function protocolLine(p: ProtocolStatus) {
   }
 }
 
+// --- 小米互传: the account, signed in once with a QR code -----------------
+const xiaomi = ref<XiaomiAccount | { error: string } | null>(null)
+const xiaomiQr = ref<string | null>(null)
+const xiaomiBusy = ref(false)
+const xiaomiRegion = ref('cn')
+const xiaomiRegions = ['cn', 'sg', 'de', 'ru', 'i2', 'us']
+const hasXiaomi = computed(() => app.protocols.value.some((p) => p.protocol === 'xiaomi'))
+const xiaomiSignedIn = computed(() => !!xiaomi.value && !('error' in xiaomi.value))
+
+async function loadXiaomi() {
+  if (!hasXiaomi.value) return
+  try {
+    xiaomi.value = await app.backend.getXiaomiAccount()
+  } catch {
+    xiaomi.value = null
+  }
+}
+watch(hasXiaomi, () => void loadXiaomi(), { immediate: true })
+
+async function xiaomiSignIn() {
+  xiaomiBusy.value = true
+  try {
+    const login = await app.backend.startXiaomiLogin(xiaomiRegion.value)
+    xiaomiQr.value = login.image
+    xiaomi.value = await app.backend.waitXiaomiLogin()
+  } catch (e) {
+    // Cancelling is not a failure worth a toast.
+    if (xiaomiQr.value !== null) app.notify(t('interop.xiaomi.failed', { reason: describeError(e) }))
+  } finally {
+    xiaomiQr.value = null
+    xiaomiBusy.value = false
+  }
+}
+
+function xiaomiCancel() {
+  xiaomiQr.value = null
+  void app.backend.cancelXiaomiLogin()
+}
+
+async function xiaomiSignOut() {
+  try {
+    await app.backend.signOutXiaomi()
+    xiaomi.value = null
+  } catch (e) {
+    app.notify(describeError(e))
+  }
+}
+onBeforeUnmount(() => {
+  if (xiaomiQr.value !== null) xiaomiCancel()
+})
+
 const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.value.enabled && app.myDevices.value.length === 0)
 </script>
 
@@ -225,6 +277,27 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
             <span class="label">{{ t(`protocol.${p.protocol}`) }}</span>
             <span v-if="te(`interop.desc.${p.protocol}`)" class="hint faint">{{ t(`interop.desc.${p.protocol}`) }}</span>
             <span class="hint state" :class="protocolLine(p).tone"><i class="dot" />{{ protocolLine(p).text }}</span>
+            <div v-if="p.protocol === 'xiaomi'" class="xiaomi">
+              <template v-if="xiaomiSignedIn">
+                <span class="hint">{{ t('interop.xiaomi.signedIn', { account: (xiaomi as XiaomiAccount).account }) }}</span>
+                <button class="btn ghost" @click="xiaomiSignOut">{{ t('interop.xiaomi.signOut') }}</button>
+              </template>
+              <template v-else-if="xiaomiQr">
+                <img class="qr" :src="xiaomiQr" alt="" />
+                <span class="hint">{{ t('interop.xiaomi.scan') }}</span>
+                <button class="btn ghost" @click="xiaomiCancel">{{ t('interop.xiaomi.cancel') }}</button>
+              </template>
+              <template v-else>
+                <span v-if="xiaomi && 'error' in xiaomi" class="hint warn">{{ t('interop.xiaomi.broken', { reason: xiaomi.error }) }}</span>
+                <label class="hint">
+                  {{ t('interop.xiaomi.region') }}
+                  <select v-model="xiaomiRegion" :disabled="xiaomiBusy">
+                    <option v-for="r in xiaomiRegions" :key="r" :value="r">{{ t(`interop.xiaomi.regions.${r}`) }}</option>
+                  </select>
+                </label>
+                <button class="btn ghost" :disabled="xiaomiBusy" @click="xiaomiSignIn">{{ t('interop.xiaomi.signIn') }}</button>
+              </template>
+            </div>
           </div>
           <Toggle
             :model-value="p.state !== 'off'"
@@ -304,6 +377,24 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
 </template>
 
 <style scoped>
+.xiaomi {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.xiaomi .qr {
+  width: 168px;
+  height: 168px;
+  padding: 8px;
+  background: #fff;
+  border-radius: 8px;
+  image-rendering: pixelated;
+}
+.xiaomi select {
+  margin-left: 4px;
+}
 .section-title {
   margin: 20px 0 8px;
 }

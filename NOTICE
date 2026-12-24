@@ -135,6 +135,14 @@ CatShare (https://github.com/kmod-midori/CatShare, commit 034a52b67fd1a5834c9cb3
 mtapy (https://github.com/est/mtapy, commit b771d752914c3e8af718f9f5f1374478a760eaae), GPL-3.0: read for comparison only, no code
   used. 只作对照阅读，未使用其代码。
 
-Referenced only for the planned Xiaomi and Huawei adapters, no code copied yet / 仅参考，尚未引入代码:
-  - ZeroFormStudio/HyperClix (MIT), TakeruF/androp (GPL-3.0-only). Each will be listed here with
-    its commit when code based on it is added. See docs/INTEROP.md section 10.
+HyperClix (https://github.com/ZeroFormStudio/HyperClix, commit 94b9a26b1e259dbabd934d2bbdb98b9ced27fae0)
+  License:  MIT, full text in licenses/HyperClix-MIT.txt
+  Copyright (c) 2026 linglitel
+
+  crates/freedrop-interop/src/xiaomi/ follows its Xiaomi account sign-in, device certificate
+  request and peer certificate checks, rewritten in Rust.
+  xiaomi/ 按其做法实现小米账号扫码登录、设备证书申请和对端证书校验，用 Rust 重写。
+
+Referenced only for the planned Huawei adapter, no code copied yet / 仅参考，尚未引入代码:
+  - TakeruF/androp (GPL-3.0-only). It will be listed here with its commit when code based on it
+    is added. See docs/INTEROP.md section 10.

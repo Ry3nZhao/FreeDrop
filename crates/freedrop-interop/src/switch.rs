@@ -164,7 +164,7 @@ impl ExternalProtocol for Switchable {
     }
 }
 
-/// The protocols this crate implements (LocalSend, Quick Share, MTA), each
+/// The protocols this crate implements (LocalSend, Quick Share, MTA, Xiaomi), each
 /// behind a [`Switchable`], for
 /// `freedrop_net::NetConfig::external`. `enabled` gives the setting at
 /// start-up (everything is off by default); `state_dir` is the application's
@@ -229,6 +229,15 @@ pub fn standard_modules(
                     None,
                 ))
             }),
+        ));
+    }
+    #[cfg(feature = "xiaomi")]
+    {
+        let xiaomi = ctx(ProtocolId::Xiaomi);
+        modules.push(Switchable::new(
+            ProtocolId::Xiaomi,
+            enabled(ProtocolId::Xiaomi),
+            Box::new(move || Arc::new(crate::xiaomi::Xiaomi::new(xiaomi.clone()))),
         ));
     }
     modules

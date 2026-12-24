@@ -482,6 +482,94 @@ pub async fn set_protocol(state: State<'_, AppState>, protocol: String, enabled:
     Ok(model::protocols(&state.node.protocol_statuses()))
 }
 
+fn xiaomi_json(account: &freedrop_interop::xiaomi::account::Account) -> Value {
+    serde_json::json!({
+        "account": freedrop_interop::xiaomi::mask(&account.uid),
+        "region": account.region,
+        "expires": account.expires(),
+    })
+}
+
+/// Restart the Xiaomi module if it is switched on, so its state shows the new sign-in.
+async fn restart_xiaomi(state: &AppState) {
+    use freedrop_core::external::{ExternalProtocol, ProtocolId};
+    if let Some(switch) = state.protocols.iter().find(|p| p.id() == ProtocolId::Xiaomi) {
+        if switch.enabled() {
+            switch.set_enabled(false).await;
+            switch.set_enabled(true).await;
+        }
+    }
+}
+
+/// The Xiaomi account this computer is signed in with, or null.
+#[tauri::command]
+pub async fn xiaomi_account(state: State<'_, AppState>) -> CmdResult<Value> {
+    let dir = freedrop_interop::xiaomi::account_dir(&state.data_dir);
+    match freedrop_interop::xiaomi::account::Account::load(&dir) {
+        Ok(Some(account)) => Ok(xiaomi_json(&account)),
+        Ok(None) => Ok(Value::Null),
+        Err(err) => Ok(serde_json::json!({ "error": err.to_string() })),
+    }
+}
+
+/// Start a Xiaomi sign-in: returns the QR code (a data URL) and how long it lasts.
+#[tauri::command]
+pub async fn xiaomi_login_start(state: State<'_, AppState>, region: String) -> CmdResult<Value> {
+    let region = freedrop_interop::xiaomi::account::Region::parse(&region)
+        .ok_or_else(|| Error::InvalidInput(format!("unknown Xiaomi region {region}")))?;
+    if let Some(old) = state.xiaomi_login.lock().unwrap().take() {
+        old.cancel();
+    }
+    let locale = state.locale.lock().unwrap().clone();
+    let dir = freedrop_interop::xiaomi::account_dir(&state.data_dir);
+    let login = freedrop_interop::xiaomi::Login::begin(dir, region, &locale)
+        .await
+        .map_err(freedrop_core::Error::from)?;
+    use base64::Engine as _;
+    let image = base64::engine::general_purpose::STANDARD.encode(&login.image);
+    let expires_in = login.expires_in.as_secs();
+    *state.xiaomi_login.lock().unwrap() = Some(std::sync::Arc::new(login));
+    Ok(serde_json::json!({ "image": format!("data:image/png;base64,{image}"), "expiresIn": expires_in }))
+}
+
+/// Wait for the phone to confirm the sign-in started last; then this computer is registered.
+#[tauri::command]
+pub async fn xiaomi_login_wait(state: State<'_, AppState>) -> CmdResult<Value> {
+    let login = state
+        .xiaomi_login
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| Error::InvalidInput("no Xiaomi sign-in in progress".into()))?;
+    let result = login.finish().await;
+    {
+        let mut current = state.xiaomi_login.lock().unwrap();
+        if current.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(c, &login)) {
+            *current = None;
+        }
+    }
+    let account = result.map_err(freedrop_core::Error::from)?;
+    restart_xiaomi(&state).await;
+    Ok(xiaomi_json(&account))
+}
+
+#[tauri::command]
+pub async fn xiaomi_login_cancel(state: State<'_, AppState>) -> CmdResult<()> {
+    if let Some(login) = state.xiaomi_login.lock().unwrap().take() {
+        login.cancel();
+    }
+    Ok(())
+}
+
+/// Sign out: delete the account, key and certificates stored on this computer.
+#[tauri::command]
+pub async fn xiaomi_logout(state: State<'_, AppState>) -> CmdResult<()> {
+    let dir = freedrop_interop::xiaomi::account_dir(&state.data_dir);
+    freedrop_interop::xiaomi::account::Account::forget(&dir).map_err(freedrop_core::Error::from)?;
+    restart_xiaomi(&state).await;
+    Ok(())
+}
+
 /// The send sheet opened or closed: protocols that only look for devices while it is open
 /// (LocalSend announces itself, AirDrop browses) start or stop.
 #[tauri::command]

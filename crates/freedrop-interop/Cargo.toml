@@ -10,10 +10,11 @@ license.workspace = true
 workspace = true
 
 [features]
-default = ["localsend", "quickshare", "mta"]
+default = ["localsend", "quickshare", "mta", "xiaomi"]
 localsend = []
 quickshare = ["dep:freedrop-net"]
 mta = ["localsend", "dep:flate2", "dep:crc32fast", "dep:tokio-tungstenite"]
+xiaomi = ["dep:x509-parser", "dep:rustls-native-certs"]
 
 [dependencies]
 aes = "0.8"
@@ -37,6 +38,7 @@ hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls-native-certs = { version = "0.8", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -48,7 +50,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"], optional = true }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
+x509-parser = { version = "0.18", features = ["verify"], optional = true }
+zeroize = "1"
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }
 tempfile = "3"
 tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }

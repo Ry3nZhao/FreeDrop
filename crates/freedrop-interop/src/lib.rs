@@ -32,6 +32,8 @@ pub mod mta;
 #[cfg(feature = "quickshare")]
 pub mod quickshare;
 pub mod switch;
+#[cfg(feature = "xiaomi")]
+pub mod xiaomi;
 
 /// What every adapter is built with.
 #[derive(Clone, Debug)]

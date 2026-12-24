@@ -29,6 +29,7 @@ pub mod node;
 pub mod pairing;
 pub mod proto;
 pub mod sanitize;
+pub mod secret;
 pub mod store;
 pub mod visibility;
 

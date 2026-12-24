@@ -45,6 +45,8 @@ pub struct AppState {
     pub notified: Mutex<HashSet<String>>,
     /// The switches in front of the other vendors' protocols handed to the node (desktop).
     pub protocols: Vec<Arc<Switchable>>,
+    /// A Xiaomi sign-in waiting for the phone's confirmation.
+    pub xiaomi_login: Mutex<Option<Arc<freedrop_interop::xiaomi::Login>>>,
 }
 
 impl AppState {
@@ -57,6 +59,7 @@ impl AppState {
             locale: Mutex::new("en".into()),
             notified: Mutex::new(HashSet::new()),
             protocols: Vec::new(),
+            xiaomi_login: Mutex::new(None),
         }
     }
 

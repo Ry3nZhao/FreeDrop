@@ -101,6 +101,22 @@ export interface ProtocolStatus {
   discoverable: boolean
 }
 
+/** The Xiaomi account this computer is signed in with (小米互传). */
+export interface XiaomiAccount {
+  /** the account ID, masked (`12****89`) */
+  account: string
+  region: string
+  /** when the device certificate runs out, Unix seconds */
+  expires: number
+}
+
+/** A Xiaomi sign-in in progress: the QR code to scan with a phone on the same account. */
+export interface XiaomiLogin {
+  /** data URL of a PNG */
+  image: string
+  expiresIn: number
+}
+
 export type VisibilityMode = 'off' | 'mine' | 'everyone'
 
 export interface VisibilityState {
