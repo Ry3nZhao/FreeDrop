@@ -50,7 +50,8 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             rust-targets: aarch64-apple-darwin
-            bundles: dmg
+            # "app" too: the updater's FreeDrop.app.tar.gz is made from the .app bundle.
+            bundles: app,dmg
             artifact: FreeDrop-macos-apple-silicon
             files: dmg/*.dmg
             updater-arch: aarch64
@@ -60,7 +61,7 @@ jobs:
             os: macos-latest
             target: universal-apple-darwin
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
             artifact: FreeDrop-macos-universal
             files: dmg/*.dmg
             updater-arch: universal
@@ -144,11 +145,19 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater.outputs.enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.updater.outputs.enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
-          extra=()
-          if [[ "${{ steps.updater.outputs.enabled }}" == "true" ]]; then
-            extra=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
-          fi
-          npx --yes @tauri-apps/cli@^2 build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${extra[@]}"
+          # Extra configuration: the updater artifacts when the key is there, and for a prerelease the
+          # MSI's version. Windows Installer takes only numbers, so X.Y.Z-pre.N becomes X.Y.Z.N (what
+          # Tauri itself does with a numeric prerelease such as X.Y.Z-N).
+          config=$(UPDATER="${{ steps.updater.outputs.enabled }}" node -e '
+            const version = require("./src-tauri/tauri.conf.json").version
+            const config = { bundle: {} }
+            if (process.env.UPDATER === "true") config.bundle.createUpdaterArtifacts = true
+            const pre = /^(\d+\.\d+\.\d+)-pre\.(\d+)$/.exec(version)
+            if (pre) config.bundle.windows = { wix: { version: `${pre[1]}.${pre[2]}` } }
+            console.log(JSON.stringify(config))
+          ')
+          echo "extra configuration: $config"
+          npx --yes @tauri-apps/cli@^2 build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "$config"
       - name: Collect bundles
         shell: bash
         run: |
