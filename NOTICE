@@ -140,8 +140,11 @@ HyperClix (https://github.com/ZeroFormStudio/HyperClix, commit 94b9a26b1e259dbab
   Copyright (c) 2026 linglitel
 
   crates/freedrop-interop/src/xiaomi/ follows its Xiaomi account sign-in, device certificate
-  request and peer certificate checks, rewritten in Rust.
-  xiaomi/ 按其做法实现小米账号扫码登录、设备证书申请和对端证书校验，用 Rust 重写。
+  request and peer certificate checks, the account handshake, the Lyra frame definitions
+  (pb.rs restates its auth.proto and lyra.proto with the same field numbers), the KCP settings
+  and the mDNS AppData layout, rewritten in Rust.
+  xiaomi/ 按其做法实现小米账号扫码登录、设备证书申请、对端证书校验、账号握手、Lyra 帧定义
+  （pb.rs 按同样字段号重写其 auth.proto 和 lyra.proto）、KCP 参数和 mDNS AppData 格式，用 Rust 重写。
 
 Referenced only for the planned Huawei adapter, no code copied yet / 仅参考，尚未引入代码:
   - TakeruF/androp (GPL-3.0-only). It will be listed here with its commit when code based on it

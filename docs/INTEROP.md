@@ -180,7 +180,17 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
 - 设置页里有“登录小米账号”（选地区、显示二维码）和“退出登录并删除”。
 - 测试用本地 HTTPS 模拟小米的两个服务器，走完整个流程，包括签名核对和 CSR 签发。**尚未对真实小米账号试过。**
 
-**未实现：传输**（下面是设计，细节以 HyperClix 为准）。在做完之前，模块在设置里显示为“不可用”，并写明原因。
+**传输：底层已写，会话层未做**。在做完之前，模块在设置里显示为“不可用”，并写明原因。
+- 已写的部分：
+  - `pb.rs`：帧定义；
+  - `auth.rs`：握手，HKDF-SHA256 加固定盐，ECDSA 签名“己方点 ‖ 对方点”；
+  - `link.rs`：KCP，会话号 `0x12345678`，窗口 4096，nodelay 10 ms；
+  - `discovery.rs`：AppData 解析，含类型、名字、KCP 端口。
+- 未做：
+  - 物理层 `PhysicalSync` 和心跳；
+  - 逻辑通道：同步、握手、服务请求、确认；
+  - 网络同步；
+  - MiShare 文件流。
 
 - **账号：** 用户在 FreeDrop 设置里点“登录小米账号”，FreeDrop 显示小米官方的扫码登录二维码（`account.xiaomi.com` 的长轮询登录），
   用户用手机上已登录的小米账号扫码确认。之后 FreeDrop 在本机生成 P-256 设备密钥，把证书签名请求（CSR）发给小米的设备身份服务
@@ -330,7 +340,7 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | 互传联盟 MTA 协议层 | 已实现（第 6.4 节）。回环测试用模拟的无线层：双向、文件夹展开、文字、拒绝、隐藏、接收方取消后清理、空口上看不到组密码；ZIP 读写与 Python `zipfile`、`unzip` 互认。原生手机未测 |
 | 互传联盟 MTA 平台无线层（`mta::Radio`） | 未做。Windows 需要 WinRT GATT 服务端/客户端和 Wi-Fi Direct；没有它时设置里显示“不可用” |
 | 小米 Lyra 账号 | 已实现（第 6.3 节）：扫码登录、设备证书、对端证书校验、退出删除；设置页登录界面。只对本地模拟服务器测过 |
-| 小米 Lyra 传输 | 未做（mDNS `_lyra-mdns._udp`、KCP、证书握手、文件流） |
+| 小米 Lyra 传输 | 底层已写、本机回环测过：帧定义和 mesh 头（`pb.rs`）、账号握手（`auth.rs`，配对和缓存证书两种，拒绝别的账号、别的签发者和冒充者）、KCP 链路（`link.rs`）、mDNS AppData 解析（`discovery.rs`）。未做：物理层同步和心跳、逻辑通道、MiShare 文件流、接进适配器 |
 | 华为分享 | 只有设计（第 6.5 节） |
 | Node 宿主侧、来件提示和协议标记 | AirDrop 会话已做（`EXTERNAL-PROTOCOLS.md` 第 12 节） |
 | 应用接线（开关） | 已做。`freedrop_interop::switch::Switchable` 包住每个适配器：关着时报 `Off`，在设置里打开或关闭时当场建起或停掉真正的适配器，不用重启节点；关掉时它找到的设备一并报丢失。`standard_modules` 建出 LocalSend 和 Quick Share 两个开关；桌面端另加 AirDrop 的开关（`freedrop-proto-airdrop`，没有 awdl0 接口时显示为不可用及原因）。桌面端：`ui.json` 的 `protocols`（`ProtocolId → bool`，缺省为关），设置页“其他互传应用”一节每个协议一个开关和状态行（来自 `get_protocols` 和 `protocols_changed`），雷达页在屏且窗口可见时 `set_browsing(true)`。CLI：`--with localsend,quickshare`，`devices`、`send`、`send-text` 期间浏览，发送方打印比对码。安卓端暂不接（`android.rs` 起节点时不带外部协议） |

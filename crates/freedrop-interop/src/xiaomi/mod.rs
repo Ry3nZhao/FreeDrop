@@ -13,7 +13,11 @@
 //! with the reason.
 
 pub mod account;
+pub mod auth;
+pub mod discovery;
 mod http;
+pub mod link;
+pub mod pb;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

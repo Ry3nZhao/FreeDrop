@@ -273,7 +273,7 @@ impl QrLogin {
     }
 }
 
-fn aes_gcm(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn aes_gcm(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("32 byte key"));
     let iv = random_bytes::<12>();
     let mut out = data.to_vec();
@@ -283,7 +283,7 @@ fn aes_gcm(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     Ok([&iv[..], &out, tag.as_ref()].concat())
 }
 
-fn aes_gcm_open(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn aes_gcm_open(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     if data.len() < 28 {
         return Err(Error::Protocol("truncated encrypted reply".into()));
     }
@@ -413,7 +413,7 @@ fn der_to_pem(der: &[u8]) -> String {
     out
 }
 
-fn parse(der: &[u8]) -> Result<X509Certificate<'_>> {
+pub(crate) fn parse(der: &[u8]) -> Result<X509Certificate<'_>> {
     X509Certificate::from_der(der)
         .map(|(_, c)| c)
         .map_err(|_| Error::Protocol("unreadable certificate".into()))
@@ -759,6 +759,40 @@ impl Account {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// An account certificate authority, as Xiaomi's would be.
+    pub(crate) fn authority() -> (rcgen::Issuer<'static, rcgen::KeyPair>, Vec<u8>) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let der = params.self_signed(&key).unwrap().der().to_vec();
+        (rcgen::Issuer::new(params, key), der)
+    }
+
+    /// A device of account `uid`, certified by `ca`.
+    pub(crate) fn device(
+        ca: &(rcgen::Issuer<'static, rcgen::KeyPair>, Vec<u8>),
+        uid: &str,
+        device_id: &str,
+        device_type: u32,
+    ) -> Account {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            rcgen::DnValue::Utf8String(device_subject(uid, device_id, device_type)),
+        );
+        let cert3 = params.signed_by(&key, &ca.0).unwrap().der().to_vec();
+        Account {
+            uid: uid.into(),
+            region: Region::Cn,
+            device_id: device_id.into(),
+            device_type,
+            key: Zeroizing::new(key.serialize_der()),
+            cert2: ca.1.clone(),
+            cert3,
+        }
+    }
 
     #[test]
     fn subject_matches_the_documented_form() {

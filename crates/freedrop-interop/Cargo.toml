@@ -14,7 +14,7 @@ default = ["localsend", "quickshare", "mta", "xiaomi"]
 localsend = []
 quickshare = ["dep:freedrop-net"]
 mta = ["localsend", "dep:flate2", "dep:crc32fast", "dep:tokio-tungstenite"]
-xiaomi = ["dep:x509-parser", "dep:rustls-native-certs"]
+xiaomi = ["dep:x509-parser", "dep:rustls-native-certs", "dep:kcp"]
 
 [dependencies]
 aes = "0.8"
@@ -32,6 +32,7 @@ hkdf = "0.13"
 hmac = "0.13"
 http-body-util = "0.1"
 if-addrs = "0.15"
+kcp = { version = "0.6", optional = true }
 mdns-sd = "0.22"
 prost = "0.14"
 hyper = { version = "1", features = ["http1", "server", "client"] }
