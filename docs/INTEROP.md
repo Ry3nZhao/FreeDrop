@@ -33,7 +33,7 @@ freedrop-interop  ── 新：各协议的适配器（本分支），实现 cor
    ├─ known      各协议“见过的设备”（钉证书、换证书提醒）
    ├─ localsend  LocalSend v2.x（HTTPS）
    ├─ quickshare Quick Share（mDNS + UKEY2 + SecureMessage）
-   ├─ mta        互传联盟 MTA（OPPO / 一加 / realme / vivo / 小米 …，BLE GATT + 局域网 HTTPS/WSS）
+   ├─ mta        互传联盟 MTA（OPPO / 一加 / realme / vivo / 小米 …，BLE GATT + Wi-Fi Direct 上的 HTTPS/WSS）
    ├─ xiaomi     小米互传 Lyra（mDNS + KCP + 账号证书）
    └─ huawei     华为分享（CoAP 发现 + RSA 身份 + AES-GCM + DFile）
 ```
@@ -66,7 +66,7 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
 |------|----------|------|------|
 | LocalSend v2（HTTPS） | TLS 1.2/1.3 | 服务端证书指纹由组播报文自报，首次信任后钉住；客户端证书 FreeDrop 会要，但官方 LocalSend 不一定给 | B（FreeDrop 发送时）；接收时对方没给客户端证书则为 D |
 | Quick Share | UKEY2（P-256 ECDH）→ AES-256-CBC + HMAC-SHA256 | 匿名；4 位核对码（由握手密钥导出） | C |
-| 互传联盟 MTA | BLE 上 P-256 ECDH 交换会话密钥（AES-CBC，固定 IV），传输走 HTTPS（自签证书）+ WSS | 无 | D |
+| 互传联盟 MTA | BLE 上 P-256 ECDH（双方临时密钥）加密 Wi-Fi Direct 组的名称和密码（AES-256-CTR，固定 IV）；传输走组内 HTTPS（每次新生成的自签证书）+ WSS，接收方把下载钉到 WSS 时看到的证书 | 无 | D |
 | 小米互传 Lyra（已登录） | KCP 之上的认证加密会话，MiShare 文件流 AES-128-GCM | 双方出示小米账号签发的设备证书（同账号） | A |
 | 华为分享（兼容路径） | AES-GCM（会话密钥由 RSA 交换） | 对方 RSA 公钥首次信任；华为“标准路径”要求华为根证书，FreeDrop 拿不到，所以只能走对苹果/PC 开放的兼容路径 | D（经核实后可能是 B，见 6.5） |
 
@@ -174,17 +174,43 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
 - **范围：** 只做同账号的文件互传。HyperClix 里的投屏、通话、相机、剪贴板都不做。
 - **不登录的路线：** 小米手机也是互传联盟成员，可以走 6.4 的 MTA（D 级，无需账号）。所以“登录小米账号”是可选的增强，不登录也能和小米手机互传。
 
-### 6.4 互传联盟 MTA：OPPO / 一加 / realme（及 vivo、小米等成员）（**设计**）
+### 6.4 互传联盟 MTA：OPPO / 一加 / realme（及 vivo、小米等成员）（**协议层已实现，缺平台无线层**）
 
-依据：`kmod-midori/CatShare`（MIT，Android 上的 MTA 实现）和 `est/mtapy`（GPL-3.0，基于 CatShare 的 Python 实现）。
+依据：`kmod-midori/CatShare`（MIT，提交 `034a52b`，Android 上的 MTA 实现），代码在 `crates/freedrop-interop/src/mta/`；
+`est/mtapy`（GPL-3.0）只作对照阅读。
 
-- **发现与协商：** 接收方广播 BLE GATT 服务；发送方连上去读设备信息，双方经 GATT 交换 P-256 临时公钥，导出会话密钥，
-  用它加密传递下一步的连接信息（v1：发送方建的 Wi-Fi Direct 组的 SSID/密码和端口；v2：同一局域网内的地址和端口）。
-- **传输：** 发送方开 HTTPS 服务（自签证书），接收方连 `wss://…/websocket` 做版本协商和发送请求，再 `GET /download` 拉一个 ZIP。
-- **加密与认证：** BLE 上的 ECDH 是匿名的，会话密钥加密用固定 IV 的 AES-CBC；HTTPS 证书无从校验（只能在同一次传输里把 WSS 和下载钉到同一张证书）。**D 级**。
-- **平台：** Windows 用 WinRT 的 GATT 客户端/服务端（FreeDrop 已有 `winrt_gatt.rs`）；v1 需要 Wi-Fi Direct 建组（FreeDrop 的 `freedrop-link` 在 Windows 上能建组，开发机网卡支持 GO）。
-  Linux 用 BlueZ GATT（已有 `bluez_gatt.rs`），v1 的 Wi-Fi Direct 在 Linux 上 FreeDrop 还没有实现，所以 Linux 先只做 v2（同一局域网）。
-- **OPPO 手机的细节**（品牌识别字段、`@olive.zip` 一类的约定）以 CatShare 的代码为准，需真机确认。
+- **发现：** 接收方广播 BLE 服务 `00003331-0000-1000-8000-008123456789`，带两段服务数据：
+  - 6 字节一段，UUID 里带品牌号和“支持 5 GHz”；
+  - 27 字节一段，带 2 字节随机 ID 和最多 15 字节的名字。
+
+  发送方扫描到它，在雷达上显示，型号一栏是品牌：OPPO、realme、vivo、小米、一加、魅族、三星、联想。
+- **协商：** 发送方连接接收方的 GATT 服务 `9955`。
+  - 读状态特征 `9954`：接收方的 `DeviceInfo`，内含 P-256 临时公钥。
+  - 建一个 Wi-Fi Direct 组，把组名、密码、MAC 用 ECDH 导出的密钥加密，连同 HTTPS 端口和自己的公钥写进特征 `9953`。
+  - 加密是 AES-256-CTR，密钥是 ECDH 原始共享秘密，IV 固定为 ASCII `0102030405060708`。
+
+  **没有“同一局域网”的模式：** 早先设计里写的“v2：同一局域网”在 CatShare 和 mtapy 里都找不到，已删去。每次传输都要 Wi-Fi Direct。
+- **传输：** 接收方加入组，连 `wss://<组主>:<端口>/websocket`。
+  - WebSocket 消息格式是 `action:<id>:<name>?<json>` / `ack:…`。顺序是 `versionNegotiation`，然后 `sendRequest`（任务号、发送方名字、首个文件名、文件数、总大小），用户同意后接收方 `GET /download?taskId=…`。
+  - 下载内容是一个 ZIP 流，每个文件一项，名为 `<序号>/<文件名>`：deflate，带数据描述符，大文件用 ZIP64，和 Java `ZipOutputStream` 一样。
+  - 结束时接收方发 `status`：`1 ok`、`2` 出错、`3 user refuse` 拒绝。
+  - CatShare 之间还能用 `catShareText` 字段传文字；FreeDrop 收发都支持，同时附一个 `sharedText.txt`，给只收文件的手机。
+- **手机只保留文件名：** 文件夹由宿主展开成文件（`caps.folders = false`），收到的路径去掉序号后按原样交给宿主。
+- **加密与认证：**
+  - BLE 上的 ECDH 是匿名的，只防旁听者拿到组密码。
+  - HTTPS 证书每次新造，无从校验；FreeDrop 接收时把下载钉到 WSS 时看到的同一张证书。
+  - 所以是 **D 级**：界面提示“对方身份未经验证”，每次来件都要确认。
+- **一次一件：** 正在接收时，第二个发送方的请求会被忽略；隐藏（不是“所有人可见”）时不广播，写进来的请求也忽略。
+- **平台无线层（`mta::Radio`，未做）：**
+  - BLE 广播、GATT 服务端、GATT 客户端，以及 Wi-Fi Direct 建组和入组，按平台实现。
+  - Windows：WinRT 的 `GattServiceProvider` 和 `GattDeviceService`；建组用 `WiFiDirectAdvertisementPublisher` 的传统模式（`freedrop-link` 已有）；
+    入组即连接手机的 `DIRECT-xx` 热点。入组期间电脑会离开原来的 Wi-Fi，除非网卡支持并发。
+  - Linux：BlueZ GATT 和 `wpa_supplicant` P2P，暂不做。
+  - 没有无线层时，模块在设置里显示为“不可用”。
+- **待真机确认：** OPPO/vivo/小米原生互传的细节以 CatShare 为准，CatShare 自己说和这些手机互通，FreeDrop 尚未实测：
+  - 广播里的品牌号；
+  - 原生手机对 `catShareText` 的处理；
+  - 原生手机发来的 ZIP 是否带子目录。
 
 ### 6.5 华为分享（**设计**）
 
@@ -210,8 +236,7 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
 | Quick Share 收（手机→电脑） | ✔ | ✔ | ✗（系统自带 Quick Share，重复） | ✔ | ✗ |
 | Quick Share 发（电脑→手机） | △（BLE 叫醒，开发机蓝牙支持外设广播） | △（BlueZ 广播） | ✗ | △ | ✗ |
 | 小米 Lyra（登录后） | ✔ | ✔ | ✗（小米手机自带；其他手机冒充小米 PC 意义不大） | △ | ✗ |
-| 互传联盟 MTA v2（同一局域网） | ✔（WinRT GATT） | △（BlueZ GATT 服务端，需 bluetoothd） | ✗（手机自带） | △ | ✗ |
-| 互传联盟 MTA v1（Wi-Fi Direct） | △（需网卡支持 GO） | ✗（暂无 Wi-Fi Direct） | ✗ | ✗ | ✗ |
+| 互传联盟 MTA（BLE + Wi-Fi Direct） | △（WinRT GATT；网卡要能当组主；入组时离开原 Wi-Fi） | ✗（暂无 Wi-Fi Direct） | ✗（手机自带） | ✗ | ✗ |
 | 华为分享（兼容路径） | ✔ | ✔ | ✗（华为手机自带） | ✔ | ✗ |
 | 原生 AirDrop | 见 AirDrop 会话 | | | | |
 
@@ -253,8 +278,8 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | adityatelange/quickshare-cli-py | MIT | 参考结构，用 Rust 重写 | `crates/freedrop-interop/src/quickshare/`；许可证 `licenses/quickshare-cli-py-MIT.txt` |
 | Google Nearby 的 `.proto`（经 quickshare-cli-py） | Apache-2.0 | 消息定义，手写成 Rust 结构 | 同上；`licenses/google-nearby-Apache-2.0.txt` |
 | ZeroFormStudio/HyperClix | MIT | 小米 Lyra 协议定义（计划） | `xiaomi/`；`licenses/HyperClix-MIT.txt` |
-| kmod-midori/CatShare | MIT | MTA 协议（计划） | `mta/`；`licenses/CatShare-MIT.txt` |
-| est/mtapy | GPL-3.0 | MTA 协议对照（计划） | `mta/`；`licenses/mtapy-GPL-3.0.txt`（与 FreeDrop 同一许可证文本，只记出处） |
+| kmod-midori/CatShare | MIT | MTA 协议，用 Rust 重写（提交 `034a52b`） | `crates/freedrop-interop/src/mta/`；`licenses/CatShare-MIT.txt` |
+| est/mtapy | GPL-3.0 | 只作对照阅读，未用其代码 | `NOTICE` 记出处 |
 | TakeruF/androp | GPL-3.0-only | 华为分享移植（计划） | `huawei/`；出处和版权写进 `NOTICE` |
 | zheznanohana/nekodrop | GPL-2.0-only | 只读文档做对照，**不使用其代码** | — |
 
@@ -283,6 +308,8 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | 按地址隐藏已是 FreeDrop 的外部设备（第 4 节） | 未做，需要宿主侧 |
 | LocalSend 私钥在 Windows 上用 DPAPI 包裹 | 未做，现在是数据目录里的普通文件（其他平台 `0600` 也未做） |
 | LocalSend 发送时输入对方 PIN | 未做 |
-| 互传联盟 MTA、小米 Lyra、华为分享 | 只有设计（第 6.3–6.5 节） |
+| 互传联盟 MTA 协议层 | 已实现（第 6.4 节）。回环测试用模拟的无线层：双向、文件夹展开、文字、拒绝、隐藏、接收方取消后清理、空口上看不到组密码；ZIP 读写与 Python `zipfile`、`unzip` 互认。原生手机未测 |
+| 互传联盟 MTA 平台无线层（`mta::Radio`） | 未做。Windows 需要 WinRT GATT 服务端/客户端和 Wi-Fi Direct；没有它时设置里显示“不可用” |
+| 小米 Lyra、华为分享 | 只有设计（第 6.3、6.5 节） |
 | Node 宿主侧、来件提示和协议标记 | AirDrop 会话已做（`EXTERNAL-PROTOCOLS.md` 第 12 节） |
 | 应用接线（开关） | 已做。`freedrop_interop::switch::Switchable` 包住每个适配器：关着时报 `Off`，在设置里打开或关闭时当场建起或停掉真正的适配器，不用重启节点；关掉时它找到的设备一并报丢失。`standard_modules` 建出 LocalSend 和 Quick Share 两个开关；桌面端另加 AirDrop 的开关（`freedrop-proto-airdrop`，没有 awdl0 接口时显示为不可用及原因）。桌面端：`ui.json` 的 `protocols`（`ProtocolId → bool`，缺省为关），设置页“其他互传应用”一节每个协议一个开关和状态行（来自 `get_protocols` 和 `protocols_changed`），雷达页在屏且窗口可见时 `set_browsing(true)`。CLI：`--with localsend,quickshare`，`devices`、`send`、`send-text` 期间浏览，发送方打印比对码。安卓端暂不接（`android.rs` 起节点时不带外部协议） |

@@ -21,7 +21,7 @@ const en: typeof zh = {
   },
   tabs: { nearby: 'Nearby', history: 'History', devices: 'My devices', settings: 'Settings' },
   kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', ios: 'iPhone', ipados: 'iPad', harmonyos: 'HarmonyOS', unknown: 'Other device' },
-  protocol: { freedrop: 'FreeDrop', airdrop: 'AirDrop', localsend: 'LocalSend', quickshare: 'Quick Share', xiaomi: 'Xiaomi Share', oppo: 'OPPO Share', huawei: 'Huawei Share', unknown: 'Other protocol' },
+  protocol: { freedrop: 'FreeDrop', airdrop: 'AirDrop', localsend: 'LocalSend', quickshare: 'Quick Share', xiaomi: 'Xiaomi Share', oppo: 'Mutual Transfer (MTA)', huawei: 'Huawei Share', unknown: 'Other protocol' },
   size: { unknown: 'Unknown size' },
   trust: { mine: 'My device', known: 'Known device', stranger: 'Stranger' },
   nearby: {
@@ -205,6 +205,7 @@ const en: typeof zh = {
     desc: {
       airdrop: 'Needs the FreeDrop AirDrop component and a supported Wi-Fi card. Everyone mode only; the sender\'s identity is not verified.',
       localsend: 'Phones and computers with the LocalSend app. Encrypted; a device is recognised by its certificate from the first transfer on.',
+      oppo: 'OPPO, vivo, Xiaomi, OnePlus, realme and other phones of the Mutual Transfer Alliance, no app needed. Needs Bluetooth and Wi-Fi Direct; not available on computers yet. The sender\'s identity is not verified.',
       quickshare: 'Android phones (Quick Share). Encrypted, but who is sending is only proven by comparing the 4-digit code on both screens. Sends only reach a phone that has Quick Share open.',
     },
     state: {

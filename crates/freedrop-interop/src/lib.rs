@@ -27,6 +27,8 @@ pub mod known;
 
 #[cfg(feature = "localsend")]
 pub mod localsend;
+#[cfg(feature = "mta")]
+pub mod mta;
 #[cfg(feature = "quickshare")]
 pub mod quickshare;
 pub mod switch;

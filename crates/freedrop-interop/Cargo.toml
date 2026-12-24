@@ -10,16 +10,19 @@ license.workspace = true
 workspace = true
 
 [features]
-default = ["localsend", "quickshare"]
+default = ["localsend", "quickshare", "mta"]
 localsend = []
 quickshare = ["dep:freedrop-net"]
+mta = ["localsend", "dep:flate2", "dep:crc32fast", "dep:tokio-tungstenite"]
 
 [dependencies]
 aes = "0.8"
 async-trait = "0.1"
 bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
+crc32fast = { version = "1", optional = true }
 data-encoding = "2.11"
+flate2 = { version = "1", optional = true }
 freedrop-core = { path = "../freedrop-core", default-features = false }
 freedrop-net = { path = "../freedrop-net", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -42,6 +45,7 @@ socket2 = "0.6"
 thiserror = "2"
 tokio = { version = "1.54", features = ["rt", "sync", "time", "net", "fs", "io-util", "macros"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"], optional = true }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 

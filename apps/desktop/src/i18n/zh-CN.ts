@@ -19,7 +19,7 @@ export default {
   },
   tabs: { nearby: '附近', history: '记录', devices: '我的设备', settings: '设置' },
   kind: { windows: 'Windows', linux: 'Linux', android: 'Android', macos: 'macOS', ios: 'iPhone', ipados: 'iPad', harmonyos: 'HarmonyOS', unknown: '其他设备' },
-  protocol: { freedrop: 'FreeDrop', airdrop: 'AirDrop', localsend: 'LocalSend', quickshare: 'Quick Share', xiaomi: '小米互传', oppo: 'OPPO 互传', huawei: '华为分享', unknown: '其他协议' },
+  protocol: { freedrop: 'FreeDrop', airdrop: 'AirDrop', localsend: 'LocalSend', quickshare: 'Quick Share', xiaomi: '小米互传', oppo: '互传联盟', huawei: '华为分享', unknown: '其他协议' },
   size: { unknown: '未知大小' },
   trust: { mine: '我的设备', known: '认识的设备', stranger: '陌生设备' },
   nearby: {
@@ -203,6 +203,7 @@ export default {
     desc: {
       airdrop: '需要 FreeDrop AirDrop 组件和受支持的网卡；只支持“所有人”模式，对方身份未经验证。',
       localsend: '装了 LocalSend 的手机和电脑。加密传输；首次传输后按证书认出对方。',
+      oppo: 'OPPO、vivo、小米、一加、realme 等互传联盟手机，手机上不用装应用。需要蓝牙和 Wi-Fi 直连，电脑端暂不可用；对方身份未经验证。',
       quickshare: '安卓手机的“快速分享”（Quick Share）。加密传输，但对方是谁只能靠核对两边屏幕上的 4 位数字。只能发给正打开快速分享的手机。',
     },
     state: {

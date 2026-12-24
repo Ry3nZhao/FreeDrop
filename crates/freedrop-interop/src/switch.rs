@@ -164,7 +164,8 @@ impl ExternalProtocol for Switchable {
     }
 }
 
-/// The protocols this crate implements, each behind a [`Switchable`], for
+/// The protocols this crate implements (LocalSend, Quick Share, MTA), each
+/// behind a [`Switchable`], for
 /// `freedrop_net::NetConfig::external`. `enabled` gives the setting at
 /// start-up (everything is off by default); `state_dir` is the application's
 /// data directory, each protocol keeps its keys under `interop/<protocol>`.
@@ -189,7 +190,8 @@ pub fn standard_modules(
     };
     let localsend = ctx(ProtocolId::LocalSend);
     let quickshare = ctx(ProtocolId::QuickShare);
-    vec![
+    #[allow(unused_mut)]
+    let mut modules = vec![
         Switchable::new(
             ProtocolId::LocalSend,
             enabled(ProtocolId::LocalSend),
@@ -211,7 +213,25 @@ pub fn standard_modules(
                 })
             }),
         ),
-    ]
+    ];
+    // MTA needs a Bluetooth LE and Wi-Fi Direct radio, which no platform
+    // supplies yet: it shows as unavailable until one does.
+    #[cfg(feature = "mta")]
+    {
+        let mta = ctx(ProtocolId::Oppo);
+        modules.push(Switchable::new(
+            ProtocolId::Oppo,
+            enabled(ProtocolId::Oppo),
+            Box::new(move || {
+                Arc::new(crate::mta::Mta::new(
+                    mta.clone(),
+                    crate::mta::MtaConfig::default(),
+                    None,
+                ))
+            }),
+        ));
+    }
+    modules
 }
 
 /// The host as one run of an adapter sees it: remembers the peers it

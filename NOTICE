@@ -100,7 +100,17 @@ Google Nearby protocol buffer definitions (via quickshare-cli-py)
 LocalSend protocol (https://github.com/localsend/protocol, v2.2): implemented from the public
 specification; no LocalSend code used. 按公开协议文档实现，未使用 LocalSend 代码。
 
-Referenced only for the planned Xiaomi, MTA and Huawei adapters, no code copied yet / 仅参考，尚未引入代码:
-  - ZeroFormStudio/HyperClix (MIT), kmod-midori/CatShare (MIT), est/mtapy (GPL-3.0),
-    TakeruF/androp (GPL-3.0-only). Each will be listed here with its commit when code based on it
-    is added. See docs/INTEROP.md section 10.
+CatShare (https://github.com/kmod-midori/CatShare, commit 034a52b67fd1a5834c9cb3de2656dc244f3c3b3b)
+  License:  MIT, full text in licenses/CatShare-MIT.txt
+  Copyright 2025 Midori Kochiya
+
+  crates/freedrop-interop/src/mta/ implements the MTA protocol as CatShare does (UUIDs, advert
+  layout, key exchange, WebSocket messages, ZIP layout), rewritten in Rust.
+  mta/ 按 CatShare 的做法实现 MTA 协议，用 Rust 重写。
+
+mtapy (https://github.com/est/mtapy, commit b771d752914c3e8af718f9f5f1374478a760eaae), GPL-3.0: read for comparison only, no code
+  used. 只作对照阅读，未使用其代码。
+
+Referenced only for the planned Xiaomi and Huawei adapters, no code copied yet / 仅参考，尚未引入代码:
+  - ZeroFormStudio/HyperClix (MIT), TakeruF/androp (GPL-3.0-only). Each will be listed here with
+    its commit when code based on it is added. See docs/INTEROP.md section 10.
