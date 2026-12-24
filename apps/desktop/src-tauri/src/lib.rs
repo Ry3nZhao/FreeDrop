@@ -7,6 +7,8 @@ mod commands;
 mod error;
 mod events;
 mod feedback;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
 mod model;
@@ -44,10 +46,24 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
         None => app.path().app_data_dir().map_err(|e| format!("cannot find the app data directory: {e}"))?,
     };
     let port = std::env::var("FREEDROP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+    #[cfg(not(target_os = "ios"))]
     let profile = ProfileConfig {
         data_dir: Some(data_dir.clone()),
         device_name: None,
         download_dir: std::env::var_os("FREEDROP_DOWNLOAD_DIR").map(PathBuf::from),
+    };
+    // iOS: received files go to the app's Documents folder (shown in the Files app), whose
+    // path changes with every reinstall or update, so it is set at every start.
+    #[cfg(target_os = "ios")]
+    let profile = {
+        ios::attach_app(app.handle().clone());
+        let documents = ios::documents_dir();
+        let _ = std::fs::create_dir_all(&documents);
+        ProfileConfig {
+            data_dir: Some(data_dir.clone()),
+            device_name: ios::first_device_name(&data_dir),
+            download_dir: Some(documents),
+        }
     };
     // Bluetooth LE discovery is always part of the node where a backend exists; whether it does
     // anything is the user's setting, applied through the switch `ble::init` returns.
@@ -61,7 +77,10 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
             ble_control,
             // Only used for devices seen over Bluetooth that share no network with this one, and
             // only hosts when such a device asks (and would be let in).
+            #[cfg(not(target_os = "ios"))]
             links: freedrop_link::platform_link().into_iter().collect(),
+            #[cfg(target_os = "ios")]
+            links: vec![ios::link()],
             ..NetConfig::default()
         },
     ))
@@ -78,7 +97,13 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     // Shared clipboard: attach this platform's clipboard. Whether it actually shares is the
     // core's `clipboard_sync` setting (applied immediately, persisted); an unsupported system is
     // recorded in the status (with a reason) instead of failing startup.
+    #[cfg(not(target_os = "ios"))]
     let clipboard = tauri::async_runtime::block_on(async { freedrop_clipboard::start_system_clipboard(&node) });
+    #[cfg(target_os = "ios")]
+    let clipboard = tauri::async_runtime::block_on(async {
+        ios::start_clipboard(&node);
+        node.clipboard_status()
+    });
     eprintln!("freedrop: clipboard {:?} backend={:?} reason={:?}", clipboard.state, clipboard.backend, clipboard.reason);
     Ok(AppState::new(node, data_dir))
 }
@@ -153,6 +178,7 @@ pub fn run() {
             commands::cancel_transfer,
             commands::resend_transfer,
             commands::reveal_transfer,
+            commands::open_network_settings,
             commands::get_visibility,
             commands::set_visibility,
             commands::pairing_start,

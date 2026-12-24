@@ -129,6 +129,17 @@ fn recent_log(_app: &AppHandle) -> String {
     crate::android::call("diag.log", "").map(|l| format!("recent warnings:\n{l}")).unwrap_or_default()
 }
 
+/// iOS: no log is kept.
+#[cfg(target_os = "ios")]
+fn recent_log(_app: &AppHandle) -> String {
+    String::new()
+}
+
+#[cfg(target_os = "ios")]
+fn system_line() -> String {
+    format!("iOS, {}", std::env::consts::ARCH)
+}
+
 #[cfg(target_os = "android")]
 fn system_line() -> String {
     crate::android::call("diag.device", "").unwrap_or_else(|_| "Android".into())

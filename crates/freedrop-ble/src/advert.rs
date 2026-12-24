@@ -63,6 +63,7 @@ fn kind_to_byte(kind: DeviceKind) -> u8 {
         DeviceKind::Linux => 2,
         DeviceKind::Android => 3,
         DeviceKind::MacOs => 4,
+        DeviceKind::Ios => 5,
         _ => 0,
     }
 }
@@ -73,6 +74,7 @@ fn kind_from_byte(byte: u8) -> DeviceKind {
         2 => DeviceKind::Linux,
         3 => DeviceKind::Android,
         4 => DeviceKind::MacOs,
+        5 => DeviceKind::Ios,
         _ => DeviceKind::Unknown,
     }
 }

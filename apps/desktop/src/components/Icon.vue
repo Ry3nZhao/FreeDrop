@@ -1,6 +1,6 @@
 <script setup lang="ts">
 export type IconName =
-  | 'windows' | 'linux' | 'android' | 'macos' | 'unknown'
+  | 'windows' | 'linux' | 'android' | 'macos' | 'ios' | 'unknown'
   | 'radar' | 'history' | 'devices' | 'settings'
   | 'off' | 'person' | 'everyone'
   | 'arrow-up' | 'arrow-down' | 'check' | 'x' | 'alert' | 'clock'
@@ -12,7 +12,8 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 20 })
 /*
  * One geometric line set on a 24×24 grid: 1.5 strokes, round ends, built from circles, squares
  * and straight lines. `F` marks a filled shape. The platform marks are generic devices on purpose
- * (no vendor logos): monitor = Windows, laptop = macOS, terminal = Linux, phone = Android.
+ * (no vendor logos): monitor = Windows, laptop = macOS, terminal = Linux, phone = Android,
+ * phone with a speaker slit at the top = iPhone / iPad.
  */
 const F = 'fill="currentColor" stroke="none"'
 const glyphs: Record<IconName, string> = {
@@ -20,6 +21,7 @@ const glyphs: Record<IconName, string> = {
   macos: '<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 19h19"/>',
   linux: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/>',
   android: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
+  ios: '<rect x="6.5" y="2.5" width="11" height="19" rx="3"/><path d="M10.5 5.5h3"/>',
   unknown: '<rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="12" cy="12" r="1.2" ' + F + '/>',
 
   // Tabs. "Nearby" is a signal reaching out; "my devices" is the three shapes the app uses for

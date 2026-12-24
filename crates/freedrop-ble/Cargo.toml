@@ -30,7 +30,7 @@ windows = { version = "0.62", features = [
 ] }
 
 # CoreBluetooth through the objc2 bindings; see src/corebluetooth.rs.
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"

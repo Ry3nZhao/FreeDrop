@@ -15,6 +15,13 @@
 //!
 //!   commands: update_status, update_check, update_download, update_install, update_skip
 //!   event:    update_status (payload: [`UpdateStatus`])
+//!
+//! iOS has no in-app updates: apps there are installed and updated only through the App Store or
+//! TestFlight. The commands exist so the UI is the same, but [`configured`] is false, nothing is
+//! checked and download and install fail.
+
+// iOS uses only the shared state and status parts of this module.
+#![cfg_attr(target_os = "ios", allow(dead_code, unused_imports, unused_variables))]
 
 pub mod verify;
 
@@ -40,7 +47,7 @@ const CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 
 pub fn configured() -> bool {
-    !PUBKEY.trim().is_empty()
+    !PUBKEY.trim().is_empty() && !cfg!(target_os = "ios")
 }
 
 pub fn now_ms() -> u64 {
@@ -81,6 +88,8 @@ impl InstallKind {
 pub fn install_kind() -> InstallKind {
     #[cfg(target_os = "android")]
     return InstallKind::Apk;
+    #[cfg(target_os = "ios")]
+    return InstallKind::None;
     #[cfg(desktop)]
     {
         use tauri::utils::config::BundleType;
@@ -289,6 +298,14 @@ async fn fetch_text(url: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(target_os = "ios")]
+async fn fetch_text(_url: &str) -> Result<String, String> {
+    Err(NO_UPDATES_ON_IOS.into())
+}
+
+#[cfg(target_os = "ios")]
+const NO_UPDATES_ON_IOS: &str = "iOS apps are updated through the App Store";
+
 async fn locate(beta: bool, file: &str) -> Result<verify::Located, String> {
     if !beta {
         return Ok(verify::Located {
@@ -384,6 +401,11 @@ async fn find_update(app: &AppHandle, beta: bool, current: &Version) -> Result<O
     Ok(Some(found))
 }
 
+#[cfg(target_os = "ios")]
+async fn find_update(_app: &AppHandle, _beta: bool, _current: &Version) -> Result<Option<Available>, String> {
+    Ok(None)
+}
+
 #[cfg(target_os = "android")]
 fn discard_apk(inner: &mut Inner) {
     if let Some(path) = inner.apk_path.take() {
@@ -461,6 +483,8 @@ pub async fn check(app: AppHandle, manual: bool) -> Result<UpdateStatus, String>
 fn auto_download_allowed() -> bool {
     #[cfg(target_os = "android")]
     return device().map(|d| d.unmetered).unwrap_or(false);
+    #[cfg(target_os = "ios")]
+    return false;
     #[cfg(desktop)]
     true
 }
@@ -514,6 +538,9 @@ fn notify_available(app: &AppHandle, found: &Available) {
 fn notify_available(_app: &AppHandle, found: &Available) {
     let _ = crate::android::call("update.notify", &serde_json::json!({ "state": "available", "version": found.version }).to_string());
 }
+
+#[cfg(target_os = "ios")]
+fn notify_available(_app: &AppHandle, _found: &Available) {}
 
 // ---------------------------------------------------------------------------- download
 
@@ -585,7 +612,7 @@ pub async fn download(app: AppHandle, auto: bool) -> Result<UpdateStatus, String
             let _ = crate::android::call("update.notify", &serde_json::json!({ "state": "ready", "version": found.version }).to_string());
         }
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     let _ = auto;
     let status = status(&app);
     match status.error.clone() {
@@ -641,6 +668,11 @@ async fn download_inner(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     with_inner(app, |inner| inner.ready = Some((update, bytes)));
     Ok(())
+}
+
+#[cfg(target_os = "ios")]
+async fn download_inner(_app: &AppHandle) -> Result<(), String> {
+    Err(NO_UPDATES_ON_IOS.into())
 }
 
 #[cfg(target_os = "android")]
@@ -718,6 +750,11 @@ async fn install_inner(app: AppHandle) -> Result<String, String> {
             Err(e.to_string())
         }
     }
+}
+
+#[cfg(target_os = "ios")]
+async fn install_inner(_app: AppHandle) -> Result<String, String> {
+    Err(NO_UPDATES_ON_IOS.into())
 }
 
 #[cfg(target_os = "android")]

@@ -5,6 +5,8 @@ FreeDrop 的 macOS 版与 Windows、Linux 桌面端是同一份代码（Tauri 2�
 （见第 8 节），dmg、应用和命令行工具都用 Developer ID 签名并经过 Apple 公证；没配（比如 fork 出去的仓库）时只有 ad-hoc 签名，
 第一次打开要按第 2 节绕过 Gatekeeper。
 
+iPhone / iPad 版见 `docs/IOS.md`（同一份代码，Xcode 工程在 `apps/desktop/src-tauri/gen/apple`）。
+
 ## 1. 下载
 
 在仓库的 Actions 页面打开 **Bundle** 工作流最近一次成功的运行，页面底部 Artifacts 里有：
@@ -49,6 +51,11 @@ Artifact 下载下来是 zip，解压得到安装包。
 | 防火墙（如果开了） | 第一次接收时，询问是否允许“接受传入连接” | 别的设备连不进来 |
 
 问过之后可以在“系统设置 → 隐私与安全性”（蓝牙、本地网络）和“通知”里改。
+“附近”页没有设备时会提示本地网络权限，“打开设置”按钮直接打开“隐私与安全性 → 本地网络”。
+
+**本地网络权限是 Mac 上最常见的问题**（2026-12-03 实测就卡在这里）：第一次启动时的授权弹窗如果没人点、或点了“不允许”，
+FreeDrop 发出的局域网包全部失败（日志里是 `Broken pipe` / `No route to host`），别的设备看不到这台 Mac，Mac 也看不到别人，
+但应用本身看起来一切正常。从 ssh 会话里启动的进程不受这个权限限制，所以命令行测试能通、桌面版不通时，先查这里。
 只有 ad-hoc 签名的包每次重新打包签名都会变，macOS 可能会再问一次；Developer ID 签名的包换新版本后权限照旧保留。
 
 关掉窗口后 FreeDrop 留在菜单栏继续接收；点 Dock 图标或菜单栏图标可以重新打开窗口，从菜单栏图标的菜单里退出。
@@ -57,7 +64,7 @@ Artifact 下载下来是 zip，解压得到安装包。
 
 | 部分 | 做法 |
 |------|------|
-| 发现（局域网） | 与其他平台相同的 mDNS（`_freedrop._udp`），Info.plist 里声明了这个 Bonjour 服务和本地网络用途 |
+| 发现（局域网） | 与其他平台相同的 mDNS（`_freedrop._udp`，`freedrop-net/src/mdns.rs`，带单播补发），Info.plist 里声明了这个 Bonjour 服务和本地网络用途。另有走系统 mDNSResponder 的 `dnssd.rs`（iOS 用），在 macOS 上编译并由 CI 测试，桌面版不用它 |
 | 传输 | 与其他平台相同的 QUIC |
 | 蓝牙 LE | CoreBluetooth（`crates/freedrop-ble/src/corebluetooth.rs`），挂在 Android 也在用的 `BridgedDiscovery` 上；广播、扫描、GATT 服务端和客户端都有 |
 | 剪贴板 | `NSPasteboard`（`crates/freedrop-clipboard/src/macos.rs`）：每 250 毫秒看一次 `changeCount` 发现本机的复制；别的设备的内容以“承诺”的形式放上剪贴板，真正粘贴时才去取 |
@@ -80,7 +87,8 @@ ad-hoc 签名，所以仍用文件；以后可以在密钥文件格式里加一�
   同时广播 GATT 服务 UUID。如果 macOS 丢掉了厂商数据，其他设备通过蓝牙看不到这台 Mac，但 Mac 仍能看到别的设备并通过蓝牙向它们问到地址。
 - CoreBluetooth 不给蓝牙地址，日志和界面里 Mac 看到的“地址”是系统给每台远端设备的随机标识的前 6 字节。
 - 命令行版的剪贴板需要主线程的运行循环，命令行没有，所以命令行版在 macOS 上只能用 `--clipboard file:DIR`。
-- Mac 只经过 CI 编译，真机待测（见下一节）。签名和公证的配置见第 8 节。
+- 实测情况：2026-12-03 命令行版在 Mac（Wi-Fi）↔ Windows（有线）之间互相发现并互传 8 MiB 文件通过（修了 macOS 上的单播补发之后）；
+  桌面版卡在“本地网络”授权弹窗没人点，还没测通（见第 3 节）。第 6 节的步骤尚未完整走过。签名和公证的配置见第 8 节。
 
 ## 6. 真机测试步骤
 

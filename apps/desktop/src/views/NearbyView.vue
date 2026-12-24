@@ -36,6 +36,8 @@ function activate(d: Device) {
   if (app.share.value) void app.sendShare(d.id)
   else sendTo.value = d
 }
+
+const askLocalNetwork = computed(() => app.platform.value === 'macos' || app.platform.value === 'ios')
 </script>
 
 <template>
@@ -71,6 +73,11 @@ function activate(d: Device) {
             <div class="radar" aria-hidden="true"><span /><span /><span /><i /></div>
             <h2>{{ t('nearby.emptyTitle') }}</h2>
             <p class="muted">{{ mode === 'off' ? t('nearby.emptyOffBody') : t('nearby.emptyBody') }}</p>
+            <!-- macOS 15 and iOS find nothing on the network until FreeDrop may use it. -->
+            <template v-if="askLocalNetwork">
+              <p class="small faint net-hint">{{ t('nearby.localNetworkHint') }}</p>
+              <button class="btn" @click="app.backend.openNetworkSettings().catch(() => {})">{{ t('nearby.localNetworkOpen') }}</button>
+            </template>
           </div>
 
           <div v-else key="list" class="groups">
@@ -110,13 +117,17 @@ function activate(d: Device) {
       </div>
     </div>
 
-    <p class="hint faint">{{ app.isAndroid.value ? t('nearby.tapHint') : t('nearby.dropHint') }}</p>
+    <p class="hint faint">{{ app.isMobile.value ? t('nearby.tapHint') : t('nearby.dropHint') }}</p>
 
     <SendSheet :device="sendTo" @close="sendTo = null" />
   </div>
 </template>
 
 <style scoped>
+.net-hint {
+  max-width: 300px;
+  margin: 10px auto;
+}
 .nearby {
   height: 100%;
   display: flex;

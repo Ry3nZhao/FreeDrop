@@ -1001,6 +1001,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "data-encoding",
+ "dispatch2",
  "freedrop-ble",
  "freedrop-core",
  "getrandom 0.4.3",

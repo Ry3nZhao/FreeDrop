@@ -1,4 +1,4 @@
-//! macOS backend: CoreBluetooth.
+//! macOS and iOS backend: CoreBluetooth.
 //!
 //! CoreBluetooth is an Objective-C API, reached through the `objc2`
 //! bindings. The radio is a [`Radio`], so everything that does not touch
