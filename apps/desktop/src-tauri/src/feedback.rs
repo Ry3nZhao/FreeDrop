@@ -180,7 +180,7 @@ fn system_line() -> String {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
         if !desktop.is_empty() || !session.is_empty() {
-            line.push_str(&format!(", {desktop} {session}").trim_end().to_string());
+            line.push_str(format!(", {desktop} {session}").trim_end());
         }
     }
     line

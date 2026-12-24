@@ -388,8 +388,13 @@ impl ExternalProtocol for LocalSend {
         if let Some(running) = running {
             running.shared.stop.cancel();
             server::cancel_inbound(&running.shared, "LocalSend was turned off").await;
-            for task in running.tasks {
+            // Wait until each task is gone, so its listening socket is closed and the port can be
+            // used again as soon as this returns (turning LocalSend straight back on).
+            for task in &running.tasks {
                 task.abort();
+            }
+            for task in running.tasks {
+                let _ = task.await;
             }
             running
                 .shared
