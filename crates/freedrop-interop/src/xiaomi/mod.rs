@@ -6,7 +6,7 @@
 //! * **Everyone** (built, [`lan`], [`session`], [`express`]): no account;
 //!   an ephemeral key agreement encrypts the session but proves nothing
 //!   about who the phone is (level D).
-//! * **Same account** (in progress): after a one-time QR sign-in
+//! * **Same account** (built, [`session`]): after a one-time QR sign-in
 //!   ([`account::QrLogin`]) this computer has its own device certificate
 //!   ([`account::Account`]); phones prove they belong to the same account
 //!   with theirs ([`auth`]), which makes the route level A. The handshake is
@@ -66,6 +66,8 @@ pub struct Xiaomi {
     hub: Option<Arc<MdnsHub>>,
     visibility: Arc<Mutex<Visibility>>,
     running: Mutex<Option<Running>>,
+    /// Stands in for the account in the state directory (tests).
+    account: Mutex<Option<Arc<Account>>>,
 }
 
 impl Xiaomi {
@@ -85,7 +87,14 @@ impl Xiaomi {
             config,
             hub,
             running: Mutex::new(None),
+            account: Mutex::new(None),
         }
+    }
+
+    /// Run as this account instead of the one in the state directory.
+    #[cfg(test)]
+    pub(crate) fn signed_in_as(&self, account: Account) {
+        *self.account.lock().unwrap() = Some(Arc::new(account));
     }
 
     fn shared(&self) -> Result<Arc<Shared>> {
@@ -131,7 +140,18 @@ impl ExternalProtocol for Xiaomi {
                 }
             },
         };
-        let signed_in = matches!(Account::load(&self.ctx.state_dir), Ok(Some(_)));
+        let given = self.account.lock().unwrap().clone();
+        let account = match given {
+            Some(account) => Some(account),
+            None => match Account::load(&self.ctx.state_dir) {
+                Ok(account) => account.map(Arc::new),
+                Err(err) => {
+                    tracing::warn!("Xiaomi: the saved account cannot be used: {err}");
+                    None
+                }
+            },
+        };
+        let signed_in = account.is_some();
         let shared = Arc::new(Shared {
             host: host.clone(),
             visibility: self.visibility.clone(),
@@ -139,7 +159,10 @@ impl ExternalProtocol for Xiaomi {
             owns_mdns: mdns.as_ref().is_some_and(|(_, own)| *own),
             mdns: mdns.map(|(hub, _)| hub),
             registered: Mutex::new(None),
-            ident: lan::load_ident(&self.ctx),
+            ident: lan::ident_for(&self.ctx, account.as_deref()),
+            account,
+            account_dir: self.ctx.state_dir.clone(),
+            verified: Mutex::new(Default::default()),
             port: Mutex::new(0),
             stop: CancellationToken::new(),
         });
@@ -151,15 +174,18 @@ impl ExternalProtocol for Xiaomi {
             tasks.push(tokio::spawn(lan::browse_loop(shared.clone(), hub)));
         }
         *self.running.lock().unwrap() = Some((shared, tasks));
-        let reason = if signed_in {
-            "same-account sharing is not built yet: only phones visible to everyone, without identity checks"
-        } else {
-            "only phones visible to everyone, without identity checks"
-        };
+        // Signed in, phones of the account are proven by certificate; phones
+        // visible to everyone stay unverified either way (the radar marks them).
         host.state(
             ProtocolId::Xiaomi,
-            ProtocolState::Degraded {
-                reason: reason.into(),
+            if signed_in {
+                ProtocolState::Ready
+            } else {
+                ProtocolState::Degraded {
+                    reason:
+                        "not signed in: only phones visible to everyone, without identity checks"
+                            .into(),
+                }
             },
         );
         Ok(())

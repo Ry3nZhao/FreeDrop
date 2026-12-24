@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Portions Copyright (c) 2026 anDrop contributors (TakeruF/androp 5c808fc).
-//! A Lyra session in "everyone" mode, after anDrop's `lyra_session.py`,
-//! `lyra_receiver.py` and `lyra_control.py` (TakeruF/androp, GPL-3.0-only),
-//! rewritten in Rust.
+//! A Lyra session, after anDrop's `lyra_session.py`, `lyra_receiver.py` and
+//! `lyra_control.py` (TakeruF/androp, GPL-3.0-only) for "everyone" mode and
+//! HyperClix (ZeroFormStudio, MIT) for same-account mode, rewritten in Rust.
 //!
-//! Both sides open with a physical sync, agree on the "everyone" trust mode
-//! (48), make a P-256 key for this session only and derive an AES-256-GCM
-//! key from the ECDH secret (HKDF-SHA256, fixed salt, the nonces as info).
-//! Nothing here proves who the other side is: anyone on the network can
-//! stand in for the phone. The sharing service is then requested inside the
-//! encrypted channel.
+//! Both sides open with a physical sync, then a logical sync for the sharing
+//! service (trust level 48). What follows in the logical "auth" slot
+//! depends on the other side:
+//!
+//! - **Same account:** both syncs carry a uid feature (a salted hash of the
+//!   account ID). When the other side's matches ours, the device
+//!   certificate handshake of [`super::auth`] runs in the auth slot: each
+//!   side proves it holds a device certificate of the same account, and the
+//!   session key comes out of it. The phone is then known for sure.
+//! - **Everyone:** an anonymous P-256 agreement with a key for this session
+//!   only, AES-256-GCM from the ECDH secret (HKDF-SHA256, fixed salt, the
+//!   nonces as info). Nothing proves who the other side is: anyone on the
+//!   network can stand in for the phone.
+//!
+//! The sharing service is then requested inside the encrypted channel.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,13 +29,21 @@ use ring::rand::SystemRandom;
 use tokio::sync::{Mutex, mpsc};
 use zeroize::Zeroizing;
 
+use prost::Message as _;
+use sha2::{Digest, Sha256};
+
+use super::account::Account;
+use super::auth::{Frame, Handshake, Peer};
 use super::link::KcpLink;
+use super::pb;
 use super::wire::{self, Fields, LOGICAL, Msg, PHYSICAL, fail, require};
 use crate::{Result, random_bytes};
 
 /// The phone's sharing service.
 pub const SERVICE: &[u8] = b"com.miui.mishare.connectivity:miLyraShareTransfer";
 pub const EVERYONE: u64 = 48;
+/// The trust level a side answers with once it recognised the same account.
+pub const PAIR: u64 = 16;
 /// Our logical connection number.
 pub const LOCAL: u64 = 0x17_0002;
 /// The device type anDrop announces; phones accept it as a computer.
@@ -152,6 +169,79 @@ fn heartbeat(frame: &[u8]) -> Option<Vec<u8>> {
     (physical.int(2) == Some(4))
         .then(|| physical.bytes(6).map(<[u8]>::to_vec))
         .flatten()
+}
+
+/// The uid feature of a logical sync: a fresh nonce and
+/// `SHA-256(nonce ‖ SHA-256(uid))`, so the account shows only to a side that
+/// already knows it.
+pub fn uid_feature(uid: &str) -> Vec<u8> {
+    let nonce = random_bytes::<8>();
+    let digest = Sha256::new()
+        .chain_update(nonce)
+        .chain_update(Sha256::digest(uid.as_bytes()))
+        .finalize();
+    pb::UidFeature {
+        nonce: Some(nonce.to_vec()),
+        digest: Some(digest.to_vec()),
+    }
+    .encode_to_vec()
+}
+
+/// Whether `feature` was made from `uid`.
+pub fn same_uid(feature: &[u8], uid: &str) -> bool {
+    let Ok(feature) = pb::UidFeature::decode(feature) else {
+        return false;
+    };
+    let (Some(nonce), Some(digest)) = (feature.nonce, feature.digest) else {
+        return false;
+    };
+    let expected = Sha256::new()
+        .chain_update(&nonce)
+        .chain_update(Sha256::digest(uid.as_bytes()))
+        .finalize();
+    digest.len() == expected.len()
+        && digest
+            .iter()
+            .zip(expected.iter())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+/// Where the certificate of a paired device is kept.
+fn peer_path(dir: &std::path::Path, short: &str) -> Option<std::path::PathBuf> {
+    (short.len() == 8 && short.bytes().all(|b| b.is_ascii_hexdigit())).then(|| {
+        dir.join("peers")
+            .join(format!("{}.der", short.to_ascii_uppercase()))
+    })
+}
+
+/// Keep the certificate of a device proven in a pairing, for the
+/// certificate handshake it may open with later.
+pub fn save_peer(dir: &std::path::Path, peer: &Peer) -> Result<()> {
+    let path = peer_path(dir, &peer.short_id).ok_or_else(|| fail("peer_id"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, &peer.certificate)?;
+    Ok(())
+}
+
+/// The cached certificate of device `short`, if it is still one of this
+/// account's for a device of `peer_type`.
+pub fn load_peer(
+    dir: &std::path::Path,
+    account: &Account,
+    short: &str,
+    peer_type: u32,
+) -> Option<Peer> {
+    let certificate = std::fs::read(peer_path(dir, short)?).ok()?;
+    let short_id = account
+        .check_peer(&certificate, peer_type, Some(short))
+        .ok()?;
+    Some(Peer {
+        certificate,
+        short_id,
+    })
 }
 
 /// The session key agreement: a P-256 key and nonce for this session only.
@@ -282,6 +372,11 @@ pub struct Session {
     pub inline_port: Option<Vec<u8>>,
     /// The device type the phone gave in its sync, if any.
     pub peer_type: Option<u64>,
+    /// The short device ID the phone gave in its sync, if any.
+    pub peer_short: Option<String>,
+    /// The phone, when the certificate handshake proved it is a device of
+    /// the same account.
+    pub peer: Option<Peer>,
 }
 
 impl Session {
@@ -293,6 +388,8 @@ impl Session {
             cipher: None,
             inline_port: None,
             peer_type: None,
+            peer_short: None,
+            peer: None,
         }
     }
 
@@ -369,17 +466,31 @@ impl Session {
         Ok(result)
     }
 
-    /// Sync, agree on everyone mode and derive the session key.
-    pub async fn negotiate(&mut self, me: &Identity, medium: u64) -> Result<()> {
+    /// Sync, agree on a mode and derive the session key. With `account`,
+    /// a phone of the same account is proven by certificate and ends up in
+    /// [`Session::peer`]; otherwise only a phone visible to everyone answers.
+    pub async fn negotiate(
+        &mut self,
+        me: &Identity,
+        medium: u64,
+        account: Option<&Account>,
+    ) -> Result<()> {
         require(
             self.remote.is_none() && self.cipher.is_none(),
             "already_started",
         )?;
         require(matches!(medium, 128 | 256), "medium")?;
-        let short = format!("{:08X}", u32::from_be_bytes(random_bytes::<4>()));
+        // Signed in, we are the device of our certificate.
+        let (short, device_type) = match account {
+            Some(account) => (account.short_id(), u64::from(account.device_type)),
+            None => (
+                format!("{:08X}", u32::from_be_bytes(random_bytes::<4>())),
+                DEVICE_TYPE,
+            ),
+        };
         let device = Msg::new()
             .bytes(2, short.as_bytes())
-            .int(5, DEVICE_TYPE)
+            .int(5, device_type)
             .bytes(6, me.name.as_bytes())
             .build();
         let info = Msg::new()
@@ -401,20 +512,34 @@ impl Session {
             family == PHYSICAL && physical.int(2) == Some(2),
             "sync_reply",
         )?;
-        self.peer_type = physical
-            .sub(4)
-            .ok()
-            .and_then(|r| r.sub(2).ok())
-            .and_then(|d| d.int(5));
+        let theirs = physical.sub(4).ok().and_then(|r| r.sub(2).ok());
+        self.peer_type = theirs.as_ref().and_then(|d| d.int(5));
+        self.peer_short = theirs
+            .as_ref()
+            .and_then(|d| d.bytes(2))
+            .map(|b| String::from_utf8_lossy(b).into_owned());
 
+        let feature = account.map(|a| uid_feature(&a.uid)).unwrap_or_default();
         let query = Msg::new()
             .int(1, 10_000)
             .int(2, EVERYONE)
             .bytes(4, SERVICE)
-            .bytes(5, b"")
+            .bytes(5, &feature)
             .build();
         let result = self.request(5, 6, &query, 5).await?;
-        require(result.sub(6)?.int(2) == Some(EVERYONE), "trust_mode")?;
+        let reply = result.sub(6)?;
+        if let Some(account) = account
+            && reply
+                .bytes(5)
+                .is_some_and(|theirs| same_uid(theirs, &account.uid))
+        {
+            let proven = self.prove_client(account).await;
+            if proven.is_err() {
+                self.close();
+            }
+            return proven;
+        }
+        require(reply.int(2) == Some(EVERYONE), "trust_mode")?;
 
         let agreement = Agreement::new()?;
         let auth = Msg::new()
@@ -424,6 +549,41 @@ impl Session {
         let result = self.request(6, 7, &auth, 6).await?;
         let theirs = result.sub(7)?;
         self.cipher = Some(agreement.finish(theirs.bytes(2).unwrap_or_default(), false)?);
+        Ok(())
+    }
+
+    /// The certificate handshake as the side that connects: a pairing, in
+    /// which both certificates cross encrypted and are checked against the
+    /// account's authority.
+    async fn prove_client(&mut self, account: &Account) -> Result<()> {
+        let peer_type = self
+            .peer_type
+            .and_then(|t| u32::try_from(t).ok())
+            .ok_or_else(|| fail("peer_type"))?;
+        let (mut handshake, first) = Handshake::pair_client(account, peer_type)?;
+        let mut message = Msg::new().int(1, 1).bytes(2, &first).build();
+        loop {
+            let result = self.request(6, 7, &message, 6).await?;
+            let theirs = result.sub(7)?;
+            let reply = handshake.handle(theirs.bytes(2).unwrap_or_default())?;
+            if let Some(reply) = &reply {
+                message = Msg::new()
+                    .int(1, theirs.int(1).unwrap_or(1))
+                    .bytes(2, reply)
+                    .build();
+            }
+            if handshake.complete() {
+                // Our last word still goes out in the clear.
+                if reply.is_some() {
+                    self.control.write(self.logical(6, 7, &message))?;
+                }
+                break;
+            }
+            require(reply.is_some(), "auth_stalled")?;
+        }
+        let key = handshake.key().ok_or_else(|| fail("missing_key"))?;
+        self.cipher = Some(Zeroizing::new(key.to_vec()));
+        self.peer = handshake.peer().cloned();
         Ok(())
     }
 
@@ -446,6 +606,20 @@ impl Session {
             .build();
         let reply = self.request(1, 2, &request, 2).await?;
         require(reply.sub(3)?.int(1).unwrap_or(0) == 0, "service_rejected")
+    }
+
+    /// Tell the other side we give up on this logical channel, so it does
+    /// not wait for us.
+    fn close(&self) {
+        let body = Msg::new().int(1, 4).bytes(5, &[]).build();
+        let mut header = Msg::new().int(1, 1);
+        if let Some(remote) = self.remote {
+            header = header.int(2, remote);
+        }
+        header = header.int(3, self.connection);
+        let _ = self
+            .control
+            .write(wire::envelope(LOGICAL, &header.bytes(5, &body).build()));
     }
 
     /// Acknowledge the service (the first step of a transfer we start).
@@ -493,7 +667,16 @@ impl Session {
 
     /// Answer a phone that connected to our listening port, up to the
     /// service acknowledgement. `ident` is what our advertisement shows.
-    pub async fn accept_service(&mut self, me: &Identity, ident: [u8; 4]) -> Result<()> {
+    /// With `account` (and the directory of its paired devices), a phone of
+    /// the same account is proven by certificate and ends up in
+    /// [`Session::peer`]; any other phone is let in only if `everyone`.
+    pub async fn accept_service(
+        &mut self,
+        me: &Identity,
+        ident: [u8; 4],
+        account: Option<(&Account, &std::path::Path)>,
+        everyone: bool,
+    ) -> Result<()> {
         let (family, physical) = wire::unpack(&self.control.read(READ_TIMEOUT).await?)?;
         require(
             family == PHYSICAL && physical.int(2) == Some(1),
@@ -504,11 +687,17 @@ impl Session {
             .int(3)
             .filter(|m| matches!(m, 128 | 256))
             .ok_or_else(|| fail("medium"))?;
-        self.peer_type = info.sub(2).ok().and_then(|d| d.int(5));
+        let theirs = info.sub(2).ok();
+        self.peer_type = theirs.as_ref().and_then(|d| d.int(5));
+        self.peer_short = theirs
+            .as_ref()
+            .and_then(|d| d.bytes(2))
+            .map(|b| String::from_utf8_lossy(b).into_owned());
         let hex: String = ident.iter().map(|b| format!("{b:02X}")).collect();
+        let device_type = account.map_or(DEVICE_TYPE, |(a, _)| u64::from(a.device_type));
         let device = Msg::new()
             .bytes(2, hex.as_bytes())
-            .int(5, DEVICE_TYPE)
+            .int(5, device_type)
             .bytes(6, me.name.as_bytes())
             .build();
         let reply = Msg::new()
@@ -532,24 +721,64 @@ impl Session {
             .ok_or_else(|| fail("service"))?
             .to_vec();
         require(query.int(2) == Some(EVERYONE), "trust_mode")?;
-        self.reply(
-            5,
-            6,
-            &Msg::new()
-                .int(1, 10_000)
-                .int(2, EVERYONE)
-                .bytes(5, b"")
-                .build(),
-        )?;
+        let same = account.filter(|(a, _)| {
+            query
+                .bytes(5)
+                .is_some_and(|theirs| same_uid(theirs, &a.uid))
+        });
+        let embedded = match same {
+            Some((account, dir)) => {
+                self.reply(
+                    5,
+                    6,
+                    &Msg::new()
+                        .int(1, 10_000)
+                        .int(2, PAIR)
+                        .bytes(4, &service)
+                        .bytes(5, &uid_feature(&account.uid))
+                        .build(),
+                )?;
+                match self.prove_server(account, dir).await {
+                    Ok(embedded) => embedded,
+                    Err(err) => {
+                        self.close();
+                        return Err(err);
+                    }
+                }
+            }
+            None => {
+                if !everyone {
+                    self.close();
+                    return Err(fail("not_visible"));
+                }
+                self.reply(
+                    5,
+                    6,
+                    &Msg::new()
+                        .int(1, 10_000)
+                        .int(2, EVERYONE)
+                        .bytes(5, b"")
+                        .build(),
+                )?;
+                let auth = self.logical_request(6, 7).await?;
+                let agreement = Agreement::new()?;
+                let offer = agreement.offer(true);
+                let key = agreement.finish(auth.bytes(2).unwrap_or_default(), true)?;
+                self.reply(6, 7, &Msg::new().int(1, 1).bytes(2, &offer).build())?;
+                self.cipher = Some(key);
+                None
+            }
+        };
 
-        let auth = self.logical_request(6, 7).await?;
-        let agreement = Agreement::new()?;
-        let offer = agreement.offer(true);
-        let key = agreement.finish(auth.bytes(2).unwrap_or_default(), true)?;
-        self.reply(6, 7, &Msg::new().int(1, 1).bytes(2, &offer).build())?;
-        self.cipher = Some(key);
-
-        let request = self.logical_request(1, 2).await?;
+        // A phone may carry the service request inside the handshake.
+        let request = match embedded {
+            Some(inner) => {
+                let inner = Fields::parse(&inner)?;
+                require(inner.int(1) == Some(1), "request_type")?;
+                inner.sub(2)?
+            }
+            None => self.logical_request(1, 2).await?,
+        };
         require(
             request.bytes(2) == Some(service.as_slice()) && request.int(4) == Some(EVERYONE),
             "service_mismatch",
@@ -564,6 +793,54 @@ impl Session {
 
         let ack = self.logical_request(3, 4).await?;
         require(ack.int(1).unwrap_or(0) == 0, "ack_failed")
+    }
+
+    /// The certificate handshake as the side that listens: a pairing, or,
+    /// when the phone opens with certificates, a check against the
+    /// certificate cached from the last pairing. Returns a service request
+    /// the phone carried inside it.
+    async fn prove_server(
+        &mut self,
+        account: &Account,
+        dir: &std::path::Path,
+    ) -> Result<Option<Vec<u8>>> {
+        let peer_type = self
+            .peer_type
+            .and_then(|t| u32::try_from(t).ok())
+            .ok_or_else(|| fail("peer_type"))?;
+        let short = self.peer_short.clone().ok_or_else(|| fail("peer_id"))?;
+        let mut exchange = self.logical_request(6, 7).await?;
+        let opening = exchange.bytes(2).unwrap_or_default();
+        let mut handshake = if matches!(Frame::decode(opening)?, Frame::CertificateNotify { .. }) {
+            let peer = load_peer(dir, account, &short, peer_type).ok_or_else(|| {
+                fail("unknown_device: send to this phone once so the two can pair")
+            })?;
+            Handshake::certificate_server(account, peer_type, peer)?
+        } else {
+            Handshake::pair_server(account, peer_type, Some(short))?
+        };
+        loop {
+            let reply = handshake.handle(exchange.bytes(2).unwrap_or_default())?;
+            if let Some(reply) = &reply {
+                self.reply(
+                    6,
+                    7,
+                    &Msg::new()
+                        .int(1, exchange.int(1).unwrap_or(1))
+                        .bytes(2, reply)
+                        .build(),
+                )?;
+            }
+            if handshake.complete() {
+                break;
+            }
+            require(reply.is_some(), "auth_stalled")?;
+            exchange = self.logical_request(6, 7).await?;
+        }
+        let key = handshake.key().ok_or_else(|| fail("missing_key"))?;
+        self.cipher = Some(Zeroizing::new(key.to_vec()));
+        self.peer = handshake.peer().cloned();
+        Ok(handshake.take_private_data())
     }
 
     // ---- Express proxy frames (mesh kind 4) inside this session ----
@@ -616,15 +893,131 @@ pub(crate) mod tests {
         let me = Identity::new("FreeDrop PC");
         let them = Identity::new("Xiaomi 14");
         let listen = async {
-            phone.accept_service(&them, [1, 2, 3, 4]).await.unwrap();
+            phone
+                .accept_service(&them, [1, 2, 3, 4], None, true)
+                .await
+                .unwrap();
         };
         let connect = async {
-            pc.negotiate(&me, MEDIUM_LAN).await.unwrap();
+            pc.negotiate(&me, MEDIUM_LAN, None).await.unwrap();
             pc.open_service(&me).await.unwrap();
             pc.acknowledge().unwrap();
         };
         tokio::join!(listen, connect);
         (pc, phone)
+    }
+
+    use crate::xiaomi::account::tests::{authority, device};
+
+    #[test]
+    fn uid_features() {
+        let feature = uid_feature("10086");
+        assert!(same_uid(&feature, "10086"));
+        assert!(!same_uid(&feature, "10087"));
+        assert!(!same_uid(b"", "10086"));
+        // A fresh nonce each time: the account does not show to strangers.
+        assert_ne!(feature, uid_feature("10086"));
+    }
+
+    #[test]
+    fn paired_certificates_are_kept_and_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = authority();
+        let pc = device(&ca, "10086", "windows-pc", 4);
+        let phone = device(&ca, "10086", "phone-1", 1);
+        let proof = Peer {
+            certificate: phone.certificate().to_vec(),
+            short_id: phone.short_id(),
+        };
+        save_peer(dir.path(), &proof).unwrap();
+        let loaded = load_peer(dir.path(), &pc, &phone.short_id(), 1).unwrap();
+        assert_eq!(loaded.certificate, proof.certificate);
+        // Not for another kind of device, another ID or another account.
+        assert!(load_peer(dir.path(), &pc, &phone.short_id(), 2).is_none());
+        assert!(load_peer(dir.path(), &pc, "00000000", 1).is_none());
+        let stranger = device(&authority(), "10086", "windows-pc", 4);
+        assert!(load_peer(dir.path(), &stranger, &phone.short_id(), 1).is_none());
+        assert!(load_peer(dir.path(), &pc, "../../x", 1).is_none());
+    }
+
+    /// Connect `pc` (signed in as `ours`) to a listening phone signed in as
+    /// `theirs`, letting anyone in if `everyone`.
+    async fn connect(
+        ours: Option<&Account>,
+        theirs: Option<&Account>,
+        everyone: bool,
+    ) -> (Result<Session>, Result<Session>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = controls().await;
+        let (mut pc, mut phone) = (Session::new(a), Session::new(b));
+        let me = Identity::new("FreeDrop PC");
+        let them = Identity::new("Xiaomi 14");
+        let ident = theirs.map_or([1, 2, 3, 4], |t| {
+            let bytes = data_encoding::HEXUPPER
+                .decode(t.short_id().as_bytes())
+                .unwrap();
+            bytes.try_into().unwrap()
+        });
+        let listen = async {
+            phone
+                .accept_service(&them, ident, theirs.map(|t| (t, dir.path())), everyone)
+                .await?;
+            Ok(phone)
+        };
+        let connect = async {
+            let run = async {
+                pc.negotiate(&me, MEDIUM_LAN, ours).await?;
+                pc.open_service(&me).await?;
+                pc.acknowledge()
+            };
+            // A refused side would otherwise wait for its read timeout.
+            match tokio::time::timeout(Duration::from_secs(3), run).await {
+                Ok(result) => result.map(|()| pc),
+                Err(_) => Err(fail("timed_out")),
+            }
+        };
+        tokio::join!(connect, listen)
+    }
+
+    #[tokio::test]
+    async fn same_account_handshake() {
+        let ca = authority();
+        let pc_account = device(&ca, "10086", "windows-pc", 4);
+        let phone_account = device(&ca, "10086", "phone-1", 1);
+        let (pc, phone) = connect(Some(&pc_account), Some(&phone_account), false).await;
+        let (pc, phone) = (pc.unwrap(), phone.unwrap());
+        assert_eq!(pc.key().unwrap(), phone.key().unwrap());
+        assert_eq!(pc.peer.as_ref().unwrap().short_id, phone_account.short_id());
+        assert_eq!(phone.peer.as_ref().unwrap().short_id, pc_account.short_id());
+        assert_eq!(pc.peer_type, Some(1));
+        pc.proxy_write(5, b"hi").unwrap();
+        assert_eq!(phone.proxy_read(5, READ_TIMEOUT).await.unwrap(), b"hi");
+    }
+
+    #[tokio::test]
+    async fn other_accounts_need_everyone_mode() {
+        let pc_account = device(&authority(), "1", "windows-pc", 4);
+        let phone_account = device(&authority(), "2", "phone-1", 1);
+        // Hidden: a phone of another account is turned away.
+        let (pc, phone) = connect(Some(&pc_account), Some(&phone_account), false).await;
+        assert!(pc.is_err() && phone.is_err());
+        // Visible to everyone: let in, but nobody is proven.
+        let (pc, phone) = connect(Some(&pc_account), Some(&phone_account), true).await;
+        let (pc, phone) = (pc.unwrap(), phone.unwrap());
+        assert!(pc.peer.is_none() && phone.peer.is_none());
+        assert_eq!(pc.key().unwrap(), phone.key().unwrap());
+        // Signed out on our side, the same.
+        let (pc, phone) = connect(None, Some(&phone_account), true).await;
+        assert!(pc.unwrap().peer.is_none() && phone.unwrap().peer.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_forged_certificate_is_refused() {
+        // Same account ID, but a certificate from another authority.
+        let pc_account = device(&authority(), "10086", "windows-pc", 4);
+        let phone_account = device(&authority(), "10086", "phone-1", 1);
+        let (pc, phone) = connect(Some(&pc_account), Some(&phone_account), true).await;
+        assert!(pc.is_err() && phone.is_err());
     }
 
     #[test]

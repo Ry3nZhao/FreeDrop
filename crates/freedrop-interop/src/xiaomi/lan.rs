@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The LAN side of the Xiaomi adapter in "everyone" mode: find phones on
-//! mDNS, announce ourselves while discoverable, take the phone's connection
-//! on our UDP port, and run [`session`](super::session) and
-//! [`express`](super::express) for each transfer.
+//! The LAN side of the Xiaomi adapter: find phones on mDNS, announce
+//! ourselves while discoverable, take the phone's connection on our UDP
+//! port, and run [`session`](super::session) and [`express`](super::express)
+//! for each transfer. Signed in, phones of the same account are proven by
+//! certificate and reported as verified; others only reach us, and we them,
+//! while visible to everyone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,10 +19,11 @@ use mdns_sd::{ScopedIp, ServiceEvent, ServiceInfo};
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 
+use super::account::Account;
 use super::discovery::{self, Advert};
 use super::express::{self, OutgoingFile};
 use super::link::{CONV, KcpLink};
-use super::session::{Control, Identity, Session};
+use super::session::{self, Control, Identity, Session};
 use crate::{
     Error, ExternalHost, ExternalIncoming, ExternalPeer, ModuleContext, OutgoingItem,
     OutgoingOffer, PeerAuth, PeerCaps, ProtocolId, Result, SendOutcome, TransferCtl, Visibility,
@@ -47,6 +51,11 @@ pub(crate) struct Shared {
     pub owns_mdns: bool,
     pub registered: Mutex<Option<String>>,
     pub ident: [u8; 4],
+    /// Signed in: the account, and the directory of its paired devices.
+    pub account: Option<Arc<Account>>,
+    pub account_dir: PathBuf,
+    /// Keys of phones proven to be of the same account.
+    pub verified: Mutex<HashSet<String>>,
     pub port: Mutex<u16>,
     pub stop: CancellationToken,
 }
@@ -62,6 +71,37 @@ impl Shared {
 
     pub fn identity(&self) -> Identity {
         Identity::new(&self.visibility.lock().unwrap().name)
+    }
+
+    fn signed_in(&self) -> Option<(&Account, &std::path::Path)> {
+        self.account
+            .as_deref()
+            .map(|a| (a, self.account_dir.as_path()))
+    }
+
+    /// How sure we are of the phone behind `key`.
+    fn auth_of(&self, key: &str) -> PeerAuth {
+        if self.verified.lock().unwrap().contains(key) {
+            PeerAuth::Verified
+        } else {
+            PeerAuth::None
+        }
+    }
+
+    /// A session proved the phone behind `peer`: keep its certificate for
+    /// later and show it as verified.
+    fn proven(&self, mut peer: ExternalPeer, proof: &super::auth::Peer) {
+        if let Err(err) = session::save_peer(&self.account_dir, proof) {
+            tracing::warn!("Xiaomi: cannot keep the phone's certificate: {err}");
+        }
+        let new = self.verified.lock().unwrap().insert(peer.key.clone());
+        if new {
+            peer.auth = PeerAuth::Verified;
+            if let Some(phone) = self.peers.lock().unwrap().get_mut(&peer.key) {
+                phone.peer.auth = PeerAuth::Verified;
+            }
+            self.host.peer_found(peer);
+        }
     }
 
     /// Announce on mDNS while discoverable, withdraw otherwise.
@@ -152,9 +192,11 @@ fn phone_from(shared: &Shared, service: &mdns_sd::ResolvedService) -> Option<(Ph
         ScopedIp::V4(v4) => Some(SocketAddr::new(IpAddr::V4(*v4.addr()), advert.port)),
         _ => None,
     })?;
+    let mut peer = peer_from(&advert);
+    peer.auth = shared.auth_of(&peer.key);
     Some((
         Phone {
-            peer: peer_from(&advert),
+            peer,
             addr,
             medium: advert.medium,
         },
@@ -182,7 +224,9 @@ pub(crate) async fn browse_loop(shared: Arc<Shared>, hub: Arc<MdnsHub>) {
                     continue;
                 };
                 let key = phone.peer.key.clone();
-                if !sharing {
+                // A phone not visible to everyone may still be one of the
+                // account's; trying is the only way to tell.
+                if !sharing && shared.account.is_none() {
                     names.remove(&service.fullname);
                     if shared.peers.lock().unwrap().remove(&key).is_some() {
                         shared.host.peer_lost(ProtocolId::Xiaomi, &key);
@@ -271,10 +315,30 @@ async fn receive(shared: &Shared, link: KcpLink) -> Result<()> {
     let (phone, local) = (control.peer().ip(), control.local().ip());
     let mut session = Session::new(control);
     session
-        .accept_service(&shared.identity(), shared.ident)
+        .accept_service(
+            &shared.identity(),
+            shared.ident,
+            shared.signed_in(),
+            shared.discoverable(),
+        )
         .await?;
     let lane = express::accept_lane(&session).await?;
     let key = shared.key_for(phone, session.peer_type);
+    if let Some(proof) = &session.peer {
+        let peer = shared
+            .peers
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map(|p| p.peer.clone());
+        if let Some(peer) = peer {
+            shared.proven(peer, proof);
+        } else {
+            let _ = session::save_peer(&shared.account_dir, proof);
+            shared.verified.lock().unwrap().insert(key.clone());
+        }
+    }
+    let auth = shared.auth_of(&key);
     let host = shared.host.clone();
     express::receive_on(&lane, local, phone, |files| async move {
         let items = files
@@ -292,7 +356,7 @@ async fn receive(shared: &Shared, link: KcpLink) -> Result<()> {
             items,
             text_preview: None,
             thumbnail: None,
-            auth: PeerAuth::None,
+            auth,
             verification_code: None,
             identity_changed: false,
         })
@@ -334,7 +398,21 @@ pub(crate) async fn send(
     let run = async {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         let mut session = Session::new(Control::new(KcpLink::new(socket, phone.addr)));
-        session.negotiate(&identity, phone.medium).await?;
+        session
+            .negotiate(&identity, phone.medium, shared.account.as_deref())
+            .await
+            .map_err(|err| {
+                match err {
+                Error::Protocol(reason) if reason.contains("trust_mode") => Error::Unsupported(
+                    "this phone is not visible to everyone and not signed in to your Xiaomi account"
+                        .into(),
+                ),
+                other => other,
+            }
+            })?;
+        if let Some(proof) = &session.peer {
+            shared.proven(phone.peer.clone(), proof);
+        }
         session.open_service(&identity).await?;
         session.acknowledge()?;
         let proxy = express::open_proxy(&session).await?;
@@ -354,7 +432,19 @@ pub(crate) async fn send(
     }
 }
 
-/// The identifier in our announcement, kept across restarts.
+/// The identifier in our announcement. Signed in, it is the short ID of
+/// our device certificate, which phones of the account check it against.
+pub fn ident_for(ctx: &ModuleContext, account: Option<&Account>) -> [u8; 4] {
+    if let Some(account) = account
+        && let Ok(bytes) = data_encoding::HEXUPPER_PERMISSIVE.decode(account.short_id().as_bytes())
+        && let Ok(ident) = <[u8; 4]>::try_from(bytes.as_slice())
+    {
+        return ident;
+    }
+    load_ident(ctx)
+}
+
+/// The identifier in our announcement when signed out, kept across restarts.
 pub fn load_ident(ctx: &ModuleContext) -> [u8; 4] {
     let path = ctx.state_dir.join("lyra-ident");
     if let Ok(raw) = std::fs::read(&path)
@@ -382,6 +472,7 @@ mod tests {
     struct Host {
         peers: Mutex<Vec<ExternalPeer>>,
         states: Mutex<Vec<ProtocolState>>,
+        auths: Mutex<Vec<PeerAuth>>,
         got: Received,
     }
 
@@ -395,10 +486,8 @@ mod tests {
             self.states.lock().unwrap().push(state);
         }
         async fn incoming(&self, request: ExternalIncoming) -> Option<Box<dyn IncomingSink>> {
-            assert_eq!(
-                (request.protocol, request.auth),
-                (ProtocolId::Xiaomi, PeerAuth::None)
-            );
+            assert_eq!(request.protocol, ProtocolId::Xiaomi);
+            self.auths.lock().unwrap().push(request.auth);
             assert_eq!(request.items.len(), 3);
             Some(Box::new(Sink {
                 got: self.got.clone(),
@@ -452,7 +541,7 @@ mod tests {
             socket,
             SocketAddr::new(localhost, port),
         )));
-        session.negotiate(&phone, MEDIUM_LAN).await.unwrap();
+        session.negotiate(&phone, MEDIUM_LAN, None).await.unwrap();
         session.open_service(&phone).await.unwrap();
         session.acknowledge().unwrap();
         let lane = phone_lane(&session).await;
@@ -468,6 +557,7 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, SendOutcome::Done);
         assert_eq!(host.got.0.lock().unwrap().len(), 3);
+        assert_eq!(*host.auths.lock().unwrap(), [PeerAuth::None]);
         assert_eq!(host.peers.lock().unwrap()[0].key, "lyra-ip:127.0.0.1");
         drop((lane, session));
 
@@ -499,7 +589,7 @@ mod tests {
             let link = KcpLink::with_first(socket, from, Some(buf[..n].to_vec()));
             let mut session = Session::new(Control::new(link));
             session
-                .accept_service(&phone, [0xab, 0xcd, 1, 2])
+                .accept_service(&phone, [0xab, 0xcd, 1, 2], None, true)
                 .await
                 .unwrap();
             let proxy = phone_proxy(&session).await;
@@ -531,6 +621,170 @@ mod tests {
         assert_eq!(outcome.unwrap(), SendOutcome::Done);
         let received = got.0.lock().unwrap().clone();
         assert_eq!(received[1].1, files[1].1);
+        xiaomi.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn phones_of_the_same_account_are_verified() {
+        use crate::xiaomi::account::tests::{authority, device};
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        let outgoing: Vec<OutgoingFile> = files.iter().map(|f| f.0.clone()).collect();
+        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let ca = authority();
+        let pc_account = device(&ca, "10086", "windows-pc", 4);
+        let phone_account = device(&ca, "10086", "phone-1", 1);
+        let state = dir.path().join("state");
+        let xiaomi = Xiaomi::build(
+            ModuleContext {
+                device_name: "PC".into(),
+                device_kind: DeviceKind::Windows,
+                state_dir: state.clone(),
+            },
+            XiaomiConfig {
+                bind: localhost,
+                mdns: false,
+            },
+            None,
+        );
+        xiaomi.signed_in_as(device(&ca, "10086", "windows-pc", 4));
+        let host = Arc::new(Host::default());
+        xiaomi.start(host.clone()).await.unwrap();
+        assert!(matches!(
+            host.states.lock().unwrap().last(),
+            Some(ProtocolState::Ready)
+        ));
+        // We announce the short ID of our certificate.
+        let shared = xiaomi.shared().unwrap();
+        let ident: String = shared.ident.iter().map(|b| format!("{b:02X}")).collect();
+        assert_eq!(ident, pc_account.short_id());
+        xiaomi
+            .set_presence(Presence::Everyone {
+                name: "FreeDrop PC".into(),
+                kind: DeviceKind::Windows,
+                until: None,
+            })
+            .await;
+        let mut port = 0;
+        while port == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            port = xiaomi.port().unwrap();
+        }
+
+        // The phone sends: both sides prove themselves by certificate.
+        let phone = Identity::new("Xiaomi 14");
+        let socket = UdpSocket::bind((localhost, 0)).await.unwrap();
+        let mut session = Session::new(Control::new(KcpLink::new(
+            socket,
+            SocketAddr::new(localhost, port),
+        )));
+        session
+            .negotiate(&phone, MEDIUM_LAN, Some(&phone_account))
+            .await
+            .unwrap();
+        assert_eq!(
+            session.peer.as_ref().unwrap().short_id,
+            pc_account.short_id()
+        );
+        session.open_service(&phone).await.unwrap();
+        session.acknowledge().unwrap();
+        let lane = phone_lane(&session).await;
+        let outcome = express::send_on(
+            &lane,
+            localhost,
+            "Xiaomi 14",
+            "x",
+            &outgoing,
+            Arc::new(Ctl::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, SendOutcome::Done);
+        assert_eq!(*host.auths.lock().unwrap(), [PeerAuth::Verified]);
+        // Its certificate is kept for the handshake it may open with later.
+        assert!(session::load_peer(&state, &pc_account, &phone_account.short_id(), 1).is_some());
+        drop((lane, session));
+
+        // We send to the phone, which lets in only its own account.
+        let socket = UdpSocket::bind((localhost, 0)).await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let phone_ident: [u8; 4] = data_encoding::HEXUPPER
+            .decode(phone_account.short_id().as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let advert = discovery::parse(
+            discovery::announce(phone_ident, addr.port(), "Xiaomi 14")[0]
+                .1
+                .as_bytes(),
+            b"128",
+        )
+        .unwrap();
+        let key = peer_from(&advert).key;
+        shared.peers.lock().unwrap().insert(
+            key.clone(),
+            Phone {
+                peer: peer_from(&advert),
+                addr,
+                medium: MEDIUM_LAN,
+            },
+        );
+        let phone_dir = dir.path().join("phone");
+        let got = Received::default();
+        let listen = async {
+            let mut buf = vec![0u8; 2048];
+            let (n, from) = socket.recv_from(&mut buf).await.unwrap();
+            let link = KcpLink::with_first(socket, from, Some(buf[..n].to_vec()));
+            let mut session = Session::new(Control::new(link));
+            session
+                .accept_service(
+                    &phone,
+                    phone_ident,
+                    Some((&phone_account, phone_dir.as_path())),
+                    false,
+                )
+                .await
+                .unwrap();
+            assert!(session.peer.is_some());
+            let proxy = phone_proxy(&session).await;
+            let sink = got.clone();
+            express::receive_on(&proxy, localhost, localhost, |_| async move {
+                Some(Box::new(Sink {
+                    got: sink,
+                    cancel: CancellationToken::new(),
+                }) as Box<dyn IncomingSink>)
+            })
+            .await
+            .unwrap()
+        };
+        let offer = OutgoingOffer {
+            items: outgoing
+                .iter()
+                .map(|f| OutgoingItem::File {
+                    path: f.path.clone(),
+                    name: f.name.clone(),
+                    size: f.size,
+                    mime: None,
+                })
+                .collect(),
+            thumbnail: None,
+        };
+        let (accepted, outcome) =
+            tokio::join!(listen, xiaomi.send(&key, offer, Arc::new(Ctl::default())));
+        assert!(accepted);
+        assert_eq!(outcome.unwrap(), SendOutcome::Done);
+        // The radar now shows the phone as verified.
+        let verified = host
+            .peers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.key == key && p.auth == PeerAuth::Verified);
+        assert!(verified);
+        assert_eq!(
+            shared.peers.lock().unwrap()[&key].peer.auth,
+            PeerAuth::Verified
+        );
         xiaomi.shutdown().await;
     }
 
