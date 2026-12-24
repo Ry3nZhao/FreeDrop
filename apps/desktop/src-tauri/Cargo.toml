@@ -23,12 +23,12 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
+base64 = "0.23"
 tokio = { version = "1", features = ["sync", "time"] }
 # Update checks (src/update.rs): the signed manifests, the version order and the APK hash.
 minisign-verify = "0.3"
 semver = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 # "Report a problem" (src/feedback.rs): redacting the summary, the prefilled issue address.
 regex = "1"
 percent-encoding = "2"
@@ -61,7 +61,7 @@ winreg = "0.56"
 # Linux: sets the program name GTK uses as the window's app id (src/linux_desktop.rs). Already in
 # Tauri's dependency tree on Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
-glib = "0.18"
+glib = "0.22"
 
 # macOS: the menu bar icon is a template image loaded from PNG (src/tray.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -70,7 +70,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 # Android: notifications, opening files and everything else platform specific is done by the
 # Kotlin side (gen/android), reached through JNI (src/android.rs).
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+jni = "0.22"
 tracing = "0.1"
 freedrop-keyboard = { path = "../../../crates/freedrop-keyboard" }
 
