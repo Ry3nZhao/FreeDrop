@@ -81,7 +81,8 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     // iOS: none of them are wired up yet, and the app may not open multicast sockets (discovery
     // goes through the system's DNS-SD instead), so there is no hub either.
     #[cfg(target_os = "ios")]
-    let (hub, protocols) = (None, Vec::new());
+    let (hub, protocols): (_, Vec<std::sync::Arc<freedrop_interop::switch::Switchable>>) =
+        (None, Vec::new());
     #[cfg(not(target_os = "ios"))]
     let (hub, protocols) = {
         let hub = freedrop_net::MdnsHub::new().map_err(|e| e.to_string())?;
