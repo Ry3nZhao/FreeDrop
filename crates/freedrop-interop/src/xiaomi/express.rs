@@ -743,14 +743,14 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::xiaomi::session::tests::sessions;
     use std::sync::Mutex as StdMutex;
     use tokio_util::sync::CancellationToken;
 
     #[derive(Default)]
-    struct Ctl {
+    pub(crate) struct Ctl {
         bytes: StdMutex<u64>,
         cancel: CancellationToken,
     }
@@ -765,14 +765,14 @@ mod tests {
         }
     }
 
-    type Files = Arc<StdMutex<Vec<(String, Vec<u8>)>>>;
+    pub(crate) type Files = Arc<StdMutex<Vec<(String, Vec<u8>)>>>;
 
     #[derive(Clone, Default)]
-    struct Received(Files, Arc<StdMutex<Option<bool>>>);
+    pub(crate) struct Received(pub Files, pub Arc<StdMutex<Option<bool>>>);
 
-    struct Sink {
-        got: Received,
-        cancel: CancellationToken,
+    pub(crate) struct Sink {
+        pub got: Received,
+        pub cancel: CancellationToken,
     }
 
     struct Writer(Received, String, Vec<u8>);
@@ -837,7 +837,7 @@ mod tests {
         }
     }
 
-    fn files(dir: &std::path::Path) -> Vec<(OutgoingFile, Vec<u8>)> {
+    pub(crate) fn files(dir: &std::path::Path) -> Vec<(OutgoingFile, Vec<u8>)> {
         [("a.txt", 5usize), ("big.bin", 700_000), ("empty", 0)]
             .iter()
             .map(|(name, size)| {
@@ -858,7 +858,7 @@ mod tests {
     }
 
     /// The phone's half of the proxy opening, as a receiver.
-    async fn phone_proxy(session: &Session) -> Proxy<'_> {
+    pub(crate) async fn phone_proxy(session: &Session) -> Proxy<'_> {
         let open = Fields::parse(&session.proxy_read(5, EVENT_TIMEOUT).await.unwrap()).unwrap();
         assert_eq!(open.int(2), Some(LOCAL));
         session
@@ -949,7 +949,7 @@ mod tests {
     }
 
     /// The phone's half of the lane it opens when it sends to us.
-    async fn phone_lane(session: &Session) -> Lane {
+    pub(crate) async fn phone_lane(session: &Session) -> Lane {
         let key = random_bytes::<32>().to_vec();
         let info = Msg::new()
             .int(1, 99)

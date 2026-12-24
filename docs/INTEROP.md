@@ -160,7 +160,7 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
 - **“仅联系人”可见性** 需要谷歌账号证书，FreeDrop 不做，只做“所有人”可见。
 - **小米 HyperOS 国内版没有谷歌服务，自带的分享里一般没有 Quick Share**，用户的测试手机大概率测不了这一项（需要用户确认手机上有没有 Quick Share）。
 
-### 6.3 小米互传 Lyra（**账号部分和“所有人可见”模式的传输已写，尚未接进适配器**）
+### 6.3 小米互传 Lyra（**“所有人可见”模式已接进适配器；账号模式未完成**）
 
 依据：`ZeroFormStudio/HyperClix`（MIT，提交 `94b9a26`）的协议定义和线上行为；anDrop（GPL-3.0-only）的 `lyra_*.py` 作对照。
 代码在 `crates/freedrop-interop/src/xiaomi/`。
@@ -191,7 +191,13 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
   - 已在本机两端对测：我们发给“手机”、“手机”发给我们（3 个文件，含空文件和 700 KB 文件）、对方拒收。**未在真手机上试过。**
 - **账号模式（同账号，A 级）：** 底层已写——`pb.rs` 帧定义、`auth.rs` 证书握手（配对和缓存证书两种，本机测过拒绝别的账号、别的签发者和冒充者）、`link.rs` KCP 链路（会话号 `0x12345678`，窗口 4096，nodelay 10 ms）。
   未做：把证书握手接进会话（代替临时密钥协商）、HyperClix 的逻辑通道和网络同步细节。
-- 还没做：mDNS 广播和浏览（`discovery.rs` 只有 AppData 解析）、监听端口、接进 `ExternalProtocol` 适配器。所以设置里小米互传仍显示“不可用”并写明原因。
+- 适配器（`lan.rs`）：
+  - 浏览 mDNS `_lyra-mdns._udp`，按 `AppData`（类型、4 字节标识、分享开关、名字、KCP 端口）和 `MediumType` 列出手机；分享开关关掉的从雷达上去掉。
+  - 本机“可被发现”时才在 mDNS 上广播自己（设备类型 21、名字最多 15 字节、UDP 端口），隐藏时撤掉，也不接受连接。
+  - 一次只接一个传输，每次换一个新的 UDP 端口并重新广播。
+  - 手机发来时，如果它不在 mDNS 列表里，就以“Xiaomi phone”这个名字临时列出。
+  - 设置里显示“部分可用”，原因写明只支持“所有人可见”、不核实身份。
+  - 本机测过：适配器收一台模拟手机发来的 3 个文件、再发回给它。**未在真手机上试过。**
 
 - **账号：** 用户在 FreeDrop 设置里点“登录小米账号”，FreeDrop 显示小米官方的扫码登录二维码（`account.xiaomi.com` 的长轮询登录），
   用户用手机上已登录的小米账号扫码确认。之后 FreeDrop 在本机生成 P-256 设备密钥，把证书签名请求（CSR）发给小米的设备身份服务
@@ -341,7 +347,7 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | 互传联盟 MTA 协议层 | 已实现（第 6.4 节）。回环测试用模拟的无线层：双向、文件夹展开、文字、拒绝、隐藏、接收方取消后清理、空口上看不到组密码；ZIP 读写与 Python `zipfile`、`unzip` 互认。原生手机未测 |
 | 互传联盟 MTA 平台无线层（`mta::Radio`） | 未做。Windows 需要 WinRT GATT 服务端/客户端和 Wi-Fi Direct；没有它时设置里显示“不可用” |
 | 小米 Lyra 账号 | 已实现（第 6.3 节）：扫码登录、设备证书、对端证书校验、退出删除；设置页登录界面。只对本地模拟服务器测过 |
-| 小米 Lyra 传输 | “所有人可见”模式的会话和文件流已写，本机两端对测过（`session.rs`、`express.rs`，移植自 anDrop）；账号握手、KCP、帧定义已写。未做：mDNS 广播/浏览、监听、接进适配器；账号模式接进会话；真机测试 |
+| 小米 Lyra 传输 | “所有人可见”模式已接进适配器（发现、广播、监听、收发），本机测过（移植自 anDrop）；账号握手、KCP、帧定义已写。未做：账号模式接进会话；真机测试 |
 | 华为分享 | 只有设计（第 6.5 节） |
 | Node 宿主侧、来件提示和协议标记 | AirDrop 会话已做（`EXTERNAL-PROTOCOLS.md` 第 12 节） |
 | 应用接线（开关） | 已做。`freedrop_interop::switch::Switchable` 包住每个适配器：关着时报 `Off`，在设置里打开或关闭时当场建起或停掉真正的适配器，不用重启节点；关掉时它找到的设备一并报丢失。`standard_modules` 建出 LocalSend 和 Quick Share 两个开关；桌面端另加 AirDrop 的开关（`freedrop-proto-airdrop`，没有 awdl0 接口时显示为不可用及原因）。桌面端：`ui.json` 的 `protocols`（`ProtocolId → bool`，缺省为关），设置页“其他互传应用”一节每个协议一个开关和状态行（来自 `get_protocols` 和 `protocols_changed`），雷达页在屏且窗口可见时 `set_browsing(true)`。CLI：`--with localsend,quickshare`，`devices`、`send`、`send-text` 期间浏览，发送方打印比对码。安卓端暂不接（`android.rs` 起节点时不带外部协议） |

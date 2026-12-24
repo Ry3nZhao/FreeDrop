@@ -14,7 +14,7 @@ default = ["localsend", "quickshare", "mta", "xiaomi"]
 localsend = []
 quickshare = ["dep:freedrop-net"]
 mta = ["localsend", "dep:flate2", "dep:crc32fast", "dep:tokio-tungstenite"]
-xiaomi = ["dep:x509-parser", "dep:rustls-native-certs", "dep:kcp"]
+xiaomi = ["dep:x509-parser", "dep:rustls-native-certs", "dep:kcp", "dep:freedrop-net"]
 
 [dependencies]
 aes = "0.8"

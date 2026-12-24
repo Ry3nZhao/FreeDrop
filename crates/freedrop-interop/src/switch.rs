@@ -188,6 +188,8 @@ pub fn standard_modules(
         device_kind: freedrop_core::DeviceKind::current(),
         state_dir: state_dir.join("interop").join(protocol.as_str()),
     };
+    #[cfg(feature = "xiaomi")]
+    let hub_xiaomi = hub.clone();
     let localsend = ctx(ProtocolId::LocalSend);
     let quickshare = ctx(ProtocolId::QuickShare);
     #[allow(unused_mut)]
@@ -234,10 +236,17 @@ pub fn standard_modules(
     #[cfg(feature = "xiaomi")]
     {
         let xiaomi = ctx(ProtocolId::Xiaomi);
+        let hub_for_xiaomi = hub_xiaomi;
         modules.push(Switchable::new(
             ProtocolId::Xiaomi,
             enabled(ProtocolId::Xiaomi),
-            Box::new(move || Arc::new(crate::xiaomi::Xiaomi::new(xiaomi.clone()))),
+            Box::new(move || {
+                Arc::new(crate::xiaomi::Xiaomi::build(
+                    xiaomi.clone(),
+                    crate::xiaomi::XiaomiConfig::default(),
+                    hub_for_xiaomi.clone(),
+                ))
+            }),
         ));
     }
     modules

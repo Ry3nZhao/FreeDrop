@@ -21,6 +21,8 @@ pub const CONV: u32 = 0x1234_5678;
 const TICK: Duration = Duration::from_millis(10);
 /// A peer that answers nothing for this long is gone.
 const DEAD_AFTER: Duration = Duration::from_secs(30);
+/// How long a dropped link keeps sending what is left.
+const LINGER: Duration = Duration::from_secs(2);
 
 /// Where KCP's output goes until the task sends it.
 #[derive(Clone, Default)]
@@ -52,8 +54,18 @@ pub struct KcpLink {
 }
 
 impl Drop for KcpLink {
+    /// Closing the queue lets the task send what is left and the last
+    /// acknowledgements (for at most [`LINGER`]) before it stops.
     fn drop(&mut self) {
-        self.task.abort();
+        let task = std::mem::replace(&mut self.task, tokio::spawn(async {}));
+        tokio::spawn(async move {
+            if tokio::time::timeout(LINGER + Duration::from_secs(1), &mut Box::pin(task))
+                .await
+                .is_err()
+            {
+                tracing::debug!("Lyra: link task did not stop");
+            }
+        });
     }
 }
 
@@ -134,6 +146,7 @@ async fn drive(
 ) {
     // High bits: messages queued for the task; low bits: KCP's unacknowledged count.
     let mut unacked = 0usize;
+    let mut closing: Option<Instant> = None;
     let outbox = Outbox::default();
     let mut kcp = kcp::Kcp::new(CONV, outbox.clone());
     kcp.set_wndsize(4096, 4096);
@@ -188,14 +201,14 @@ async fn drive(
                 Err(err) if err.kind() == io::ErrorKind::ConnectionReset => {}
                 Err(err) => return fail(err.into()),
             },
-            message = outgoing.recv() => match message {
+            message = outgoing.recv(), if closing.is_none() => match message {
                 Some(message) => {
                     pending.fetch_sub(1 << 20, Ordering::SeqCst);
                     if let Err(err) = kcp.send(&message) {
                         return fail(kcp_error(err));
                     }
                 }
-                None => return,
+                None => closing = Some(Instant::now()),
             },
             _ = tick.tick() => {
                 if last_heard.elapsed() > DEAD_AFTER && kcp.wait_snd() > 0 {
@@ -220,6 +233,17 @@ async fn drive(
             if let Err(err) = socket.send_to(&packet, peer).await {
                 return fail(err.into());
             }
+        }
+        if let Some(since) = closing
+            && (kcp.wait_snd() == 0 || since.elapsed() > LINGER)
+        {
+            // Send the acknowledgements still waiting for the next interval.
+            let _ = kcp.flush();
+            let packets = std::mem::take(&mut *outbox.0.lock().unwrap());
+            for packet in packets {
+                let _ = socket.send_to(&packet, peer).await;
+            }
+            return;
         }
     }
 }

@@ -1,52 +1,105 @@
-//! 小米互传 (Xiaomi Lyra): file sharing with Xiaomi phones signed in to the
-//! same Xiaomi account. See `docs/INTEROP.md` section 6.3.
+//! 小米互传 (Xiaomi Lyra): file sharing with Xiaomi phones. See
+//! `docs/INTEROP.md` section 6.3.
 //!
-//! Signing in is a one-time QR scan ([`account::QrLogin`]), after which this
-//! computer has its own device certificate from Xiaomi
-//! ([`account::Account`]). Phones prove they belong to the same account with
-//! theirs, which is what makes this route level A.
+//! Two modes, chosen by the phone's visibility setting:
 //!
-//! Built so far: the account (sign-in, certificate, checking a phone's
-//! certificate, signing out). The transfer itself (mDNS discovery of
-//! `_lyra-mdns._udp`, KCP over UDP, the certificate handshake and the file
-//! stream) comes next; until then the module reports itself unavailable,
-//! with the reason.
+//! * **Everyone** (built, [`lan`], [`session`], [`express`]): no account;
+//!   an ephemeral key agreement encrypts the session but proves nothing
+//!   about who the phone is (level D).
+//! * **Same account** (in progress): after a one-time QR sign-in
+//!   ([`account::QrLogin`]) this computer has its own device certificate
+//!   ([`account::Account`]); phones prove they belong to the same account
+//!   with theirs ([`auth`]), which makes the route level A. The handshake is
+//!   written but not yet used by the session.
 
 pub mod account;
 pub mod auth;
 pub mod discovery;
 pub mod express;
 mod http;
+pub mod lan;
 pub mod link;
 pub mod pb;
 pub mod session;
 pub mod wire;
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use freedrop_net::MdnsHub;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use self::account::Account;
+use self::lan::Shared;
 use crate::{
     Error, ExternalHost, ExternalProtocol, ModuleContext, OutgoingOffer, Presence, ProtocolId,
-    ProtocolState, Result, SendOutcome, TransferCtl,
+    ProtocolState, Result, SendOutcome, TransferCtl, Visibility,
 };
 
+#[derive(Clone, Debug)]
+pub struct XiaomiConfig {
+    /// Address to take phones' connections on.
+    pub bind: IpAddr,
+    /// Browse and announce on mDNS (off in tests).
+    pub mdns: bool,
+}
+
+impl Default for XiaomiConfig {
+    fn default() -> Self {
+        Self {
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            mdns: true,
+        }
+    }
+}
+
+type Running = (Arc<Shared>, Vec<JoinHandle<()>>);
+
 /// The module. Its state directory holds the account (see
-/// [`account`] for the files).
+/// [`account`] for the files) and the identifier we announce.
 pub struct Xiaomi {
-    dir: PathBuf,
-    host: tokio::sync::Mutex<Option<Arc<dyn ExternalHost>>>,
+    ctx: ModuleContext,
+    config: XiaomiConfig,
+    hub: Option<Arc<MdnsHub>>,
+    visibility: Arc<Mutex<Visibility>>,
+    running: Mutex<Option<Running>>,
 }
 
 impl Xiaomi {
     pub fn new(ctx: ModuleContext) -> Self {
+        Self::build(ctx, XiaomiConfig::default(), None)
+    }
+
+    /// Use the process's shared mDNS responder.
+    pub fn with_hub(ctx: ModuleContext, config: XiaomiConfig, hub: Arc<MdnsHub>) -> Self {
+        Self::build(ctx, config, Some(hub))
+    }
+
+    pub fn build(ctx: ModuleContext, config: XiaomiConfig, hub: Option<Arc<MdnsHub>>) -> Self {
         Self {
-            dir: ctx.state_dir,
-            host: tokio::sync::Mutex::new(None),
+            visibility: Arc::new(Mutex::new(Visibility::new(&ctx))),
+            ctx,
+            config,
+            hub,
+            running: Mutex::new(None),
         }
+    }
+
+    fn shared(&self) -> Result<Arc<Shared>> {
+        self.running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.0.clone())
+            .ok_or(Error::NotRunning)
+    }
+
+    /// The UDP port phones connect to (changes after each transfer).
+    pub fn port(&self) -> Option<u16> {
+        self.shared().ok().map(|s| *s.port.lock().unwrap())
     }
 }
 
@@ -57,35 +110,105 @@ impl ExternalProtocol for Xiaomi {
     }
 
     async fn start(&self, host: Arc<dyn ExternalHost>) -> freedrop_core::Result<()> {
-        let reason = match Account::load(&self.dir) {
-            Ok(None) => "sign in with a Xiaomi account first".to_owned(),
-            Ok(Some(account)) => format!(
-                "signed in (account {}); transfers with Xiaomi phones are not built yet",
-                mask(&account.uid)
-            ),
-            Err(err) => format!("the saved Xiaomi sign-in cannot be used: {err}"),
+        if self.running.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        host.state(ProtocolId::Xiaomi, ProtocolState::Starting);
+        let mdns = match (&self.hub, self.config.mdns) {
+            (_, false) => None,
+            (Some(hub), true) => Some((hub.clone(), false)),
+            (None, true) => match MdnsHub::new() {
+                Ok(hub) => Some((hub, true)),
+                Err(err) => {
+                    let reason = format!("mDNS is not available: {err}");
+                    host.state(
+                        ProtocolId::Xiaomi,
+                        ProtocolState::Unavailable {
+                            reason: reason.clone(),
+                        },
+                    );
+                    return Err(Error::Unsupported(reason).into());
+                }
+            },
         };
-        *self.host.lock().await = Some(host);
-        Err(Error::Unsupported(reason).into())
+        let signed_in = matches!(Account::load(&self.ctx.state_dir), Ok(Some(_)));
+        let shared = Arc::new(Shared {
+            host: host.clone(),
+            visibility: self.visibility.clone(),
+            peers: Mutex::new(Default::default()),
+            owns_mdns: mdns.as_ref().is_some_and(|(_, own)| *own),
+            mdns: mdns.map(|(hub, _)| hub),
+            registered: Mutex::new(None),
+            ident: lan::load_ident(&self.ctx),
+            port: Mutex::new(0),
+            stop: CancellationToken::new(),
+        });
+        let mut tasks = vec![tokio::spawn(lan::listen_loop(
+            shared.clone(),
+            self.config.bind,
+        ))];
+        if let Some(hub) = shared.mdns.clone() {
+            tasks.push(tokio::spawn(lan::browse_loop(shared.clone(), hub)));
+        }
+        *self.running.lock().unwrap() = Some((shared, tasks));
+        let reason = if signed_in {
+            "same-account sharing is not built yet: only phones visible to everyone, without identity checks"
+        } else {
+            "only phones visible to everyone, without identity checks"
+        };
+        host.state(
+            ProtocolId::Xiaomi,
+            ProtocolState::Degraded {
+                reason: reason.into(),
+            },
+        );
+        Ok(())
     }
 
-    async fn set_presence(&self, _presence: Presence) {}
+    async fn set_presence(&self, presence: Presence) {
+        self.visibility.lock().unwrap().apply(&presence);
+        if let Ok(shared) = self.shared() {
+            shared.update_registration().await;
+        }
+    }
 
-    async fn set_browsing(&self, _on: bool) {}
+    async fn set_browsing(&self, on: bool) {
+        self.visibility.lock().unwrap().browsing = on;
+    }
 
     async fn send(
         &self,
         peer: &str,
-        _offer: OutgoingOffer,
-        _ctl: Arc<dyn TransferCtl>,
+        offer: OutgoingOffer,
+        ctl: Arc<dyn TransferCtl>,
     ) -> freedrop_core::Result<SendOutcome> {
-        Err(Error::UnknownPeer(peer.to_owned()).into())
+        let shared = self.shared()?;
+        let phone = shared
+            .peers
+            .lock()
+            .unwrap()
+            .get(peer)
+            .cloned()
+            .ok_or_else(|| Error::UnknownPeer(peer.to_owned()))?;
+        Ok(lan::send(&shared, phone, offer, ctl).await?)
     }
 
     async fn shutdown(&self) {
-        if let Some(host) = self.host.lock().await.take() {
-            host.state(ProtocolId::Xiaomi, ProtocolState::Off);
+        let running = self.running.lock().unwrap().take();
+        let Some((shared, tasks)) = running else {
+            return;
+        };
+        shared.stop.cancel();
+        shared.update_registration().await;
+        if let Some(hub) = &shared.mdns
+            && shared.owns_mdns
+        {
+            hub.shutdown().await;
         }
+        for task in tasks {
+            task.abort();
+        }
+        shared.host.state(ProtocolId::Xiaomi, ProtocolState::Off);
     }
 }
 
