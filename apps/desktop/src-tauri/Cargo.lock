@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-airdrop-ctl"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-ble"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "async-trait",
  "block2",
@@ -1728,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-clipboard"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "dispatch2",
  "freedrop-core",
@@ -1746,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-core"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "async-trait",
  "blake3",
@@ -1775,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-desktop"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "base64 0.22.1",
  "freedrop-ble",
@@ -1814,14 +1814,14 @@ dependencies = [
 
 [[package]]
 name = "freedrop-ime"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "memmap2",
 ]
 
 [[package]]
 name = "freedrop-interop"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "aes",
  "async-trait",
@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-keyboard"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "freedrop-ime",
  "serde",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-link"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "async-trait",
  "freedrop-core",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-net"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "async-trait",
  "data-encoding",
@@ -1908,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "freedrop-proto-airdrop"
-version = "1.1.0"
+version = "1.2.0-pre.1"
 dependencies = [
  "async-trait",
  "freedrop-airdrop-ctl",
