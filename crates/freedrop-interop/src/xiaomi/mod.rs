@@ -15,9 +15,12 @@
 pub mod account;
 pub mod auth;
 pub mod discovery;
+pub mod express;
 mod http;
 pub mod link;
 pub mod pb;
+pub mod session;
+pub mod wire;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

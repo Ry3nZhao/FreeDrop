@@ -8,6 +8,7 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,7 +43,10 @@ fn kcp_error(err: kcp::Error) -> Error {
 
 pub struct KcpLink {
     peer: SocketAddr,
+    local: SocketAddr,
     outgoing: mpsc::UnboundedSender<Vec<u8>>,
+    /// Messages handed to [`Self::send`] that KCP has not had acknowledged.
+    pending: Arc<AtomicUsize>,
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Result<Vec<u8>>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -56,12 +60,31 @@ impl Drop for KcpLink {
 impl KcpLink {
     /// Talk to `peer` over `socket` (bound, not necessarily connected).
     pub fn new(socket: UdpSocket, peer: SocketAddr) -> Self {
+        Self::with_first(socket, peer, None)
+    }
+
+    /// As [`Self::new`], for a socket on which `first` already arrived
+    /// from `peer`.
+    pub fn with_first(socket: UdpSocket, peer: SocketAddr, first: Option<Vec<u8>>) -> Self {
         let (outgoing, outgoing_rx) = mpsc::unbounded_channel();
         let (incoming_tx, incoming) = mpsc::unbounded_channel();
-        let task = tokio::spawn(drive(socket, peer, outgoing_rx, incoming_tx));
+        let local = socket
+            .local_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+        let pending = Arc::new(AtomicUsize::new(0));
+        let task = tokio::spawn(drive(
+            socket,
+            peer,
+            first,
+            outgoing_rx,
+            incoming_tx,
+            pending.clone(),
+        ));
         Self {
             peer,
+            local,
             outgoing,
+            pending,
             incoming: tokio::sync::Mutex::new(incoming),
             task,
         }
@@ -71,10 +94,23 @@ impl KcpLink {
         self.peer
     }
 
+    pub fn local(&self) -> SocketAddr {
+        self.local
+    }
+
     pub fn send(&self, message: Vec<u8>) -> Result<()> {
+        self.pending.fetch_add(1 << 20, Ordering::SeqCst);
         self.outgoing
             .send(message)
             .map_err(|_| Error::Protocol("the link is closed".into()))
+    }
+
+    /// Wait (at most `timeout`) until everything sent was acknowledged.
+    pub async fn drain(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while self.pending.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            tokio::time::sleep(TICK).await;
+        }
     }
 
     /// The next whole message.
@@ -91,9 +127,13 @@ impl KcpLink {
 async fn drive(
     socket: UdpSocket,
     peer: SocketAddr,
+    mut first: Option<Vec<u8>>,
     mut outgoing: mpsc::UnboundedReceiver<Vec<u8>>,
     incoming: mpsc::UnboundedSender<Result<Vec<u8>>>,
+    pending: Arc<AtomicUsize>,
 ) {
+    // High bits: messages queued for the task; low bits: KCP's unacknowledged count.
+    let mut unacked = 0usize;
     let outbox = Outbox::default();
     let mut kcp = kcp::Kcp::new(CONV, outbox.clone());
     kcp.set_wndsize(4096, 4096);
@@ -107,8 +147,22 @@ async fn drive(
         let _ = incoming.send(Err(err));
     };
     loop {
+        let received = match first.take() {
+            Some(packet) => {
+                let n = packet.len().min(buf.len());
+                buf[..n].copy_from_slice(&packet[..n]);
+                Some(Ok((n, peer)))
+            }
+            None => None,
+        };
         tokio::select! {
-            received = socket.recv_from(&mut buf) => match received {
+            biased;
+            received = async {
+                match received {
+                    Some(r) => r,
+                    None => socket.recv_from(&mut buf).await,
+                }
+            } => match received {
                 Ok((n, from)) if from == peer => {
                     last_heard = Instant::now();
                     if let Err(err) = kcp.input(&buf[..n]) {
@@ -129,10 +183,14 @@ async fn drive(
                     }
                 }
                 Ok(_) => {}
+                // Windows reports an ICMP "port unreachable" for an earlier
+                // datagram this way; KCP retries or gives up on its own.
+                Err(err) if err.kind() == io::ErrorKind::ConnectionReset => {}
                 Err(err) => return fail(err.into()),
             },
             message = outgoing.recv() => match message {
                 Some(message) => {
+                    pending.fetch_sub(1 << 20, Ordering::SeqCst);
                     if let Err(err) = kcp.send(&message) {
                         return fail(kcp_error(err));
                     }
@@ -147,6 +205,15 @@ async fn drive(
         }
         if let Err(err) = kcp.update(started.elapsed().as_millis() as u32) {
             return fail(kcp_error(err));
+        }
+        let waiting = kcp.wait_snd();
+        if waiting != unacked {
+            if waiting > unacked {
+                pending.fetch_add(waiting - unacked, Ordering::SeqCst);
+            } else {
+                pending.fetch_sub(unacked - waiting, Ordering::SeqCst);
+            }
+            unacked = waiting;
         }
         let packets = std::mem::take(&mut *outbox.0.lock().unwrap());
         for packet in packets {

@@ -146,6 +146,16 @@ HyperClix (https://github.com/ZeroFormStudio/HyperClix, commit 94b9a26b1e259dbab
   xiaomi/ 按其做法实现小米账号扫码登录、设备证书申请、对端证书校验、账号握手、Lyra 帧定义
   （pb.rs 按同样字段号重写其 auth.proto 和 lyra.proto）、KCP 参数和 mDNS AppData 格式，用 Rust 重写。
 
-Referenced only for the planned Huawei adapter, no code copied yet / 仅参考，尚未引入代码:
-  - TakeruF/androp (GPL-3.0-only). It will be listed here with its commit when code based on it
-    is added. See docs/INTEROP.md section 10.
+anDrop (https://github.com/TakeruF/androp, commit 5c808fcc1a6a8f0c783910698dec3ee05dcc3b55)
+  License:  GPL-3.0-only, the same as FreeDrop (full text in LICENSE)
+  Copyright (c) 2026 anDrop contributors
+
+  crates/freedrop-interop/src/xiaomi/{wire,session,express}.rs port its Lyra "everyone" mode
+  (Sources/lyra_control.py, lyra_session.py, lyra_receiver.py, lyra_lane.py, lyra_express.py)
+  to Rust: the session key agreement, the service request, the Express events, the data lanes
+  and the block format. anDrop credits TabletConnect (https://github.com/E7G/TabletConnect,
+  commit ee07bd5576b20cb2f880dc302116da4435b755e5, GPL-3.0, E7G and contributors) for the Lyra
+  LAN sender wire format.
+  xiaomi/ 下这三个文件把 anDrop 的小米互传“所有人可见”模式移植为 Rust：会话密钥协商、服务请求、
+  Express 事件、数据通道和数据块格式。anDrop 注明其 Lyra 局域网发送格式参考了 TabletConnect。
+  The planned Huawei adapter will also draw on anDrop. 计划中的华为分享也将参考 anDrop。
