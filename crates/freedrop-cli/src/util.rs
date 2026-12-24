@@ -97,14 +97,32 @@ pub(crate) fn print_devices(devices: &[Device]) {
     );
     for device in devices {
         println!(
-            "{:<32}  {:<width$}  {:<8}  {:<8}  {}",
+            "{:<32}  {:<width$}  {:<8}  {:<8}  {}{}",
             device.id.to_string(),
             device.name,
             device.kind.as_str(),
             trust_label(device.trust),
             if device.online { "online" } else { "offline" },
+            via(device),
         );
     }
+}
+
+/// `" via xiaomi (identity not checked)"` for another vendor's protocol.
+fn via(device: &Device) -> String {
+    if device.protocol == freedrop_core::external::ProtocolId::FreeDrop {
+        return String::new();
+    }
+    let unchecked = device.auth.is_some_and(|auth| auth.warns());
+    format!(
+        " via {}{}",
+        device.protocol.as_str(),
+        if unchecked {
+            " (identity not checked)"
+        } else {
+            ""
+        }
+    )
 }
 
 pub(crate) fn human_size(bytes: u64) -> String {
