@@ -1,0 +1,25 @@
+{
+  "comment": "The radio programs FreeDrop's AirDrop service starts. GPL-2.0-only, built from the pinned upstream below by radios/build.ps1, never linked into FreeDrop. See radios/README.md.",
+  "upstream": {
+    "name": "nekodrop",
+    "repo": "https://github.com/zheznanohana/nekodrop.git",
+    "commit": "663f396a9875e4d2b1a87e9fc8e9959baefd040b",
+    "license": "GPL-2.0-only"
+  },
+  "deps": "scripts/fetch-deps.ps1",
+  "programs": [
+    { "backend": "iwx",    "script": "scripts/build-radio.ps1",       "output": "build/iwxradio/winawdl_radio.exe",        "firmware": "build/iwxradio/firmware",   "name": "freedrop-radio-iwx.exe" },
+    { "backend": "iwm",    "script": "scripts/build-radio-iwm.ps1",   "output": "build/iwmradio/nekodrop-radio-iwm.exe",   "firmware": "build/iwmradio/firmware",   "name": "freedrop-radio-iwm.exe" },
+    { "backend": "rtl",    "script": "scripts/build-radio-rtl.ps1",   "output": "build/rtlradio/winawdl_radio.exe",        "firmware": null,                        "name": "freedrop-radio-rtl.exe" },
+    { "backend": "rtw89",  "script": "scripts/build-radio-rtw89.ps1", "output": "build/rtw89radio/nekodrop-radio-rtw89.exe", "firmware": "build/rtw89radio/firmware", "name": "freedrop-radio-rtw89.exe" },
+    { "backend": "mt7925", "script": "scripts/build-radio-mt.ps1",    "output": "build/mtradio/nekodrop-radio-mt.exe",     "firmware": "build/mtradio/firmware",    "name": "freedrop-radio-mt7925.exe" },
+    { "backend": "mt792x", "script": "scripts/build-radio-mtk.ps1",   "output": "build/mtkradio/nekodrop-radio-mtk.exe",   "firmware": "build/mtkradio/firmware",   "name": "freedrop-radio-mt792x.exe" }
+  ],
+  "regproxy": {
+    "comment": "The UMDF register proxy (MIT, from winawdl via nekodrop's driver/regproxy). Our INF is installer/airdrop/driver/regproxy/freedrop_regproxy.inf.",
+    "script": "driver/regproxy/build.ps1",
+    "output": "driver/regproxy/build/winawdl_regproxy.dll",
+    "name": "freedrop_regproxy.dll",
+    "license": "MIT"
+  }
+}

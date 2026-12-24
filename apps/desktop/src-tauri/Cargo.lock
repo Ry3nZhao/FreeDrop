@@ -1670,6 +1670,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "freedrop-airdrop-ctl"
+version = "1.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "freedrop-ble"
 version = "1.1.0"
 dependencies = [
@@ -1857,11 +1866,13 @@ name = "freedrop-proto-airdrop"
 version = "1.1.0"
 dependencies = [
  "async-trait",
+ "freedrop-airdrop-ctl",
  "freedrop-core",
  "getrandom 0.4.3",
  "if-addrs",
  "owly-airdrop",
  "rustls",
+ "serde_json",
  "tokio",
  "tokio-rustls",
  "tokio-util",

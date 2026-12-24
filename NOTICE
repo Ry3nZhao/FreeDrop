@@ -57,26 +57,50 @@ winawdl — radio_link pipe protocol (radio/radio_link.h, version 3)
   FreeDrop's AWDL service can talk to separately running user-mode radio processes.
   crates/freedrop-radio-link 按该协议定义用 Rust 实现，用于和独立运行的用户态网卡进程通信。
 
-owly — owly-airdrop crate (AirDrop protocol core and driver)
+owly — owly-airdrop and owly-awdl crates (AirDrop protocol core and driver; AWDL)
   Source:   https://github.com/t4t5/owly  (commit b611c3024924cf9fa20a048dfeaaafd3ce1e39c2)
   License:  MIT, full text in licenses/owly-MIT.txt
   Copyright (c) 2026 T4T5
 
-  A Cargo dependency of crates/freedrop-proto-airdrop, pinned to that commit; not modified.
-  crates/freedrop-proto-airdrop 的 Cargo 依赖，固定到上述提交，未修改。
+  Cargo dependencies of crates/freedrop-proto-airdrop (owly-airdrop) and
+  crates/freedrop-airdropd (owly-awdl), pinned to that commit; not modified.
+  crates/freedrop-proto-airdrop（owly-airdrop）和 crates/freedrop-airdropd（owly-awdl）的
+  Cargo 依赖，固定到上述提交，未修改。
+
+nekodrop / winawdl — driver INFs (register proxy, WinUSB binding)
+  Source:   https://github.com/zheznanohana/nekodrop  (commit 663f396a9875e4d2b1a87e9fc8e9959baefd040b)
+            driver/regproxy/winawdl_regproxy.inf, driver/winusb/nekodrop_winusb.inf,
+            both marked SPDX-License-Identifier: MIT; the first adapted from winawdl's
+            RTL8852CE proxy INF (https://github.com/raph559/winawdl)
+  License:  MIT, full text in licenses/winawdl-MIT.txt
+
+  installer/airdrop/driver/regproxy/freedrop_regproxy.inf and
+  installer/airdrop/driver/winusb/freedrop_winusb.inf are FreeDrop's versions of those INFs
+  (provider, file names, device list), under the same MIT terms.
+  上述两个 INF 的 FreeDrop 版本（改了提供者、文件名、设备列表），沿用 MIT。
+
+Wintun (wintun.dll, shipped beside freedrop-airdropd.exe in the AirDrop component)
+  Source:   https://www.wintun.net  (prebuilt, signed by WireGuard LLC)
+  License:  Prebuilt Binaries License (redistribution of the unmodified DLL); the Rust
+            bindings (wintun crate) are MIT
+  Copyright (C) 2018-2021 WireGuard LLC
 
 Referenced only, no code copied / 仅参考，未复制代码:
-  - zheznanohana/nekodrop (GPL-2.0): architecture, card list, driver signing approach
+  - zheznanohana/nekodrop (GPL-2.0): architecture, card list, driver signing approach,
+    the radio programs' command lines, how a card is given back
   - seemoo-lab/opendrop, seemoo-lab/owl (GPL-3.0): AirDrop and AWDL protocol behaviour
-  - t4t5/owly (MIT): card list for Linux; owly-awdl and owly-radio are planned dependencies
-    of the AWDL service and will be listed above when added
+  - t4t5/owly (MIT): card list for Linux; owly-radio is a planned dependency of the Linux
+    service and will be listed above when added
   - Linux ath12k (GPL-2.0): parameters quoted in docs/WCN7850-FEASIBILITY.md
 
-The Wi-Fi radio back ends (GPL-2.0) and the register-proxy driver (MIT) will ship as separate
-programs in the optional AirDrop component, each with its own license file; none is linked
-into FreeDrop.
-网卡后端（GPL-2.0）和寄存器代理驱动（MIT）将作为独立程序放在可选的 AirDrop 组件里，各带许可文件，
-都不链接进 FreeDrop。
+The Wi-Fi radio programs (freedrop-radio-*.exe, GPL-2.0-only) and the register-proxy driver
+(MIT) are built by radios/build.ps1 from nekodrop at the commit above and ship only in the
+optional AirDrop component, as separate programs that FreeDrop's service starts and talks to
+over a named pipe; none is linked into FreeDrop. The component carries their license texts,
+the firmware licenses and radios\SOURCES.txt, which names the corresponding source.
+网卡程序（freedrop-radio-*.exe，GPL-2.0-only）和寄存器代理驱动（MIT）由 radios/build.ps1 从上述
+nekodrop 提交构建，只随可选的 AirDrop 组件分发，是 FreeDrop 服务启动、经命名管道通信的独立程序，
+都不链接进 FreeDrop。组件里附它们的许可证全文、固件许可证和写明对应源码位置的 radios\SOURCES.txt。
 
 -------------------------------------------------------------------------------------------
 Other vendors' sharing protocols (crates/freedrop-interop) / 与其他厂商分享协议互通

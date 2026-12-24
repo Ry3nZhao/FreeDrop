@@ -6,7 +6,7 @@ FreeDrop 这边也能在雷达上看到附近的 Apple 设备，直接发过去�
 本文是总体设计。和其他协议共用的那一层（设备模型、适配器接口、雷达、可见性）见 `docs/EXTERNAL-PROTOCOLS.md`；
 开发机网卡的调研见 `docs/WCN7850-FEASIBILITY.md`。
 
-状态（2026-12-23）：设计完成，开始实现。**开发机现有网卡（高通 WCN7850）跑不了 AWDL，真机联调需要换卡**（第 12 节）。
+状态（2026-12-24）：协议层、服务、网卡程序的构建和安装脚本已写好，都没有在真卡上跑过（第 10 节）。**开发机现有网卡（高通 WCN7850）跑不了 AWDL，真机联调需要换卡**（第 12 节）。
 
 ## 1. AirDrop 怎么工作（简述）
 
@@ -155,6 +155,17 @@ Linux 上的实现见第 4.3 节。
 
 AirDrop 适配器拿到 `awdl {interface_index}` 后，自己在 `awdl0` 上开 mDNS 和 HTTPS 套接字（IPv6 链路本地地址带 scope id），不经服务中转数据。
 
+协议类型在 `crates/freedrop-airdrop-ctl`，服务和适配器共用。适配器一侧（`freedrop-proto-airdrop` 的 `service` 模块）的约定：
+
+- 一个适配器一条连接：`hello` → `subscribe`（服务回当前的 `radio`，已经接管时紧跟一条 `awdl`，后来连上的客户端也能拿到接口）。
+- 需要网卡时（发送面板打开、正在发送、“所有人”可见）`acquire`，租约 45 秒，每 15 秒续一次；不再需要时立刻 `release`。
+- 接管失败（`acquire` 返回错误，或网卡进程中途退出）不自动重试：每试一次都要换一次驱动、断一次 Wi‑Fi。设置页显示原因，
+  等用户下一次打开发送面板或重新设为可见时再试。
+- FreeDrop 设置里关掉 AirDrop（或退出 FreeDrop）时发 `set_mode off`，服务立刻还卡（第 7 节“暂停 AirDrop”）；再打开时如果服务处于 `off`，
+  适配器发 `set_mode on_demand`。
+- 只认名为 `awdl0` 的接口（Wintun 适配器，创建要管理员权限），管道另一头报的接口号只用来核对：冒充服务的普通进程没法把 AirDrop 引到别的网卡上。
+- 连不上服务时每 10 秒重试，所以装好组件后不用重开开关。服务断开时网卡相关的状态全部清掉，雷达上的 AirDrop 设备随之消失。
+
 ### 4.3 Linux
 
 ```
@@ -167,8 +178,10 @@ deb/rpm 包安装服务；不支持的网卡上服务报告 `Unavailable` 后退
 
 ### 4.4 AWDL 节点在 Windows 上的时序
 
-`owly-awdl` 的 `Node` 不读时钟、不做 I/O，由我们自己的循环驱动：一条专用线程，用高精度可等待定时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`），
-不依赖 tokio 的毫秒定时器（Windows 默认 15.6 ms 的时钟粒度会错过 16 ms 的时隙）。winawdl 的 `ev_win.c` 遇到的是同一个问题。
+`owly-awdl` 的 `Node` 不读时钟、不做 I/O。第一版直接用 owly 自带的驱动（`driver::spawn`）：节点跑在自己的线程和单线程 tokio 运行时上，
+不和服务的其他任务抢时间。Windows 默认 15.6 ms 的时钟粒度会错过 16 ms 的时隙（winawdl 的 `ev_win.c` 遇到的是同一个问题），
+所以网卡接管期间服务调用 `timeBeginPeriod(1)`，归还时撤销。owly 的驱动每 10 秒记录一次定时器迟到的平均值和最大值；
+真卡上如果还是错过时隙，再换成高精度可等待定时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`）自己驱动节点。
 
 ## 5. 发现与雷达
 
@@ -178,6 +191,7 @@ deb/rpm 包安装服务；不支持的网卡上服务报告 `Unavailable` 后退
   在 `awdl0` 上浏览 `_airdrop._tcp` → `POST /Discover` 拿到名字和型号 → 出现在雷达上。面板关闭后释放租约。
 - **接收方向：** 只在 FreeDrop“所有人（10 分钟）”期间进行：
   - 按需模式下，FreeDrop 用 BLE 扫描 iPhone 打开分享面板时的 AirDrop 广告，听到就 `acquire`、接管网卡、在 `awdl0` 上广播自己；
+    **现状：BLE 唤醒还没做，适配器在“所有人（10 分钟）”期间一直持有接收租约，这段时间网卡一直被接管**；
   - 来件走 `/Ask` → FreeDrop 弹确认框（标明“通过 AirDrop，未经 FreeDrop 验证”）→ 同意后 `/Upload` 流式解包，经宿主的 `IncomingSink` 落盘。
 - 雷达底部的协议状态：网卡不支持 → “这张网卡不支持 AirDrop”；未装组件 → “安装 AirDrop 组件”；按需模式空闲 → 不提示，打开发送面板时显示“正在接管网卡…”。
 
@@ -203,13 +217,82 @@ deb/rpm 包安装服务；不支持的网卡上服务报告 `Unavailable` 后退
   - 设置页“AirDrop”里检测网卡：支持才显示“安装 AirDrop 组件”，下载后校验 SHA-256 再运行。
 - **安装时一定会弹 UAC**（一次）。安装程序做这些事，任何一步失败就把已做的撤回：
   1. 检测网卡，不在支持列表里就什么都不改直接退出；
-  2. 复制文件到 `C:\Program Files\FreeDrop\airdrop\`，只下载这张卡需要的固件并校验 SHA-256；
-  3. 生成本机证书、签驱动、删私钥（主题名固定为 `FreeDrop AirDrop local driver signing`，便于卸载时精确删除）；
+  2. 复制文件到 `C:\Program Files\FreeDrop\airdrop\`（第一版把所有网卡的固件一起打包，以后再按卡下载并校验 SHA-256）；
+  3. 生成本机证书、签这张卡要用的驱动包（PCIe：寄存器代理；USB：WinUSB 绑定）、删私钥（细节见 6.3）。
+     USB 网卡如果验证了 6.3 的办法 C，这一步对 USB 网卡就可以去掉；
   4. `pnputil /add-driver` 把驱动包放进驱动库，**但不绑定**（按需模式到用的时候才换驱动）；
   5. 安装并启动 `freedrop-airdropd` 服务；
   6. 防火墙：只放行 `awdl0` 上来自 `fe80::/10` 的 AirDrop 端口（TCP 8771 及备用段，沿用 nekodrop 的端口避开 Apple 默认的 8770）和 mDNS。
 - 以后日常使用**不再弹 UAC**：接管和归还由服务以 SYSTEM 身份完成。
 - 远期：如果项目有了 EV 证书，可以走微软 Partner Center 的认证签名，省掉本机根证书这一步。那时再评估。
+
+### 6.3 本机签名证书：细节和替代办法（供用户决定）
+
+这一节回答“安装器要不要在用户电脑上加一张本机签名证书”。先说结论：
+
+- **选 USB 网卡（推荐的 RTL8832CU）时，很可能根本不需要证书**（见下面替代办法 C），但要在真卡上验证；
+- **选 PCIe 网卡时，不加证书就只能走微软认证签名**（替代办法 B），需要以组织名义申请，有费用；
+- 加证书的风险范围很小（只能信任安装时签过的那两个文件），但它确实会出现在“本机受信任的根证书”里，用户需要知情。
+
+#### 证书装到哪里
+
+| 存储 | 位置（`certlm.msc` 里看得到） | 为什么要放 |
+|------|------|------|
+| `Cert:\LocalMachine\Root` | 受信任的根证书颁发机构 | 驱动目录文件（`.cat`）的签名要链到本机信任的根，PnP 才肯装 |
+| `Cert:\LocalMachine\TrustedPublisher` | 受信任的发布者 | 不放的话 Windows 装驱动时会弹“是否安装此设备软件”，服务在后台接管网卡时没人点 |
+| `Cert:\LocalMachine\My` | 个人 | 只在签名那几秒里存在（带私钥），签完连同私钥一起删掉 |
+
+都是**本机（LocalMachine）存储**，对这台电脑的所有用户生效；不碰任何当前用户存储，也不碰别的电脑。
+
+#### 证书本身
+
+- 安装时用 Windows 自带的 `New-SelfSignedCertificate` 现场生成，每台电脑一张，互不相同；**不随安装包分发任何证书或私钥**。
+- 主题：`CN=FreeDrop AirDrop local driver signing`，另带一个随机序号，卸载时按指纹精确删除。
+- 用途（EKU）只有“代码签名”（`1.3.6.1.5.5.7.3.3`）；基本约束写明**不是 CA**，所以它不能再签发别的证书，也不能用于 HTTPS 等其他用途。
+- 有效期 20 年（不带时间戳签名，证书过期后签名就失效，驱动重装会失败；20 年覆盖硬件寿命）。
+- 私钥：生成时设为不可导出（CNG），只存在于签名过程中。签完 `.cat` 和驱动 DLL 后立刻删除，安装器随后检查 `HasPrivateKey` 为假，
+  否则整个安装回滚。
+
+#### 能签什么，影响多大
+
+- **私钥删除后，这张证书再也签不了任何东西。** 本机因此多信任的，只有安装时用它签过的两个文件：寄存器代理的 `.cat` 和 `.dll`。
+- 它是根证书，但只限代码签名、不是 CA：攻击者拿到这张公钥证书没有用；能利用的窗口只有签名那几秒，而那时能动它的人本来就已经是管理员。
+- 被信任的驱动是 UMDF（用户态）驱动，运行在 `WUDFHost.exe` 里，不是内核代码。它能做的事是：把 `INF` 里列出的那几类网卡的寄存器和 DMA
+  交给 SYSTEM 服务启动的网卡进程。这是 AirDrop 方案本身需要的权限（见第 8 节），证书没有额外扩大它。
+- 对其他程序、网站证书、Windows 更新都没有影响。
+
+#### 卸载时怎么删
+
+1. 先把网卡还给原厂驱动（`restore.ps1` 同一套步骤）；
+2. `pnputil /delete-driver <oemNN.inf> /uninstall /force` 删掉驱动包；
+3. 按安装时记在 `HKLM\SOFTWARE\FreeDrop\AirDrop` 的指纹，从 `Root`、`TrustedPublisher`、`My` 三个存储删除这张证书；
+   找不到记录时，按完整主题名兜底查找，只删主题完全一致的那张；
+4. 删除后再查一遍三个存储，结果写进卸载日志。
+
+“还原 Windows Wi‑Fi”脚本只还网卡、不删证书（方便之后再开 AirDrop）；“卸载 AirDrop 组件”才删证书。用户也可以随时在 `certlm.msc` 里手动删除，
+删除后驱动在下次接管网卡时装不上，FreeDrop 会提示 AirDrop 不可用，Windows 自己的 Wi‑Fi 不受影响。
+
+#### 和 nekodrop 的做法比较
+
+两种证书容易混淆：
+
+| | nekodrop | FreeDrop（本方案） |
+|---|---|---|
+| **安装包（setup.exe / msi）的签名** | SignPath 签名。目前是 SignPath 的**测试证书**，Windows 还不信任，SmartScreen 仍会警告；等 SignPath Foundation 正式证书签发后改用正式证书。私钥在 SignPath，不装进用户电脑 | 和 FreeDrop 主安装包一致：目前**不签名**（`bundle.yml`）。可以同样申请 SignPath Foundation 的免费开源签名，只影响 SmartScreen 提示，和驱动无关 |
+| **驱动的签名** | 安装时在用户电脑上生成本机证书，放进 Root 和 TrustedPublisher，签完删私钥（和 winawdl 相同） | **相同做法**。差别只在主题名不同、记录指纹、卸载按指纹删除、签完检查私钥确实没了 |
+
+也就是说，nekodrop 的 SignPath 证书**并不能**让驱动免掉本机证书；它解决的是“下载的安装包是谁发布的”，不是“驱动能不能装”。
+
+#### 不加证书的替代办法
+
+| 办法 | 适用 | 代价 | 判断 |
+|------|------|------|------|
+| A. 开测试签名（`bcdedit /set testsigning on`） | 所有网卡 | 要关安全启动；整台电脑允许任何测试签名的驱动，桌面右下角有水印 | **不采用**：比本机证书影响大得多 |
+| B. 微软认证签名（Partner Center attestation） | 所有网卡（UMDF 驱动可以走认证签名） | 要以组织名义注册硬件开发中心账号，并购买 EV 代码签名证书（每年数百美元）；每次改驱动都要重新提交 | 长期最干净：驱动由微软签名，用户电脑上不加任何证书。需要用户决定是否投入 |
+| C. USB 网卡绑定 Windows 自带的 WinUSB | 仅 USB 网卡（RTL8832CU、RTL8821CU、RTL8811CU） | 不用我们自己的 INF：选中系统自带 `winusb.inf` 的通用“WinUsb Device”（微软签名）强制装到这张卡上，等同于设备管理器里手动选驱动 | **推荐网卡正好是 USB 的，优先试这条**。nekodrop 用的是自己的 WinUSB INF（也要本机证书），原因是它要写一个固定的 `DeviceInterfaceGUIDs`，网卡程序里的 libusb 靠它打开设备；通用“WinUsb Device”不写这一项。所以要在真卡上先手动试：设备管理器 → 更新驱动 → 从列表选择 → 通用串行总线设备 → WinUsb Device，再看 `freedrop-radio-rtl.exe` 能不能打开网卡；打不开时再试由服务在设备的硬件键下补写这一项。验证通过后才改服务代码，在那之前 `install.ps1` 对 USB 网卡也签我们的 WinUSB INF |
+| D. Linux | Linux 上的 `owly-radio` | 不涉及驱动签名 | 第二期 |
+
+建议：用户如果选 USB 的 RTL8832CU，先按 C 做，成了就完全不加证书；选 PCIe 网卡时，在“本机证书”和“B 认证签名”之间二选一。
 
 ## 7. 一键把网卡还给 Windows
 
@@ -220,6 +303,10 @@ deb/rpm 包安装服务；不支持的网卡上服务报告 `Unavailable` 后退
 | 暂停 AirDrop | 设置页 / 托盘“AirDrop：关” | 服务立即还卡并不再接管，FreeDrop 照常工作 |
 | 把网卡还给 Windows | 设置页按钮；开始菜单“FreeDrop - 还原 Windows Wi‑Fi”（独立脚本，会弹 UAC） | 停服务并设为手动；网卡重新绑定原厂驱动；关掉 `awdl0`；确认 WLAN 服务在运行。**独立脚本不依赖 FreeDrop 主程序**，安装目录坏了、安全模式下也能跑 |
 | 卸载 AirDrop 组件 | Windows 设置 → 应用 | 先还卡，再删服务、驱动包、本机证书信任、防火墙规则、文件。收到的文件不删 |
+
+Wi‑Fi 配置：网卡换驱动时 Windows 可能丢掉已保存的 Wi‑Fi 网络（nekodrop 遇到过）。服务每次接管前用 `netsh wlan export profile`
+（不带 `key=clear`，密码保持本机加密）备份到 `%ProgramData%\FreeDrop\airdrop\wlan\`，归还后用 SYSTEM 身份导回；
+`restore.ps1` 以管理员身份也会导回一次。**管理员身份能不能导入加密的密码还没在真机上验证**，导不进时 Windows 会要求重新输入密码。
 
 兜底：网卡进程被 Job 对象绑在服务上；寄存器代理在句柄关闭时重放停 DMA 序列；服务每次启动先检查“网卡是不是还绑在我们的驱动上而没有网卡进程在跑”，是就先还卡。
 已知没兜住的情况（和 winawdl 相同）：驱动宿主进程本身崩溃、网卡接管中睡眠或休眠。服务在睡眠前（`PBT_APMSUSPEND`）主动还卡。
@@ -241,9 +328,10 @@ AirDrop“所有人”模式按协议设计做不到“确认身份”，所以�
 1. **加密：满足。** 只走 TLS，没有任何明文回落；TLS 握手失败就失败，不重试明文。TLS 只允许 1.2（ECDHE + AEAD）和 1.3。
 2. **目标绑定：** 发送时把 `/Discover` 那一步看到的接收方证书公钥钉住，`/Ask` 和 `/Upload` 的连接必须是同一把公钥，
    防止中途换成另一台同名设备（nekodrop #507 修过同类问题）。
-   **现状（2026-12-24）：还没做。** `owly-airdrop` 的发送驱动对每个连接都接受任意证书，连接器也不对外开放；
-   要做到这一条，得在 `freedrop-proto-airdrop` 里照它的样子自己写发送循环（协议核心 `proto::sender` 是公开的），
-   换上一个只认指定公钥的证书校验器。上真机前补上。
+   **现状（2026-12-24）：已实现。** `owly-airdrop` 的发送驱动对每个连接都接受任意证书，所以 `freedrop-proto-airdrop`
+   用它公开的无 IO 发送核心（`proto::sender`）自己跑连接：`/Discover` 时记下接收方证书，`/Ask` 和 `/Upload`
+   只接受完全相同的证书，否则失败并提示“对方证书在列出后变了”。回环测试里用一个中途换目标的转发器验证过：
+   换成另一台同名设备后发送失败，对方什么也收不到。对方真的换了证书（比如重启）时，重新浏览到它就会更新记录。
 3. **身份认证：做不到，作为明示的例外。** 只在用户主动打开“所有人（10 分钟）”时接收；发送需要用户在雷达上亲手选设备。
    外部设备一律 `Stranger`，不自动接受，不参与剪贴板、配对、组同步（`EXTERNAL-PROTOCOLS.md` 第 7 节）。
    确认框和记录里注明“通过 AirDrop，对方身份未经验证”。
@@ -269,10 +357,11 @@ AirDrop“所有人”模式按协议设计做不到“确认身份”，所以�
 |------|------|------|
 | `crates/freedrop-core/src/external.rs`、`node/ext.rs` | 外部协议接口、模型和宿主侧（`EXTERNAL-PROTOCOLS.md`） | 已实现，有假适配器测试 |
 | `crates/freedrop-radio-link/` | `radio_link` v3 的 Rust 编解码和管道客户端，带假网卡测试 | 已实现，未接真网卡 |
-| `crates/freedrop-proto-airdrop/` | AirDrop 适配器：接收用 `owly-airdrop` 的无 IO 协议核心、自己的连接循环，写盘走宿主的 `IncomingSink`；发送用 `owly-airdrop` 的发送驱动；`awdl0` 上的 mDNS 注册和浏览 | 已实现，回环测试通过（节点 ↔ owly 的收发两端）；目标绑定待做；未上真机 |
-| `crates/freedrop-airdropd/` | 服务：网卡目录、接管/归还、`owly-awdl` 节点、Wintun / `owly-radio`、控制管道 | 待做 |
-| `radios/` | 网卡后端和寄存器代理的源码，固定到上游提交，各带 `LICENSE`；单独用 CMake + MSVC + WDK 构建，不进 Cargo 工作区 | 待做 |
-| `installer/airdrop/` | AirDrop 组件安装包、还原脚本、卸载脚本 | 待做 |
+| `crates/freedrop-proto-airdrop/` | AirDrop 适配器：接收用 `owly-airdrop` 的无 IO 协议核心、自己的连接循环，写盘走宿主的 `IncomingSink`；发送用 `owly-airdrop` 的发送驱动；`awdl0` 上的 mDNS 注册和浏览；Windows 上经控制管道按需向服务申请 `awdl0`（4.2），`awdl0` 起落时跟着开关接收和浏览 | 已实现，含目标绑定；回环测试通过（节点 ↔ owly 的收发两端、中途换设备）；和真实控制服务器（假网卡）的联调测试通过：按需接管、释放、关开关立刻还卡、接管失败不自动重试、后连上的客户端、服务没装时的原因；未上真机 |
+| `crates/freedrop-airdrop-ctl/` | 控制协议的类型和客户端连接（Windows 命名管道 / Linux Unix 套接字） | 已实现 |
+| `crates/freedrop-airdropd/` | Windows 服务：网卡目录（和寄存器代理 INF 由测试保持一致）、租约和 90 秒空闲归还、控制管道（JSON Lines，ACL 限本机交互用户，拒绝远程）、接管前记下原厂驱动和备份 Wi‑Fi 配置、归还（原厂 INF 重绑，失败就删设备重扫）、启动时归还上次遗留的接管、睡眠前归还；网卡进程放进 Job 对象、只连自己子进程开的管道、停时先发 `quit`；`owly-awdl` 节点跑在 `radio_link` 和 `awdl0`（Wintun）之间；`awdl0` 出口过滤主机自己的组播（LLMNR、SSDP、MLD、带计算机名的 mDNS），AWDL 主机名用随机地址不用计算机名 | 已实现。测试 17 个（Windows 和 Linux）：租约、空闲归还、遗留接管、网卡进程崩溃、控制管道会话、两个 AWDL 节点经 `radio_link` 互相发现并收发 IPv6 包、出口过滤。真机上只跑过只读的 `freedrop-airdropd devices`（开发机：认出 WCN7850 并拒绝）；接管、Wintun、网卡进程都**没有在真卡上跑过** |
+| `radios/` | 网卡程序（GPL-2.0）：`manifest.json` 固定 nekodrop 的提交，`build.ps1` 克隆该提交、跑它自己的取依赖和构建脚本、改名为 `freedrop-radio-*.exe`，收集固件、许可证和 `SOURCES.txt`（GPL-2.0 第 3 条的源码位置）。寄存器代理 DLL（MIT）同样从这里构建 | CI 的 `stage` 任务（手动触发，或提交说明带 `[radios]`）已跑通：6 个网卡程序、寄存器代理、固件、许可证、两个驱动包的 `.cat`（未签名）、`wintun.dll` 和安装脚本，共 74 个文件，作为构建产物 `freedrop-airdrop-stage` 保留 14 天 |
+| `installer/airdrop/` | `install.ps1`（检测网卡→复制→本机证书签名并删私钥→驱动进驱动库不绑定→服务→防火墙，失败整体回滚）、`uninstall.ps1`、`restore.ps1` + `restore.cmd`（第 7 节）、`stage.ps1`（拼装安装来源）、两个 INF（寄存器代理、WinUSB，Provider 都是 `FreeDrop`）。都支持 `-DryRun` | 在开发机上只跑过 `-DryRun`（不需要管理员，不写任何东西）；CI 跑 PSScriptAnalyzer 和三个脚本的 `-DryRun`。外层 MSI 包装还没做；证书一步等用户决定（6.3） |
 
 ## 11. 出处登记
 
@@ -280,8 +369,12 @@ AirDrop“所有人”模式按协议设计做不到“确认身份”，所以�
 
 - `licenses/winawdl-MIT.txt`：寄存器代理驱动、`radio_link.h`（Rust 重写所依据的协议定义）。
 - `licenses/owly-MIT.txt`：`owly-awdl`、`owly-airdrop`、`owly-radio`（crate 依赖，固定到 git 提交）。
-- `licenses/nekodrop-GPL-2.0.txt`、`licenses/devourer-GPL-2.0.txt`、`licenses/itlwm-GPL-2.0.txt`、`licenses/mt76-ISC.txt` 等：随网卡后端，每个后端写明上游仓库和提交号。
-- `licenses/wintun.txt`；固件各自的再分发许可。
+- 网卡程序（GPL-2.0-only）不进主程序，也不进 `licenses/`：`radios/LICENSE` 是 GPL-2.0 全文，`radios/build.ps1` 把它和上游取来的固件许可证
+  （`LICENCE.iwlwifi_firmware`、`LICENCE.mediatek`、`LICENCE.rtlwifi_firmware.txt`、`LICENSE.mt76` 等）一起放进安装目录的
+  `radios\licenses\`，并写 `radios\SOURCES.txt`：上游仓库、提交号、每个程序由哪个脚本构建。上游（nekodrop）再从它的
+  `scripts/fetch-deps.ps1` 固定 winawdl、devourer、ForbiddenItlwm 和 linux-firmware 的提交。
+- 寄存器代理 INF 和 WinUSB INF 是按 nekodrop 的 MIT INF 改写的（`NOTICE`）。
+- `wintun.dll`：WireGuard LLC 的预编译版本，按其 Prebuilt Binaries License 原样随附；Rust 侧的 `wintun` crate 是 MIT。
 - seemoo-lab/opendrop、seemoo-lab/owl：只参考协议，`NOTICE` 里列为参考，不附代码。
 
 ## 12. 分期与需要用户配合的事
