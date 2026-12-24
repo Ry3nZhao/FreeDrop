@@ -1793,6 +1793,7 @@ dependencies = [
  "data-encoding",
  "flate2",
  "freedrop-core",
+ "freedrop-link",
  "freedrop-net",
  "futures-util",
  "getrandom 0.4.3",
@@ -1819,6 +1820,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
+ "windows",
  "x509-parser",
  "zeroize",
 ]

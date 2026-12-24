@@ -72,7 +72,7 @@ struct Global {
         global = true,
         value_name = "PROTOCOL",
         value_delimiter = ',',
-        value_parser = ["localsend", "quickshare", "xiaomi"]
+        value_parser = ["localsend", "quickshare", "oppo", "xiaomi"]
     )]
     with: Vec<String>,
     /// More log output on stderr (-v info, -vv debug, -vvv trace).

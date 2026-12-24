@@ -13,7 +13,14 @@ workspace = true
 default = ["localsend", "quickshare", "mta", "xiaomi"]
 localsend = []
 quickshare = ["dep:freedrop-net"]
-mta = ["localsend", "dep:flate2", "dep:crc32fast", "dep:tokio-tungstenite"]
+mta = [
+    "localsend",
+    "dep:flate2",
+    "dep:crc32fast",
+    "dep:tokio-tungstenite",
+    "dep:windows",
+    "dep:freedrop-link",
+]
 xiaomi = ["dep:x509-parser", "dep:rustls-native-certs", "dep:kcp", "dep:freedrop-net"]
 
 [dependencies]
@@ -53,6 +60,21 @@ tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 x509-parser = { version = "0.18", features = ["verify"], optional = true }
 zeroize = "1"
+
+# The MTA radio on Windows.
+[target.'cfg(windows)'.dependencies]
+freedrop-link = { path = "../freedrop-link", optional = true }
+windows = { version = "0.62", optional = true, features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Devices_WiFi",
+    "Foundation",
+    "Foundation_Collections",
+    "Security_Credentials",
+    "Storage_Streams",
+] }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }

@@ -210,7 +210,7 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
 - **范围：** 只做同账号的文件互传。HyperClix 里的投屏、通话、相机、剪贴板都不做。
 - **不登录的路线：** 小米手机也是互传联盟成员，可以走 6.4 的 MTA（D 级，无需账号）。所以“登录小米账号”是可选的增强，不登录也能和小米手机互传。
 
-### 6.4 互传联盟 MTA：OPPO / 一加 / realme（及 vivo、小米等成员）（**协议层已实现，缺平台无线层**）
+### 6.4 互传联盟 MTA：OPPO / 一加 / realme（及 vivo、小米等成员）（**协议层和 Windows 无线层已实现，未经真机验证**）
 
 依据：`kmod-midori/CatShare`（MIT，提交 `034a52b`，Android 上的 MTA 实现），代码在 `crates/freedrop-interop/src/mta/`；
 `est/mtapy`（GPL-3.0）只作对照阅读。
@@ -237,13 +237,26 @@ FreeDrop 自己的通道是“双向加密 + 双向认证 + 钉住身份”（`d
   - HTTPS 证书每次新造，无从校验；FreeDrop 接收时把下载钉到 WSS 时看到的同一张证书。
   - 所以是 **D 级**：界面提示“对方身份未经验证”，每次来件都要确认。
 - **一次一件：** 正在接收时，第二个发送方的请求会被忽略；隐藏（不是“所有人可见”）时不广播，写进来的请求也忽略。
-- **平台无线层（`mta::Radio`，未做）：**
-  - BLE 广播、GATT 服务端、GATT 客户端，以及 Wi-Fi Direct 建组和入组，按平台实现。
-  - Windows：WinRT 的 `GattServiceProvider` 和 `GattDeviceService`；建组用 `WiFiDirectAdvertisementPublisher` 的传统模式（`freedrop-link` 已有）；
-    入组即连接手机的 `DIRECT-xx` 热点。入组期间电脑会离开原来的 Wi-Fi，除非网卡支持并发。
-  - Linux：BlueZ GATT 和 `wpa_supplicant` P2P，暂不做。
-  - 没有无线层时，模块在设置里显示为“不可用”。
+- **平台无线层（`mta::Radio`）：**
+  - 与平台无关的部分在 `mta/radio.rs`，有单元测试：
+    - 广播按 Android 的排法拆成数据段（服务 UUID 和标志段放广播包，名字段放扫描响应），各 31 字节；
+    - 扫描时按蓝牙地址把广播包和扫描响应拼回一台手机（`Sightings`）；
+    - GATT 长写按偏移拼回（`Reassembly`），拼出一个完整 JSON 才算一次写入；
+    - 组主地址：Android 组主固定在 `.1`（通常 `192.168.49.1`）。
+
+    `tests/mta.rs` 的模拟无线层也走这些代码：广播拆成两段再拼回，GATT 写按 20 字节分片再拼回。
+  - **Windows（`mta/winrt.rs`，只编译、未实际运行）：**
+    - 扫描：`BluetoothLEAdvertisementWatcher` 主动扫描（名字在扫描响应里）；
+    - GATT 客户端：按地址直连、不配对，读 `9954`、写 `9953`；长读长写由 Windows 自己做；
+    - GATT 服务端：`GattServiceProvider` 提供 `9955` 服务，可连接地广播；读请求按偏移回应，写请求经 `Reassembly` 拼完整后交给协议层；
+    - 广播：Windows 的 `BluetoothLEAdvertisementPublisher` **不能发扫描响应**，所以 MTA 广播拆成两条普通广播发出（服务 UUID + 标志段一条，名字段一条）。手机能否把两条拼起来要真机确认；CatShare 是从同一个扫描结果里读两段的，很可能拼不上，所以设置里 MTA 在 Windows 上显示“部分可用”并写明原因。**电脑发给手机不受影响**（手机广播、电脑扫描、电脑建组）；
+    - 建组（电脑发送）：沿用 `freedrop-link` 的传统模式 Wi-Fi Direct 组，组名 `DIRECT-xy-FreeDrop`、16 位密码；频段由 Windows 决定（`prefer_5ghz` 忽略）；MAC 填占位 `02:00:00:00:00:00`；
+    - 入组（电脑接收）：`WiFiAdapter` 扫描找到手机的 `DIRECT-` 网络，用密码连接（`WiFiReconnectionKind::Manual`），在新出现的地址里优先取 `192.168.49.x`，组主取 `.1`；结束时 `Disconnect()`，Windows 自己回到原来的网络。**入组期间电脑离开原来的 Wi-Fi**，除非网卡支持并发；Windows 会为这个网络留下一个 WLAN 配置文件；`WiFiAdapter::RequestAccessAsync` 需要系统的位置权限，没开时报错说明。
+  - Linux：BlueZ GATT 和 `wpa_supplicant` P2P，暂不做；没有无线层时模块在设置里显示为“不可用”。
+  - CLI：`--with oppo`（仅 Windows 有无线层）。
 - **待真机确认：** OPPO/vivo/小米原生互传的细节以 CatShare 为准，CatShare 自己说和这些手机互通，FreeDrop 尚未实测：
+  - Windows 拆成两条的广播手机是否认；手机是否接受 Windows 传统模式组和占位 MAC；
+  - 手机的 GATT 写是否超过默认 MTU（Windows 服务端按偏移拼）；
   - 广播里的品牌号；
   - 原生手机对 `catShareText` 的处理；
   - 原生手机发来的 ZIP 是否带子目录。
@@ -345,9 +358,9 @@ Android 列的理由：这些协议在对应品牌的手机上都是系统自带
 | LocalSend 私钥在 Windows 上用 DPAPI 包裹 | 未做，现在是数据目录里的普通文件（其他平台 `0600` 也未做） |
 | LocalSend 发送时输入对方 PIN | 未做 |
 | 互传联盟 MTA 协议层 | 已实现（第 6.4 节）。回环测试用模拟的无线层：双向、文件夹展开、文字、拒绝、隐藏、接收方取消后清理、空口上看不到组密码；ZIP 读写与 Python `zipfile`、`unzip` 互认。原生手机未测 |
-| 互传联盟 MTA 平台无线层（`mta::Radio`） | 未做。Windows 需要 WinRT GATT 服务端/客户端和 Wi-Fi Direct；没有它时设置里显示“不可用” |
+| 互传联盟 MTA 平台无线层（`mta::Radio`） | Windows 已写（`mta/winrt.rs`，第 6.4 节），只编译未运行，未在开发机上建组或连网；平台无关部分（广播拆段与拼回、GATT 长写拼回）有单元测试，模拟无线层也走这些代码。Windows 发不了扫描响应，设置里显示“部分可用”。Linux、安卓未做 |
 | 小米 Lyra 账号 | 已实现（第 6.3 节）：扫码登录、设备证书、对端证书校验、退出删除；设置页登录界面。只对本地模拟服务器测过 |
 | 小米 Lyra 传输 | “所有人可见”模式已接进适配器（发现、广播、监听、收发），本机测过（移植自 anDrop）；账号握手、KCP、帧定义已写。未做：账号模式接进会话；真机测试 |
 | 华为分享 | 只有设计（第 6.5 节） |
 | Node 宿主侧、来件提示和协议标记 | AirDrop 会话已做（`EXTERNAL-PROTOCOLS.md` 第 12 节） |
-| 应用接线（开关） | 已做。`freedrop_interop::switch::Switchable` 包住每个适配器：关着时报 `Off`，在设置里打开或关闭时当场建起或停掉真正的适配器，不用重启节点；关掉时它找到的设备一并报丢失。`standard_modules` 建出 LocalSend 和 Quick Share 两个开关；桌面端另加 AirDrop 的开关（`freedrop-proto-airdrop`，没有 awdl0 接口时显示为不可用及原因）。桌面端：`ui.json` 的 `protocols`（`ProtocolId → bool`，缺省为关），设置页“其他互传应用”一节每个协议一个开关和状态行（来自 `get_protocols` 和 `protocols_changed`），雷达页在屏且窗口可见时 `set_browsing(true)`。CLI：`--with localsend,quickshare,xiaomi`，`devices`、`send`、`send-text` 期间浏览，发送方打印比对码；设备列表在外部设备后注明“via 协议”，不核实身份的再注明“(identity not checked)”。`standard_modules` 另建 MTA（无射频，显示不可用）和小米互传两个开关。安卓端暂不接（`android.rs` 起节点时不带外部协议） |
+| 应用接线（开关） | 已做。`freedrop_interop::switch::Switchable` 包住每个适配器：关着时报 `Off`，在设置里打开或关闭时当场建起或停掉真正的适配器，不用重启节点；关掉时它找到的设备一并报丢失。`standard_modules` 建出 LocalSend 和 Quick Share 两个开关；桌面端另加 AirDrop 的开关（`freedrop-proto-airdrop`，没有 awdl0 接口时显示为不可用及原因）。桌面端：`ui.json` 的 `protocols`（`ProtocolId → bool`，缺省为关），设置页“其他互传应用”一节每个协议一个开关和状态行（来自 `get_protocols` 和 `protocols_changed`），雷达页在屏且窗口可见时 `set_browsing(true)`。CLI：`--with localsend,quickshare,oppo,xiaomi`，`devices`、`send`、`send-text` 期间浏览，发送方打印比对码；设备列表在外部设备后注明“via 协议”，不核实身份的再注明“(identity not checked)”。`standard_modules` 另建 MTA（Windows 上带 WinRT 无线层，其他平台显示不可用）和小米互传两个开关。安卓端暂不接（`android.rs` 起节点时不带外部协议） |

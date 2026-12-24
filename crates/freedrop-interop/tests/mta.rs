@@ -2,6 +2,11 @@
 //! Bluetooth LE and Wi-Fi Direct: the advert, the GATT exchange with its
 //! encrypted group credentials, joining the group, the WebSocket and the
 //! ZIP download all run as they would between a phone and a computer.
+//!
+//! The simulated air carries what the platform radios carry: the advert as
+//! raw data sections, sent as an advertisement and a scan response and put
+//! back together by [`radio::Sightings`], and GATT writes in 20-byte pieces
+//! put back together by [`radio::Reassembly`].
 
 #![cfg(feature = "mta")]
 
@@ -16,20 +21,43 @@ use std::time::Duration;
 use async_trait::async_trait;
 use common::*;
 use freedrop_interop::host::{ChannelHost, HostEvent};
+use freedrop_interop::mta::radio::{self, Reassembly, Sightings};
 use freedrop_interop::mta::wire::{Advert, PLACEHOLDER_MAC};
 use freedrop_interop::mta::{Group, Mta, MtaConfig, Radio, Sighting, StatusFn, WriteFn};
 use freedrop_interop::{
     DeviceKind, Error, ExternalPeer, ExternalProtocol, ModuleContext, PeerAuth, Presence,
-    ProtocolId, Result, SendOutcome,
+    ProtocolId, ProtocolState, Result, SendOutcome,
 };
 use tokio::sync::mpsc;
 
 // ---------------------------------------------------------- simulated air
 
 struct Advertiser {
-    advert: Advert,
+    /// The advert as the platform puts it on air.
+    sections: Vec<(u8, Vec<u8>)>,
     status: StatusFn,
     writes: mpsc::UnboundedSender<Vec<u8>>,
+    reassembly: Arc<Mutex<Reassembly>>,
+}
+
+/// A GATT write's piece size with the smallest MTU.
+const PIECE: usize = 20;
+
+/// What a scanner makes of `sections` from `handle`: the advertisement
+/// alone is not enough, the scan response completes it.
+fn on_air(handle: &str, sections: &[(u8, Vec<u8>)]) -> Sighting {
+    let address = radio::address_of(handle).expect("handles are Bluetooth addresses");
+    let mut sightings = Sightings::default();
+    let now = std::time::Instant::now();
+    let first = radio::read_sections(&sections[..2]);
+    assert!(sightings.heard(address, first, now).is_none());
+    let advert = sightings
+        .heard(address, radio::read_sections(&sections[2..]), now)
+        .expect("advertisement and scan response make an advert");
+    Sighting {
+        handle: handle.to_owned(),
+        advert,
+    }
 }
 
 #[derive(Default)]
@@ -44,6 +72,7 @@ struct Air {
 struct FakeRadio {
     air: Arc<Air>,
     handle: String,
+    limits: Option<&'static str>,
 }
 
 struct Lease {
@@ -67,20 +96,19 @@ impl Radio for FakeRadio {
     ) -> Result<()> {
         match advert {
             Some(advert) => {
+                let sections = radio::advert_sections(&advert);
                 for (handle, scanner) in self.air.scanners.lock().unwrap().iter() {
                     if *handle != self.handle {
-                        let _ = scanner.send(Sighting {
-                            handle: self.handle.clone(),
-                            advert: advert.clone(),
-                        });
+                        let _ = scanner.send(on_air(&self.handle, &sections));
                     }
                 }
                 self.air.advertisers.lock().unwrap().insert(
                     self.handle.clone(),
                     Advertiser {
-                        advert,
+                        sections,
                         status,
                         writes,
+                        reassembly: Arc::default(),
                     },
                 );
             }
@@ -96,10 +124,7 @@ impl Radio for FakeRadio {
             Some(tx) => {
                 for (handle, a) in self.air.advertisers.lock().unwrap().iter() {
                     if *handle != self.handle {
-                        let _ = tx.send(Sighting {
-                            handle: handle.clone(),
-                            advert: a.advert.clone(),
-                        });
+                        let _ = tx.send(on_air(handle, &a.sections));
                     }
                 }
                 self.air
@@ -116,17 +141,27 @@ impl Radio for FakeRadio {
     }
 
     async fn exchange(&self, handle: &str, write: WriteFn) -> Result<()> {
-        let (status, writes) = {
+        let (status, writes, reassembly) = {
             let advertisers = self.air.advertisers.lock().unwrap();
             let a = advertisers
                 .get(handle)
                 .ok_or_else(|| Error::Protocol("nobody answers at that address".into()))?;
-            ((a.status)(), a.writes.clone())
+            ((a.status)(), a.writes.clone(), a.reassembly.clone())
         };
         let bytes = write(&status)?;
         self.air.overheard.lock().unwrap().push(bytes.clone());
+        let mut whole = None;
+        for (i, piece) in bytes.chunks(PIECE).enumerate() {
+            whole = reassembly
+                .lock()
+                .unwrap()
+                .write(&self.handle, i * PIECE, piece)
+                .map_err(|_| Error::Protocol("GATT write refused".into()))?;
+        }
+        let whole = whole.ok_or_else(|| Error::Protocol("GATT write incomplete".into()))?;
+        assert_eq!(whole, bytes);
         writes
-            .send(bytes)
+            .send(whole)
             .map_err(|_| Error::Protocol("GATT server gone".into()))
     }
 
@@ -170,6 +205,10 @@ impl Radio for FakeRadio {
             lease: Box::new(()),
         })
     }
+
+    fn limits(&self) -> Option<&'static str> {
+        self.limits
+    }
 }
 
 fn rand_label() -> String {
@@ -196,7 +235,8 @@ async fn device(air: &Arc<Air>, name: &str) -> Device {
     let downloads = dir.path().join("downloads");
     let radio = Arc::new(FakeRadio {
         air: air.clone(),
-        handle: format!("AA:BB:CC:00:00:{:02X}", name.len()),
+        handle: radio::handle_of(0xaabb_cc00_0000 + name.len() as u64),
+        limits: None,
     });
     let module = Mta::new(
         ModuleContext {
@@ -416,4 +456,35 @@ async fn without_a_radio_it_is_unavailable() {
     let (host, _events) = ChannelHost::new(dir.path());
     let err = module.start(Arc::new(host)).await.unwrap_err();
     assert!(err.to_string().contains("Wi-Fi Direct"), "{err}");
+}
+
+#[tokio::test]
+async fn a_radio_with_limits_is_partly_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let radio = Arc::new(FakeRadio {
+        air: Arc::default(),
+        handle: radio::handle_of(1),
+        limits: Some("cannot send a scan response"),
+    });
+    let module = Mta::new(
+        ModuleContext {
+            device_name: "Desk".into(),
+            device_kind: DeviceKind::Windows,
+            state_dir: dir.path().to_path_buf(),
+        },
+        MtaConfig::default(),
+        Some(radio),
+    );
+    let (host, mut events) = ChannelHost::new(dir.path());
+    module.start(Arc::new(host)).await.unwrap();
+    loop {
+        if let Some(HostEvent::State { state, .. }) = events.recv().await {
+            assert!(
+                matches!(&state, ProtocolState::Degraded { reason } if reason.contains("scan response")),
+                "{state:?}"
+            );
+            break;
+        }
+    }
+    module.shutdown().await;
 }

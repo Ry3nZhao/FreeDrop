@@ -205,7 +205,7 @@ const en: typeof zh = {
     desc: {
       airdrop: 'Needs the FreeDrop AirDrop component and a supported Wi-Fi card. Everyone mode only; the sender\'s identity is not verified.',
       localsend: 'Phones and computers with the LocalSend app. Encrypted; a device is recognised by its certificate from the first transfer on.',
-      oppo: 'OPPO, vivo, Xiaomi, OnePlus, realme and other phones of the Mutual Transfer Alliance, no app needed. Needs Bluetooth and Wi-Fi Direct; not available on computers yet. The sender\'s identity is not verified.',
+      oppo: 'OPPO, vivo, Xiaomi, OnePlus, realme and other phones of the Mutual Transfer Alliance, no app needed. Experimental, not yet tried with real phones. Windows only: needs Bluetooth LE and Wi-Fi Direct, and while a phone sends to this computer it leaves its usual Wi-Fi. The other side\'s identity is not verified.',
       xiaomi: 'Files with Xiaomi phones on the same network, over Xiaomi\'s own protocol. For now only phones set to be visible to everyone: the connection is encrypted but cannot confirm which phone is on the other end, so use it on networks you trust. Signing in prepares same-account sharing, where both sides prove who they are with device certificates Xiaomi issues (still being built); signing in contacts Xiaomi\'s account servers, afterwards the account stays on this computer.',
       quickshare: 'Android phones (Quick Share). Encrypted, but who is sending is only proven by comparing the 4-digit code on both screens. Sends only reach a phone that has Quick Share open.',
     },

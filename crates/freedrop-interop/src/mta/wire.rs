@@ -32,7 +32,9 @@ pub const SERVICE_UUID: &str = "00009955-0000-1000-8000-00805f9b34fb";
 pub const CHAR_STATUS_UUID: &str = "00009954-0000-1000-8000-00805f9b34fb";
 /// Written: the sender's [`P2pInfo`].
 pub const CHAR_P2P_UUID: &str = "00009953-0000-1000-8000-00805f9b34fb";
-/// 16-bit service data UUID whose 6-byte value carries capability flags.
+/// 16-bit service data UUID whose 6-byte value carries capability flags,
+/// as advertised with 5 GHz support and no brand. The UUID itself carries
+/// both: `0000<5 GHz><brand>-…`, see [`Advert::flags_uuid`].
 pub const FLAGS_DATA_UUID: &str = "000001ff-0000-1000-8000-00805f9b34fb";
 /// 16-bit service data UUID whose 27-byte value carries the name.
 pub const NAME_DATA_UUID: &str = "0000ffff-0000-1000-8000-00805f9b34fb";
@@ -235,7 +237,17 @@ impl Advert {
 
     /// The two service data entries to advertise: flags (advertising data)
     /// and name (scan response).
-    pub fn service_data(&self) -> [(&'static str, Vec<u8>); 2] {
+    /// The flags entry's UUID: `0000`, then 5 GHz support and the brand
+    /// code (`ff` for none) as two hex bytes, on the Bluetooth base.
+    pub fn flags_uuid(&self) -> String {
+        format!(
+            "0000{:02x}{:02x}-0000-1000-8000-00805f9b34fb",
+            u8::from(self.supports_5ghz),
+            self.brand.unwrap_or(0xff)
+        )
+    }
+
+    pub fn service_data(&self) -> [(String, Vec<u8>); 2] {
         let id = u16::from_str_radix(&self.sender_id, 16)
             .unwrap_or(0)
             .to_be_bytes();
@@ -246,7 +258,10 @@ impl Advert {
         let name = short_name(&self.name);
         named[10..10 + name.len()].copy_from_slice(&name);
         named[26] = 1;
-        [(FLAGS_DATA_UUID, flags), (NAME_DATA_UUID, named)]
+        [
+            (self.flags_uuid(), flags),
+            (NAME_DATA_UUID.to_owned(), named),
+        ]
     }
 }
 
@@ -565,8 +580,18 @@ mod tests {
             supports_5ghz: false,
         };
         let data = advert.service_data();
-        let parsed = Advert::parse(data.iter().map(|(u, d)| (*u, d.as_slice()))).unwrap();
+        let parsed = Advert::parse(data.iter().map(|(u, d)| (u.as_str(), d.as_slice()))).unwrap();
         assert_eq!(parsed.sender_id, "0a1b");
+        assert!(!parsed.supports_5ghz);
+        assert_eq!(parsed.brand, None);
+        let realme = Advert {
+            brand: Some(11),
+            supports_5ghz: true,
+            ..advert.clone()
+        };
+        let data = realme.service_data();
+        let parsed = Advert::parse(data.iter().map(|(u, d)| (u.as_str(), d.as_slice()))).unwrap();
+        assert_eq!((parsed.brand, parsed.supports_5ghz), (Some(11), true));
         assert!(parsed.name.ends_with('…'));
         assert!(parsed.name.starts_with("小米 14 Ultra"));
         let flags = [("0000010b-0000-1000-8000-00805f9b34fb", &[0u8; 6][..])];

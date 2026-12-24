@@ -12,7 +12,10 @@
 //! HTTPS certificate is made up per transfer, so anyone in range could be
 //! the other side. The UI says so, and every offer needs confirmation.
 
+pub mod radio;
 pub mod session;
+#[cfg(windows)]
+pub mod winrt;
 pub mod wire;
 pub mod zip;
 
@@ -91,6 +94,10 @@ pub trait Radio: Send + Sync {
     async fn open_group(&self, prefer_5ghz: bool) -> Result<Group>;
     /// Join a phone's group (we receive).
     async fn join_group(&self, ssid: &str, psk: &str) -> Result<Group>;
+    /// What this radio cannot do that MTA expects, for the status line.
+    fn limits(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -239,13 +246,22 @@ impl ExternalProtocol for Mta {
             tokio::spawn(write_loop(shared.clone(), rx)),
             tokio::spawn(expire_loop(shared.clone())),
         ];
+        let limits = shared.radio.limits();
         *running = Some(Running {
             shared,
             writes,
             tasks,
             scan: None,
         });
-        host.state(ProtocolId::Oppo, ProtocolState::Ready);
+        host.state(
+            ProtocolId::Oppo,
+            match limits {
+                Some(reason) => ProtocolState::Degraded {
+                    reason: reason.into(),
+                },
+                None => ProtocolState::Ready,
+            },
+        );
         Ok(())
     }
 

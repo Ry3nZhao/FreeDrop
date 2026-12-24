@@ -216,8 +216,8 @@ pub fn standard_modules(
             }),
         ),
     ];
-    // MTA needs a Bluetooth LE and Wi-Fi Direct radio, which no platform
-    // supplies yet: it shows as unavailable until one does.
+    // MTA needs a Bluetooth LE and Wi-Fi Direct radio, which only Windows
+    // has so far: elsewhere it shows as unavailable.
     #[cfg(feature = "mta")]
     {
         let mta = ctx(ProtocolId::Oppo);
@@ -225,10 +225,15 @@ pub fn standard_modules(
             ProtocolId::Oppo,
             enabled(ProtocolId::Oppo),
             Box::new(move || {
+                #[cfg(windows)]
+                let radio: Option<Arc<dyn crate::mta::Radio>> =
+                    Some(Arc::new(crate::mta::winrt::WinRadio::new()));
+                #[cfg(not(windows))]
+                let radio = None;
                 Arc::new(crate::mta::Mta::new(
                     mta.clone(),
                     crate::mta::MtaConfig::default(),
-                    None,
+                    radio,
                 ))
             }),
         ));
