@@ -4,13 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::{Inner, clip, pair, sync, transfer};
 use crate::backend::{BiStream, ConnectOptions, Connection, PeerAddr};
 use crate::beacon;
 use crate::id::{DeviceId, PublicKey};
 use crate::intro;
+use crate::link::LinkSecret;
 use crate::proto::{self, ErrorMsg, Hello, Message, close, errcode, kind};
 use crate::{Error, Result};
 
@@ -21,6 +22,14 @@ const LINGER: Duration = Duration::from_secs(3);
 /// Upper bound for asking a device how to reach it. Side channels are slow:
 /// a Bluetooth LE connection alone can take several seconds.
 const INTRODUCTION_TIMEOUT: Duration = Duration::from_secs(15);
+/// Why a device from before protocol version 2 is not reached over a side
+/// channel. Shown to the user as the reason a send failed.
+/// The UI recognises it by "older FreeDrop" and shows its own translation.
+pub(crate) const LEGACY_REFUSED: &str = concat!(
+    "this device runs an older FreeDrop (1.1 or earlier), ",
+    "whose Bluetooth introduction is not encrypted, so it was refused. ",
+    "Update FreeDrop on that device, or allow older devices in the settings"
+);
 
 /// One way to reach a device.
 #[derive(Clone, Debug)]
@@ -32,6 +41,8 @@ pub(crate) struct Route {
     /// What knocks are made from: the group secret that recognised the
     /// device and the nonce of its beacon.
     pub knock: Option<([u8; 32], [u8; beacon::NONCE_LEN])>,
+    /// Highest protocol version the device announced.
+    pub proto: u16,
 }
 
 impl Route {
@@ -42,7 +53,43 @@ impl Route {
         let server = self.expected.as_ref()?;
         Some(beacon::make_knock(secret, server, nonce).to_vec())
     }
+
+    /// Build an introduction request. To a device that announced protocol
+    /// version 2 or later: sealed to `secret`, with a knock bound to it.
+    /// To an older one: the request it understands, a plain knock and no
+    /// sealing key (it would not verify a bound knock).
+    pub(crate) fn intro_request(
+        &self,
+        secret: &LinkSecret,
+        link: Option<intro::LinkOffer>,
+    ) -> intro::Request {
+        if self.proto < SEALED_INTRO_VERSION {
+            return intro::Request {
+                knock: self.fresh_knock(),
+                link,
+                seal: None,
+            };
+        }
+        let mut request = intro::Request {
+            knock: None,
+            link,
+            seal: Some(secret.public()),
+        };
+        if let (Some((group_secret, nonce)), Some(server), Some(binding)) = (
+            self.knock.as_ref(),
+            self.expected.as_ref(),
+            request.binding(),
+        ) {
+            request.knock =
+                Some(beacon::make_bound_knock(group_secret, server, nonce, &binding).to_vec());
+        }
+        request
+    }
 }
+
+/// First protocol version whose side channel introductions are sealed and
+/// signed ([`intro::open_response`]).
+pub(crate) const SEALED_INTRO_VERSION: u16 = 2;
 
 /// An established connection after the `Hello` exchange.
 pub(crate) struct Session {
@@ -149,23 +196,66 @@ impl Inner {
         })
     }
 
+    /// May we introduce ourselves to the device behind `route` at all? Not
+    /// to devices from before protocol version 2 if the user said so.
+    pub(crate) fn check_legacy(&self, route: &Route) -> Result<()> {
+        if route.proto < SEALED_INTRO_VERSION && !self.lock().settings.allow_legacy_peers {
+            return Err(Error::Protocol(LEGACY_REFUSED.into()));
+        }
+        Ok(())
+    }
+
+    /// Read the answer to an introduction request made with `secret`.
+    ///
+    /// A device that announced protocol version 2 or later must answer
+    /// sealed and signed by the device the route expects; a plain answer
+    /// from it means someone in between stripped the protection. Plain
+    /// answers from older devices are accepted unless the user turned
+    /// [`crate::Settings::allow_legacy_peers`] off. A plain refusal carries
+    /// nothing and is always taken as one.
+    pub(crate) fn open_introduction(
+        &self,
+        route: &Route,
+        bytes: &[u8],
+        secret: &LinkSecret,
+    ) -> Result<intro::Response> {
+        let opened = intro::open_response(bytes, secret, route.expected.as_ref())?;
+        if opened.signer.is_none() && opened.response != intro::Response::Refused {
+            if route.proto >= SEALED_INTRO_VERSION {
+                warn!(
+                    "unsealed introduction from a device that announced protocol {}",
+                    route.proto
+                );
+                return Err(Error::Protocol(
+                    "the Bluetooth introduction was not sealed although the device supports it \
+                     (possible interference); not connecting"
+                        .into(),
+                ));
+            }
+            if !self.lock().settings.allow_legacy_peers {
+                return Err(Error::Protocol(LEGACY_REFUSED.into()));
+            }
+            debug!("plain introduction from a device older than protocol {SEALED_INTRO_VERSION}");
+        }
+        Ok(opened.response)
+    }
+
     /// Ask the device behind a route that has no dialable address how to
     /// reach it.
     async fn introduce(&self, route: &Route) -> Result<Vec<PeerAddr>> {
+        self.check_legacy(route)?;
         let mut last = Error::Transport("no transport can reach this device".into());
         for introducer in &self.backends.introducers {
             for addr in route.addrs.iter().filter(|addr| introducer.supports(addr)) {
-                let request = intro::Request {
-                    knock: route.fresh_knock(),
-                    link: None,
-                };
+                let secret = LinkSecret::new();
+                let request = route.intro_request(&secret, None);
                 let asked = tokio::time::timeout(
                     INTRODUCTION_TIMEOUT,
                     introducer.ask(addr, &request.encode()),
                 )
                 .await
                 .unwrap_or(Err(Error::Timeout));
-                match asked.and_then(|response| intro::Response::decode(&response)) {
+                match asked.and_then(|response| self.open_introduction(route, &response, &secret)) {
                     Ok(intro::Response::Reachable(addrs)) => {
                         debug!("{} introduced {addrs:?}", introducer.name());
                         return Ok(addrs.into_iter().map(PeerAddr::Quic).collect());

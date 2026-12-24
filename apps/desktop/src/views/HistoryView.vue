@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 import type { Transfer } from '../backend'
 import DeviceShape from '../components/DeviceShape.vue'
 import Icon from '../components/Icon.vue'
-import { useApp } from '../stores/app'
+import { coreReason, useApp } from '../stores/app'
 import { formatBytes, relativeTime } from '../utils/format'
 
 const app = useApp()
@@ -14,7 +14,7 @@ function summary(tr: Transfer): string {
   const label = tr.items.length > 1 ? t('history.items', tr.items.length) : first?.kind === 'text' ? first.text || first.name : first?.name ?? ''
   const parts = [label, formatBytes(tr.bytesTotal)]
   if (tr.state === 'done' && tr.resumedBytes) parts.push(t('history.resumed', { size: formatBytes(tr.resumedBytes) }))
-  if (tr.error && (tr.state === 'failed' || tr.state === 'declined')) parts.push(tr.error)
+  if (tr.error && (tr.state === 'failed' || tr.state === 'declined')) parts.push(coreReason(tr.error))
   if (tr.direction === 'receive' && tr.resumable) parts.push(t('history.partialKept'))
   return parts.join(' · ')
 }

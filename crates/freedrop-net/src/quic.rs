@@ -86,7 +86,7 @@ impl QuicTransport {
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(transport_error)?
             .with_client_cert_verifier(Arc::new(AnyDevice {
-                algorithms: provider.signature_verification_algorithms,
+                algorithms: ed25519_only(provider.signature_verification_algorithms),
             }))
             .with_cert_resolver(Arc::new(GatedResolver {
                 certified,
@@ -155,7 +155,7 @@ impl QuicTransport {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(PinnedDevice {
                 expected,
-                algorithms: self.provider.signature_verification_algorithms,
+                algorithms: ed25519_only(self.provider.signature_verification_algorithms),
             }))
             .with_client_auth_cert(
                 vec![self.certificate.clone()],
@@ -218,6 +218,30 @@ fn self_signed_certificate(key: &PrivatePkcs8KeyDer<'_>) -> Result<CertificateDe
         .self_signed(&key_pair)
         .map_err(|e| Error::Crypto(format!("cannot sign certificate: {e}")))?;
     Ok(certificate.der().clone())
+}
+
+/// The provider's verification algorithms cut down to Ed25519, the only
+/// scheme device keys use. The certificate check already insists on an
+/// Ed25519 key; this keeps the handshake signature check from even
+/// considering anything else.
+fn ed25519_only(all: WebPkiSupportedAlgorithms) -> WebPkiSupportedAlgorithms {
+    static ED25519: std::sync::OnceLock<
+        Vec<(
+            SignatureScheme,
+            &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm],
+        )>,
+    > = std::sync::OnceLock::new();
+    let mapping = ED25519.get_or_init(|| {
+        all.mapping
+            .iter()
+            .filter(|(scheme, _)| *scheme == SignatureScheme::ED25519)
+            .copied()
+            .collect()
+    });
+    WebPkiSupportedAlgorithms {
+        all: all.all,
+        mapping,
+    }
 }
 
 /// Extract the Ed25519 public key from a certificate, properly parsing the
@@ -856,5 +880,89 @@ mod tests {
             .unwrap()
             .unwrap();
         server.shutdown().await;
+    }
+
+    struct Gate(bool);
+    impl AdmissionGate for Gate {
+        fn admit(&self, _knock: Option<&[u8]>) -> bool {
+            self.0
+        }
+    }
+
+    /// A server on loopback behind `gate`, and a client.
+    fn loopback_pair(
+        server_identity: &Identity,
+        gate: bool,
+    ) -> (Arc<QuicTransport>, Arc<QuicTransport>) {
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let server = QuicTransport::bind(server_identity, loopback).unwrap();
+        server.set_gate(Arc::new(Gate(gate)));
+        let client = QuicTransport::bind(&Identity::generate(), loopback).unwrap();
+        (server, client)
+    }
+
+    /// Someone in the middle (or a device posing as another one) cannot
+    /// complete a handshake for a device ID it has no key for, and the
+    /// dialling side does not show its own certificate to it.
+    #[tokio::test]
+    async fn a_pinned_dial_refuses_any_other_device() {
+        let impostor = Identity::generate();
+        let (server, client) = loopback_pair(&impostor, true);
+        let target = PeerAddr::Quic(server.local_addr());
+        let options = ConnectOptions {
+            expected_peer: Some(Identity::generate().device_id()),
+            knock: None,
+        };
+        assert!(
+            client
+                .connect(std::slice::from_ref(&target), options)
+                .await
+                .is_err()
+        );
+        // The server never got a connection out of it, so it never saw the
+        // client's certificate either.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), server.accept())
+                .await
+                .is_err()
+        );
+        // With the right expectation the same server is fine.
+        let options = ConnectOptions {
+            expected_peer: Some(impostor.device_id()),
+            knock: None,
+        };
+        let conn = client.connect(&[target], options).await.unwrap();
+        assert_eq!(conn.peer_key(), impostor.public_key());
+        conn.close(0, "done");
+        client.shutdown().await;
+        server.shutdown().await;
+    }
+
+    /// A listener that does not admit the caller hands out no certificate,
+    /// even to a caller that would accept any.
+    #[tokio::test]
+    async fn the_gate_withholds_the_certificate() {
+        let (server, client) = loopback_pair(&Identity::generate(), false);
+        let options = ConnectOptions {
+            expected_peer: None,
+            knock: Some(vec![0x42; 24]),
+        };
+        let target = PeerAddr::Quic(server.local_addr());
+        assert!(client.connect(&[target], options).await.is_err());
+        client.shutdown().await;
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn only_ed25519_is_offered_and_verified() {
+        let provider = rustls::crypto::ring::default_provider();
+        let algorithms = ed25519_only(provider.signature_verification_algorithms);
+        assert!(
+            algorithms
+                .mapping
+                .iter()
+                .all(|(scheme, _)| *scheme == SignatureScheme::ED25519)
+        );
+        assert!(!algorithms.mapping.is_empty());
     }
 }

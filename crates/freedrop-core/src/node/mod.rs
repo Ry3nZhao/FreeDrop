@@ -162,7 +162,9 @@ struct Gate(Weak<Inner>);
 
 impl AdmissionGate for Gate {
     fn admit(&self, knock: Option<&[u8]>) -> bool {
-        self.0.upgrade().is_some_and(|inner| inner.admit(knock))
+        self.0
+            .upgrade()
+            .is_some_and(|inner| inner.admit(knock, None))
     }
 }
 
@@ -170,11 +172,10 @@ struct Introductions(Weak<Inner>);
 
 impl IntroductionHandler for Introductions {
     fn answer(&self, request: &[u8]) -> Vec<u8> {
-        let response = match self.0.upgrade() {
+        match self.0.upgrade() {
             Some(inner) => inner.introduce_self(request),
-            None => intro::Response::Refused,
-        };
-        response.encode()
+            None => intro::Response::Refused.encode(),
+        }
     }
 }
 
@@ -792,6 +793,7 @@ impl Inner {
                     addrs: entry.sighting.addrs.clone(),
                     expected: Some(*id),
                     knock: resolved.knock,
+                    proto: entry.sighting.proto,
                 })
             })
             .collect()
@@ -814,6 +816,7 @@ impl Inner {
                         addrs: entry.sighting.addrs.clone(),
                         expected,
                         knock: None,
+                        proto: entry.sighting.proto,
                     },
                 )
             })
@@ -979,11 +982,33 @@ impl Inner {
     /// Answer "how can I reach you?" (see [`intro`]). Whoever would be let
     /// in for a connection is told the endpoints; everybody else learns
     /// nothing.
-    fn introduce_self(self: &Arc<Self>, request: &[u8]) -> intro::Response {
+    ///
+    /// Askers that sent a sealing key (protocol version 2) get the answer
+    /// sealed to it and signed with our device key. A refusal always goes
+    /// out plain: signing it would show our identity to whoever asks.
+    fn introduce_self(self: &Arc<Self>, request: &[u8]) -> Vec<u8> {
         let Ok(request) = intro::Request::decode(request) else {
-            return intro::Response::Refused;
+            return intro::Response::Refused.encode();
         };
-        if !self.admit(request.knock.as_deref()) {
+        let response = self.introduction(&request);
+        match request.seal {
+            Some(key) if response != intro::Response::Refused => {
+                intro::seal_response(&response, &key, &self.identity).unwrap_or_else(|err| {
+                    warn!("cannot seal an introduction: {err}");
+                    intro::Response::Refused.encode()
+                })
+            }
+            _ => response.encode(),
+        }
+    }
+
+    fn introduction(self: &Arc<Self>, request: &intro::Request) -> intro::Response {
+        if request.seal.is_none() && !self.lock().settings.allow_legacy_peers {
+            debug!("refusing a plain introduction request (older FreeDrop)");
+            return intro::Response::Refused;
+        }
+        let binding = request.binding();
+        if !self.admit(request.knock.as_deref(), binding.as_deref()) {
             return intro::Response::Refused;
         }
         if let Some(offer) = &request.link
@@ -1004,7 +1029,11 @@ impl Inner {
         intro::Response::Reachable(addrs)
     }
 
-    fn admit(&self, knock: Option<&[u8]>) -> bool {
+    /// May the bearer of `knock` connect (or be introduced)? `binding` is
+    /// what the knock must be bound to, if anything (see
+    /// [`intro::Request::binding`]); bound and plain knocks never stand in
+    /// for each other.
+    fn admit(&self, knock: Option<&[u8]>, binding: Option<&[u8]>) -> bool {
         let now = now_unix_ms();
         let mut st = self.lock();
         if st
@@ -1025,9 +1054,19 @@ impl Inner {
                 let mut hit = None;
                 'search: for server_nonce in nonces.into_iter().flatten() {
                     for entry in group.secrets() {
-                        if let Some(client_nonce) =
-                            beacon::verify_knock(knock, &entry.secret, &self.me, &server_nonce)
-                        {
+                        let verified = match binding {
+                            None => {
+                                beacon::verify_knock(knock, &entry.secret, &self.me, &server_nonce)
+                            }
+                            Some(binding) => beacon::verify_bound_knock(
+                                knock,
+                                &entry.secret,
+                                &self.me,
+                                &server_nonce,
+                                binding,
+                            ),
+                        };
+                        if let Some(client_nonce) = verified {
                             hit = Some((server_nonce, client_nonce));
                             break 'search;
                         }

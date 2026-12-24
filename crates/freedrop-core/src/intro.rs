@@ -14,10 +14,41 @@
 //!
 //! Fields of an unknown type are skipped, so new ones can be added without a
 //! new version. A message with another version is rejected as a whole.
+//!
+//! # Sealed answers (protocol version 2)
+//!
+//! The side channel itself is neither encrypted nor authenticated. Since
+//! protocol version 2 the asker sends a one-off X25519 key along
+//! ([`Request::seal`]) and binds its knock to it
+//! ([`crate::beacon::make_bound_knock`] over [`Request::binding`]). The asked
+//! device then answers with status 2 and the whole answer sealed to that key
+//! and signed with its long-term device key:
+//!
+//! ```text
+//! response  = version(1) || 2 || responder_key(32) || nonce(12) || AEAD(inner)
+//! inner     = version(1) || status(1) || field* || signer || signature
+//! signer    = 0xF0 || 32 || Ed25519 public key of the answering device
+//! signature = 0xF1 || 64 || Ed25519 over "freedrop/intro/v2/answer"
+//!                          || asker_key || responder_key || inner-up-to-the-signature
+//! key       = HKDF-SHA-256(X25519, salt "freedrop intro v2", info asker_key || responder_key)
+//! AEAD      = ChaCha20-Poly1305, aad = asker_key || responder_key
+//! ```
+//!
+//! A passive listener learns nothing (not even who answered); an active one
+//! can neither read, change nor forge an answer for a device whose ID the
+//! asker expects ([`open_response`]). The asker's key is fresh for every
+//! request, so old answers cannot be replayed either.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+
 use crate::backend::MAX_INTRODUCTION_LEN;
+use crate::id::{DeviceId, PublicKey};
+use crate::identity::{Identity, verify};
+use crate::link::{KEY_LEN, LinkSecret};
+use crate::util::{hkdf32, random_bytes};
 use crate::{Error, Result};
 
 /// Version of the message layout.
@@ -28,6 +59,8 @@ pub const MAX_ADDRS: usize = 8;
 
 const STATUS_OK: u8 = 0;
 const STATUS_REFUSED: u8 = 1;
+/// The rest of the response is a sealed answer (protocol version 2).
+const STATUS_SEALED: u8 = 2;
 
 /// Request field: the knock, see [`crate::beacon::make_knock`].
 const FIELD_KNOCK: u8 = 1;
@@ -46,6 +79,17 @@ const FIELD_LINK_PENDING: u8 = 3;
 /// go without their scope, which only means something on the sender.
 const FIELD_QUIC_V6: u8 = 4;
 
+/// Request field: the asker's one-off X25519 key the answer is sealed to
+/// (protocol version 2).
+const FIELD_SEAL_KEY: u8 = 5;
+/// Fields at the end of a sealed answer: who answered, and its signature.
+const FIELD_SIGNER: u8 = 0xF0;
+const FIELD_SIGNATURE: u8 = 0xF1;
+
+const NONCE_LEN: usize = 12;
+const SEAL_SALT: &[u8] = b"freedrop intro v2";
+const SIGN_CONTEXT: &[u8] = b"freedrop/intro/v2/answer";
+
 const LINK_CAN_JOIN: u8 = 1;
 const LINK_CAN_HOST: u8 = 2;
 
@@ -59,6 +103,19 @@ pub struct LinkOffer {
     pub can_host: bool,
     /// One-off X25519 key the credentials are sealed to.
     pub key: [u8; crate::link::KEY_LEN],
+}
+
+impl LinkOffer {
+    fn flags(&self) -> u8 {
+        let mut flags = 0;
+        if self.can_join {
+            flags |= LINK_CAN_JOIN;
+        }
+        if self.can_host {
+            flags |= LINK_CAN_HOST;
+        }
+        flags
+    }
 }
 
 /// The asked device's answer to a [`LinkOffer`].
@@ -78,6 +135,10 @@ pub struct Request {
     pub knock: Option<Vec<u8>>,
     /// Present when the asker wants a direct link.
     pub link: Option<LinkOffer>,
+    /// The asker's one-off X25519 key: please seal the answer to it
+    /// (protocol version 2). Devices from before leave it out and get a
+    /// plain answer.
+    pub seal: Option<[u8; KEY_LEN]>,
 }
 
 /// The answer to a [`Request`].
@@ -120,20 +181,29 @@ fn body(bytes: &[u8]) -> Result<&[u8]> {
 }
 
 impl Request {
+    /// What a bound knock covers: everything the request asks for, that is
+    /// the sealing key and the link offer. `None` for requests without a
+    /// sealing key, which carry plain knocks.
+    pub fn binding(&self) -> Option<Vec<u8>> {
+        let seal = self.seal?;
+        let mut out = seal.to_vec();
+        if let Some(offer) = &self.link {
+            out.push(offer.flags());
+            out.extend_from_slice(&offer.key);
+        }
+        Some(out)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![VERSION];
         if let Some(knock) = &self.knock {
             put_field(&mut out, FIELD_KNOCK, knock);
         }
+        if let Some(seal) = &self.seal {
+            put_field(&mut out, FIELD_SEAL_KEY, seal);
+        }
         if let Some(offer) = &self.link {
-            let mut flags = 0;
-            if offer.can_join {
-                flags |= LINK_CAN_JOIN;
-            }
-            if offer.can_host {
-                flags |= LINK_CAN_HOST;
-            }
-            let mut value = vec![flags];
+            let mut value = vec![offer.flags()];
             value.extend_from_slice(&offer.key);
             put_field(&mut out, FIELD_LINK_OFFER, &value);
         }
@@ -145,6 +215,7 @@ impl Request {
         for (kind, value) in fields(body(bytes)?) {
             match kind {
                 FIELD_KNOCK => request.knock = Some(value.to_vec()),
+                FIELD_SEAL_KEY => request.seal = value.try_into().ok(),
                 FIELD_LINK_OFFER => {
                     if let Some((&flags, key)) = value.split_first()
                         && let Ok(key) = key.try_into()
@@ -266,6 +337,134 @@ impl Response {
     }
 }
 
+fn seal_cipher(
+    shared: &[u8; 32],
+    asker: &[u8; KEY_LEN],
+    responder: &[u8; KEY_LEN],
+) -> ChaCha20Poly1305 {
+    let key = hkdf32(shared, SEAL_SALT, &[&asker[..], &responder[..]].concat());
+    ChaCha20Poly1305::new(&key.into())
+}
+
+fn signed_message(asker: &[u8; KEY_LEN], responder: &[u8; KEY_LEN], inner: &[u8]) -> Vec<u8> {
+    [SIGN_CONTEXT, &asker[..], &responder[..], inner].concat()
+}
+
+/// Seal `response` for the asker that sent `asker` as its
+/// [`Request::seal`] key, signed with our device key.
+pub fn seal_response(
+    response: &Response,
+    asker: &[u8; KEY_LEN],
+    identity: &Identity,
+) -> Result<Vec<u8>> {
+    let (responder, shared) = crate::link::respond(asker)?;
+    let mut inner = response.encode();
+    put_field(&mut inner, FIELD_SIGNER, identity.public_key().as_bytes());
+    let signature = identity.sign(&signed_message(asker, &responder, &inner));
+    put_field(&mut inner, FIELD_SIGNATURE, &signature);
+    let nonce = random_bytes::<NONCE_LEN>();
+    let aad = [&asker[..], &responder[..]].concat();
+    let body = seal_cipher(&shared, asker, &responder)
+        .encrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: &inner,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| Error::Crypto("cannot seal the introduction".into()))?;
+    let mut out = vec![VERSION, STATUS_SEALED];
+    out.extend_from_slice(&responder);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&body);
+    if out.len() > MAX_INTRODUCTION_LEN {
+        return Err(Error::Protocol("sealed introduction too long".into()));
+    }
+    Ok(out)
+}
+
+/// An answer as the asker understands it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub response: Response,
+    /// Whose signed, sealed answer this was; `None` for a plain answer from
+    /// a device that predates protocol version 2 (or someone posing as one).
+    pub signer: Option<PublicKey>,
+}
+
+fn unsealed(what: &str) -> Error {
+    Error::Protocol(format!("sealed introduction rejected: {what}"))
+}
+
+/// Read the answer to a request that carried `secret`'s public key as
+/// [`Request::seal`]. A sealed answer must decrypt, carry a valid signature
+/// and, if `expected` is given, come from that device. A plain answer is
+/// returned with `signer: None`; whether to accept it is the caller's call.
+pub fn open_response(
+    bytes: &[u8],
+    secret: &LinkSecret,
+    expected: Option<&DeviceId>,
+) -> Result<Opened> {
+    let rest = body(bytes)?;
+    if rest.first() != Some(&STATUS_SEALED) {
+        return Ok(Opened {
+            response: Response::decode(bytes)?,
+            signer: None,
+        });
+    }
+    let rest = &rest[1..];
+    if rest.len() < KEY_LEN + NONCE_LEN {
+        return Err(unsealed("too short"));
+    }
+    let (responder, rest) = rest.split_at(KEY_LEN);
+    let (nonce, sealed) = rest.split_at(NONCE_LEN);
+    let responder: [u8; KEY_LEN] = responder.try_into().expect("split at KEY_LEN");
+    let asker = secret.public();
+    let shared = secret.agree(&responder)?;
+    let aad = [&asker[..], &responder[..]].concat();
+    let inner = seal_cipher(&shared, &asker, &responder)
+        .decrypt(
+            &Nonce::try_from(nonce).expect("split at NONCE_LEN"),
+            Payload {
+                msg: sealed,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| unsealed("does not decrypt"))?;
+    // The signature is the last field and covers everything before it.
+    let signature_at = inner
+        .len()
+        .checked_sub(2 + 64)
+        .filter(|&at| inner[at] == FIELD_SIGNATURE && inner[at + 1] == 64)
+        .ok_or_else(|| unsealed("not signed"))?;
+    let (signed, signature) = inner.split_at(signature_at);
+    let signature: [u8; 64] = signature[2..].try_into().expect("64 bytes");
+    let signed_fields = body(signed)?
+        .get(1..)
+        .ok_or_else(|| unsealed("no status"))?;
+    let signer = fields(signed_fields)
+        .filter(|&(kind, _)| kind == FIELD_SIGNER)
+        .find_map(|(_, value)| <[u8; 32]>::try_from(value).ok())
+        .map(PublicKey)
+        .ok_or_else(|| unsealed("no signer"))?;
+    if !verify(
+        &signer,
+        &signed_message(&asker, &responder, signed),
+        &signature,
+    ) {
+        return Err(unsealed("bad signature"));
+    }
+    if let Some(expected) = expected
+        && signer.device_id() != *expected
+    {
+        return Err(unsealed("answered by another device"));
+    }
+    Ok(Opened {
+        response: Response::decode(signed)?,
+        signer: Some(signer),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +480,12 @@ mod tests {
             Request {
                 knock: Some(vec![7; 24]),
                 link: None,
+                seal: None,
+            },
+            Request {
+                knock: Some(vec![7; 24]),
+                link: None,
+                seal: Some([4; 32]),
             },
             Request {
                 knock: None,
@@ -289,6 +494,7 @@ mod tests {
                     can_host: false,
                     key: [9; 32],
                 }),
+                seal: Some([9; 32]),
             },
         ] {
             assert_eq!(Request::decode(&request.encode()).unwrap(), request);
@@ -424,5 +630,118 @@ mod tests {
             Response::decode(&bytes).unwrap(),
             Response::Reachable(vec![addr("10.0.0.1:9")])
         );
+    }
+
+    fn sample() -> Response {
+        // The longest answer there is: IPv4 endpoints first, as on the wire.
+        let v4 = (0..8u8).map(|n| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, n)), 47001));
+        let v6 = (0..8u16).map(|n| {
+            SocketAddr::new(
+                IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, n)),
+                47001,
+            )
+        });
+        Response::Reachable(v4.chain(v6).collect())
+    }
+
+    #[test]
+    fn sealed_answers_open_for_the_asker_and_name_the_signer() {
+        let me = Identity::generate();
+        let asker = LinkSecret::new();
+        for response in [
+            sample(),
+            Response::Refused,
+            Response::Link(LinkAnswer::Pending { retry_ms: 1000 }),
+            Response::Link(LinkAnswer::Ready(vec![3; 171])),
+        ] {
+            let sealed = seal_response(&response, &asker.public(), &me).unwrap();
+            assert!(sealed.len() <= MAX_INTRODUCTION_LEN);
+            let opened = open_response(&sealed, &asker, Some(&me.device_id())).unwrap();
+            assert_eq!(opened.response, response);
+            assert_eq!(opened.signer, Some(me.public_key()));
+            // Without an expectation (anonymous pairing host) it opens too.
+            assert!(open_response(&sealed, &asker, None).is_ok());
+        }
+    }
+
+    #[test]
+    fn sealed_answers_are_unreadable_to_others() {
+        let me = Identity::generate();
+        let asker = LinkSecret::new();
+        let sealed = seal_response(&sample(), &asker.public(), &me).unwrap();
+        // A bystander (or a device in the middle) with its own key.
+        assert!(open_response(&sealed, &LinkSecret::new(), None).is_err());
+        // Neither the addresses nor the device key show in the clear.
+        let key = me.public_key();
+        assert!(!sealed.windows(32).any(|w| w == key.as_bytes()));
+        assert!(!sealed.windows(4).any(|w| w == [10, 0, 0, 3]));
+    }
+
+    #[test]
+    fn tampered_sealed_answers_are_rejected() {
+        let me = Identity::generate();
+        let asker = LinkSecret::new();
+        let sealed = seal_response(&sample(), &asker.public(), &me).unwrap();
+        for at in [2, 2 + KEY_LEN, 2 + KEY_LEN + NONCE_LEN, sealed.len() - 1] {
+            let mut bad = sealed.clone();
+            bad[at] ^= 0x40;
+            assert!(open_response(&bad, &asker, None).is_err(), "byte {at}");
+        }
+        assert!(open_response(&sealed[..40], &asker, None).is_err());
+    }
+
+    #[test]
+    fn an_impostor_cannot_answer_for_the_expected_device() {
+        let real = Identity::generate();
+        let impostor = Identity::generate();
+        let asker = LinkSecret::new();
+        // The impostor seals properly to the asker's key, signs with its own.
+        let forged = seal_response(&sample(), &asker.public(), &impostor).unwrap();
+        assert!(open_response(&forged, &asker, Some(&real.device_id())).is_err());
+    }
+
+    #[test]
+    fn an_answer_for_one_request_does_not_open_for_another() {
+        let me = Identity::generate();
+        let first = LinkSecret::new();
+        let sealed = seal_response(&sample(), &first.public(), &me).unwrap();
+        // Replaying it to a later request (new one-off key) fails.
+        assert!(open_response(&sealed, &LinkSecret::new(), Some(&me.device_id())).is_err());
+    }
+
+    #[test]
+    fn plain_answers_are_reported_as_unsigned() {
+        let asker = LinkSecret::new();
+        let opened = open_response(&sample().encode(), &asker, None).unwrap();
+        assert_eq!(opened.response, sample());
+        assert_eq!(opened.signer, None);
+    }
+
+    #[test]
+    fn the_binding_covers_key_and_link_offer() {
+        let offer = LinkOffer {
+            can_join: true,
+            can_host: false,
+            key: [9; 32],
+        };
+        let request = Request {
+            knock: None,
+            link: Some(offer.clone()),
+            seal: Some([9; 32]),
+        };
+        let binding = request.binding().unwrap();
+        let mut flipped = request.clone();
+        flipped.link = Some(LinkOffer {
+            can_host: true,
+            ..offer.clone()
+        });
+        assert_ne!(flipped.binding().unwrap(), binding);
+        let mut other_key = request.clone();
+        other_key.link = Some(LinkOffer {
+            key: [1; 32],
+            ..offer
+        });
+        assert_ne!(other_key.binding().unwrap(), binding);
+        assert_eq!(Request::default().binding(), None);
     }
 }

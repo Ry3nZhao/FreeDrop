@@ -17,11 +17,21 @@ import { applyLanguage, i18n, resolveLocale } from '../i18n'
 import { enableBackHandling } from '../platform/back'
 import { installFileDrop } from '../platform/dnd'
 
+/**
+ * The core's English reason for a failed transfer, translated where the UI knows it. The core
+ * marks a refused older device with "older FreeDrop" (crates/freedrop-core/src/node/session.rs).
+ */
+export function coreReason(text: string): string {
+  if (text.includes('older FreeDrop')) return i18n.global.t('errors.legacy_peer')
+  return text
+}
+
 /** Turns whatever a Backend call rejected with ({ code, message } from the Rust side, or an Error) into text for the user. */
 export function describeError(e: unknown): string {
   const { t, te } = i18n.global
   if (e && typeof e === 'object' && 'code' in e) {
     const { code, message } = e as { code: string; message?: string }
+    if (message?.includes('older FreeDrop')) return coreReason(message)
     const detail = message ?? code
     return te(`errors.${code}`) ? t(`errors.${code}`, { detail }) : t('errors.generic', { detail })
   }
@@ -116,7 +126,7 @@ function createApp(backend: Backend) {
     const i = transfers.value.findIndex((x) => x.id === t.id)
     const before = i >= 0 ? transfers.value[i]! : undefined
     if (before && isActive(before) && t.state === 'failed' && t.direction === 'send') {
-      notify(i18n.global.t('errors.sendFailed', { name: peerName(t), detail: t.error ?? '' }))
+      notify(i18n.global.t('errors.sendFailed', { name: peerName(t), detail: coreReason(t.error ?? '') }))
     }
     if (i >= 0) transfers.value[i] = t
     else transfers.value.unshift(t)

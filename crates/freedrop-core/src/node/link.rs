@@ -181,6 +181,7 @@ impl Inner {
         let Some(link) = self.joinable_link() else {
             return Err(Error::Transport("the device is not on any network".into()));
         };
+        self.check_legacy(route)?;
         let secret = LinkSecret::new();
         let offer = LinkOffer {
             can_join: true,
@@ -192,15 +193,18 @@ impl Inner {
         for introducer in &self.backends.introducers {
             for addr in route.addrs.iter().filter(|addr| introducer.supports(addr)) {
                 loop {
-                    let request = intro::Request {
-                        knock: route.fresh_knock(),
-                        link: Some(offer.clone()),
-                    };
+                    // One key for both: the answer is sealed to it, and so
+                    // are the credentials inside (a device from before
+                    // protocol 2 only does the latter). The knock is bound
+                    // to it, so nobody in between can swap in their own.
+                    let request = route.intro_request(&secret, Some(offer.clone()));
                     let asked =
                         tokio::time::timeout(ASK_TIMEOUT, introducer.ask(addr, &request.encode()))
                             .await
                             .unwrap_or(Err(Error::Timeout));
-                    match asked.and_then(|response| intro::Response::decode(&response)) {
+                    match asked
+                        .and_then(|response| self.open_introduction(route, &response, &secret))
+                    {
                         Ok(intro::Response::Link(LinkAnswer::Pending { retry_ms })) => {
                             let wait =
                                 Duration::from_millis(retry_ms.into()).clamp(RETRY_MIN, RETRY_MAX);

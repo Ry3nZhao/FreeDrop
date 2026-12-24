@@ -176,6 +176,10 @@ enum Command {
         /// Clipboard sync switch (stored; the feature itself is not implemented yet).
         #[arg(long, value_enum)]
         clipboard: Option<Switch>,
+        /// Still introduce and be introduced to FreeDrop 1.1 and older over
+        /// Bluetooth, whose introductions are not encrypted (default on).
+        #[arg(long, value_enum)]
+        legacy_peers: Option<Switch>,
     },
 }
 
@@ -344,6 +348,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             set_name,
             set_download_dir,
             clipboard,
+            legacy_peers,
         } => {
             let profile = Profile::open(ProfileConfig {
                 device_name: set_name.or(global.name.clone()),
@@ -355,11 +360,23 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 settings.clipboard_sync = matches!(switch, Switch::On);
                 profile.save_settings(&settings)?;
             }
+            if let Some(switch) = legacy_peers {
+                settings.allow_legacy_peers = matches!(switch, Switch::On);
+                profile.save_settings(&settings)?;
+            }
             println!("device name:    {}", settings.device_name);
             println!("download dir:   {}", settings.download_dir.display());
             println!(
                 "clipboard sync: {} (not implemented yet)",
                 if settings.clipboard_sync { "on" } else { "off" }
+            );
+            println!(
+                "legacy peers:   {} (FreeDrop 1.1 and older over Bluetooth)",
+                if settings.allow_legacy_peers {
+                    "allowed"
+                } else {
+                    "refused"
+                }
             );
             Ok(ExitCode::SUCCESS)
         }

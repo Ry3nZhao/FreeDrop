@@ -11,7 +11,7 @@ use crate::group::GroupBundle;
 use crate::model::{DeviceKind, ItemKind, Thumbnail};
 
 /// Highest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 /// Lowest protocol version this build still accepts.
 pub const PROTOCOL_VERSION_MIN: u16 = 1;
 

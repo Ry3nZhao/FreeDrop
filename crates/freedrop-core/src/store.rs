@@ -210,6 +210,7 @@ fn default_settings() -> Settings {
         device_name,
         download_dir,
         clipboard_sync: true,
+        allow_legacy_peers: false,
     }
 }
 
@@ -294,6 +295,17 @@ mod tests {
         assert!(Profile::open(config(dir.path())).is_err());
         drop(first);
         assert!(Profile::open(config(dir.path())).is_ok());
+    }
+
+    #[test]
+    fn older_devices_are_refused_unless_allowed() {
+        assert!(!default_settings().allow_legacy_peers);
+        // Settings saved by FreeDrop 1.1 have no such field.
+        let old: Settings = serde_json::from_str(
+            r#"{"device_name":"Box","download_dir":"/tmp","clipboard_sync":true}"#,
+        )
+        .unwrap();
+        assert!(!old.allow_legacy_peers);
     }
 
     #[test]

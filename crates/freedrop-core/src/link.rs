@@ -6,9 +6,11 @@
 //! network travel over the introduction channel ([`crate::intro`]), which is
 //! neither encrypted nor authenticated, so they are sealed to a one-off
 //! X25519 key the asking device sends along with its request. That keeps
-//! them from anyone merely listening; it does not tell either side who the
-//! other is - the QUIC handshake that follows settles that, exactly as on
-//! any other network.
+//! them from anyone merely listening. Since protocol version 2 the whole
+//! answer is also sealed and signed by the asked device, and the asker's key
+//! is covered by its knock ([`crate::intro`]), so neither side can be
+//! impersonated or have its key swapped. Who is on the other end of the
+//! data connection is still settled by the QUIC handshake that follows.
 //!
 //! ```text
 //! sealed     = responder_key(32) || nonce(12) || ChaCha20-Poly1305(credentials)
@@ -180,6 +182,15 @@ impl LinkSecret {
         self.public
     }
 
+    /// X25519 with the other side's one-off key.
+    pub(crate) fn agree(&self, other: &[u8; KEY_LEN]) -> Result<[u8; 32]> {
+        let shared = self.secret.diffie_hellman(&XPublicKey::from(*other));
+        if !shared.was_contributory() {
+            return Err(bad("degenerate key"));
+        }
+        Ok(*shared.as_bytes())
+    }
+
     /// Unseal what the asked device sent back.
     pub fn open(&self, sealed: &[u8]) -> Result<LinkCredentials> {
         if sealed.len() < KEY_LEN + NONCE_LEN {
@@ -203,6 +214,18 @@ impl LinkSecret {
             .map_err(|_| bad("does not decrypt"))?;
         LinkCredentials::decode(&plain)
     }
+}
+
+/// The answering side of a one-off key agreement: a fresh key pair, used
+/// once against `initiator`. Returns our public key and the shared secret.
+pub(crate) fn respond(initiator: &[u8; KEY_LEN]) -> Result<([u8; KEY_LEN], [u8; 32])> {
+    let secret = StaticSecret::from(random_bytes::<32>());
+    let public = XPublicKey::from(&secret).to_bytes();
+    let shared = secret.diffie_hellman(&XPublicKey::from(*initiator));
+    if !shared.was_contributory() {
+        return Err(bad("degenerate key"));
+    }
+    Ok((public, *shared.as_bytes()))
 }
 
 /// Seal `credentials` for the device that sent `initiator` as its key.

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useApp } from '../stores/app'
+import { coreReason, useApp } from '../stores/app'
 import { formatBytes } from '../utils/format'
 import Icon from './Icon.vue'
 
@@ -34,7 +34,7 @@ async function copyText(text: string) {
           <span class="ico bad"><Icon name="alert" :size="18" /></span>
           <div class="body">
             <strong class="ellipsis">{{ t('toast.failedFrom', { name: app.peerName(r) }) }}</strong>
-            <span v-if="r.error" class="sub ellipsis" :title="r.error">{{ r.error }}</span>
+            <span v-if="r.error" class="sub ellipsis" :title="coreReason(r.error)">{{ coreReason(r.error) }}</span>
           </div>
           <button class="x" :aria-label="t('toast.dismiss')" @click="app.dismissReceiveToast(r.id)"><Icon name="x" :size="16" /></button>
         </template>

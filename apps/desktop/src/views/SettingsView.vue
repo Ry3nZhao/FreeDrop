@@ -8,7 +8,7 @@ import Toggle from '../components/Toggle.vue'
 import VisibilitySwitch from '../components/VisibilitySwitch.vue'
 import Icon from '../components/Icon.vue'
 import { useApp } from '../stores/app'
-import { relativeTime } from '../utils/format'
+import { fingerprint, relativeTime } from '../utils/format'
 
 const app = useApp()
 const { t, locale } = useI18n()
@@ -125,6 +125,9 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
           @blur="commitName"
           @keydown.enter="($event.target as HTMLInputElement).blur()"
         />
+        <span v-if="app.self.value" class="hint faint" :title="t('settings.fingerprintHint')">
+          {{ t('settings.fingerprint', { fp: fingerprint(app.self.value.id) }) }}
+        </span>
       </div>
 
       <div class="item">
@@ -197,6 +200,17 @@ const clipNoDevices = computed(() => clip.value?.state === 'running' && clip.val
             <option :value="60">{{ t('settings.bleExpirySeconds', { n: 60 }) }}</option>
             <option :value="0">{{ t('settings.bleExpiryNever') }}</option>
           </select>
+        </div>
+        <div class="item">
+          <div class="grow">
+            <span class="label">{{ t('settings.legacy') }}</span>
+            <span class="hint faint">{{ t('settings.legacyHint') }}</span>
+          </div>
+          <Toggle
+            :model-value="!!app.settings.value.allowLegacyPeers"
+            :label="t('settings.legacy')"
+            @update:model-value="app.updateSettings({ allowLegacyPeers: $event })"
+          />
         </div>
       </section>
     </template>
