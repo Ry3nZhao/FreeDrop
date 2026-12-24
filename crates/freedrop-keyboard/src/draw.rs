@@ -11,6 +11,7 @@
 use crate::frame::Op;
 use crate::layout::{self, Form, Key, KeyKind, Page, Plan, Rect};
 use crate::strings::Lang;
+use crate::variants;
 
 /// The keyboard theme: colours in the order of the frame's palette (docs/IME-BRIDGE.md, 4.5).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,6 +113,58 @@ pub struct Scene<'a> {
     pub zones: Vec<(usize, f32, f32)>,
     /// The clipboard panel, drawn instead of the keys.
     pub clip: Option<ClipScene>,
+    /// The row of variants a long press shows.
+    pub popup: Option<Popup>,
+}
+
+/// A long press's row of variants (docs/IME-IOS-PARITY.md, section 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Popup {
+    /// The key held.
+    pub key: usize,
+    pub items: Vec<String>,
+    /// The item the finger is on.
+    pub sel: usize,
+    /// The whole row; item `i` is the `i`-th cell from the left, each `cell` wide.
+    pub rect: Rect,
+    pub cell: f32,
+}
+
+impl Popup {
+    /// The row over `key`: the first cell above the key, the others to its right (to its left
+    /// when the right edge is near, the first one still nearest the finger).
+    pub fn new(key: usize, k: &Rect, items: Vec<String>, width: f32, dp: f32) -> Popup {
+        let cell = k.w().max(32.0 * dp);
+        let n = items.len() as f32;
+        let h = k.h() * 1.15;
+        // Above the key, but never above the keyboard's window (it would be cut off).
+        let b = (k.t - 4.0 * dp).max(h + 2.0 * dp);
+        let mut l = k.cx() - cell / 2.0;
+        let rtl = l + n * cell > width - 2.0 * dp;
+        if rtl {
+            l = k.cx() + cell / 2.0 - n * cell;
+        }
+        let l = l.clamp(2.0 * dp, (width - n * cell - 2.0 * dp).max(2.0 * dp));
+        let items = if rtl {
+            items.into_iter().rev().collect()
+        } else {
+            items
+        };
+        let sel = if rtl { items.len() - 1 } else { 0 };
+        Popup {
+            key,
+            items,
+            sel,
+            rect: Rect::new(l, b - h, l + n * cell, b),
+            cell,
+        }
+    }
+
+    /// Follows the finger at `x`.
+    pub fn select(&mut self, x: f32) {
+        let i = ((x - self.rect.l) / self.cell).floor();
+        self.sel = (i.max(0.0) as usize).min(self.items.len() - 1);
+    }
 }
 
 pub struct ClipRow {
@@ -229,6 +282,14 @@ impl Pen {
     }
 }
 
+/// The character flicking `k` down types, where that gesture exists (centred and split forms).
+fn flick_hint(s: &Scene, k: &Key) -> Option<&'static str> {
+    if !matches!(s.plan.form, Form::Centered | Form::Split) {
+        return None;
+    }
+    variants::flick(k, s.chinese)
+}
+
 fn is_func(k: &Key) -> bool {
     !matches!(k.kind(), KeyKind::Letter | KeyKind::Char | KeyKind::Space)
 }
@@ -273,6 +334,12 @@ pub fn draw(s: &Scene) -> Vec<Op> {
             if k.in_strip() {
                 continue;
             }
+            if *k.kind() == KeyKind::OneHand {
+                if !s.cursor_mode {
+                    draw_one_hand(&mut p, s, i, k);
+                }
+                continue;
+            }
             let from = p.ops.len();
             draw_key(&mut p, s, i, k);
             if k.ghost.is_some() {
@@ -299,7 +366,9 @@ pub fn draw(s: &Scene) -> Vec<Op> {
             s.pal.faint,
         );
     }
-    if let Some((i, text, accent)) = &s.preview {
+    if let Some(pop) = &s.popup {
+        draw_popup(&mut p, s, pop);
+    } else if let Some((i, text, accent)) = &s.preview {
         draw_preview(&mut p, s, &plan.keys[*i], text, *accent);
     }
     p.ops
@@ -337,6 +406,24 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
     }
     let ink = if enter_action { pal.acc_fg } else { pal.ink };
     let max_w = b.w() - 6.0 * d;
+    // Where flicking down types the character above (large screens), that character sits small
+    // and faint over the key's own (docs/IME-IOS-PARITY.md, C2).
+    let hint = flick_hint(s, k);
+    let (cy, small) = match hint {
+        Some(h) => {
+            p.text(
+                b.cx(),
+                b.t + 0.27 * b.h(),
+                12.0 * sp,
+                max_w,
+                pal.faint,
+                false,
+                h,
+            );
+            (b.t + 0.62 * b.h(), 0.88)
+        }
+        None => (b.cy(), 1.0),
+    };
     match k.kind() {
         KeyKind::Letter => {
             let t = if s.shift != Shift::Off {
@@ -344,9 +431,9 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
             } else {
                 k.text().to_string()
             };
-            p.text(b.cx(), b.cy(), 23.0 * sp, max_w, ink, false, &t);
+            p.text(b.cx(), cy, 23.0 * sp * small, max_w, ink, false, &t);
         }
-        KeyKind::Char => p.text(b.cx(), b.cy(), 20.0 * sp, max_w, ink, false, k.text()),
+        KeyKind::Char => p.text(b.cx(), cy, 20.0 * sp * small, max_w, ink, false, k.text()),
         KeyKind::Space => p.text(
             b.cx(),
             b.cy(),
@@ -380,7 +467,29 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
         KeyKind::Globe => draw_globe(p, s, &b, ink),
         KeyKind::ImeSwitch => draw_ime_switch(p, s, &b, ink),
         KeyKind::Voice => draw_voice(p, s, &b, ink),
+        KeyKind::OneHand => {}
     }
+}
+
+/// The one-handed keyboard's button back to full width: a chevron pointing away from the keys.
+fn draw_one_hand(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
+    let d = s.dp;
+    let b = k.rect;
+    if s.pressed == Some(i) {
+        p.fill(b.inset(4.0 * d, 0.0), 8.0 * d, s.pal.func);
+    }
+    let (cx, cy, w, h) = (b.cx(), b.cy(), 5.0 * d, 9.0 * d);
+    let dir = if k.text() == "left" { 1.0 } else { -1.0 };
+    p.path(
+        s.pal.ink,
+        glyph_width(s),
+        &[
+            (cx - dir * w / 2.0, cy - h),
+            (cx + dir * w / 2.0, cy),
+            (cx - dir * w / 2.0, cy + h),
+        ],
+        false,
+    );
 }
 
 /// A button of the function strip: no face, a pill while pressed.
@@ -665,4 +774,33 @@ fn draw_preview(p: &mut Pen, s: &Scene, k: &Key, text: &str, accent: bool) {
         false,
         text,
     );
+}
+
+fn draw_popup(p: &mut Pen, s: &Scene, pop: &Popup) {
+    let d = s.dp;
+    p.key(pop.rect, 8.0 * d, d, s.pal.key, s.pal.shadow);
+    for (i, t) in pop.items.iter().enumerate() {
+        let l = pop.rect.l + i as f32 * pop.cell;
+        let cell = Rect::new(l, pop.rect.t, l + pop.cell, pop.rect.b);
+        let ink = if i == pop.sel {
+            p.fill(cell.inset(3.0 * d, 3.0 * d), 6.0 * d, s.pal.acc);
+            s.pal.acc_fg
+        } else {
+            s.pal.ink
+        };
+        let t = if s.shift != Shift::Off {
+            t.to_uppercase()
+        } else {
+            t.clone()
+        };
+        p.text(
+            cell.cx(),
+            cell.cy(),
+            24.0 * s.sp,
+            pop.cell - 4.0 * d,
+            ink,
+            false,
+            &t,
+        );
+    }
 }

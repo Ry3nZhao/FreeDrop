@@ -14,6 +14,7 @@ pub mod keyboard;
 pub mod layout;
 pub mod strings;
 pub mod touch;
+pub mod variants;
 
 pub use frame::{Action, Frame, VERSION};
 pub use keyboard::{Keyboard, Window};

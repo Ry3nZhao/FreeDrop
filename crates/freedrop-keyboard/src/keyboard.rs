@@ -10,16 +10,17 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use freedrop_ime::{Decoded, Engine, Lexicon};
+use freedrop_ime::{Candidate, Decoded, Engine, Lexicon, Rule};
 
 use crate::clip;
 use crate::config::{self, ConfigFile, EdgeMargin, State, Tier};
-use crate::draw::{self, ClipRow, ClipScene, Palette, Scene, Shift};
+use crate::draw::{self, ClipRow, ClipScene, Palette, Popup, Scene, Shift};
 use crate::emoji;
 use crate::frame::{self, Action, Bar, Frame, Layout, Node, keycode};
 use crate::layout::{self, Choice, Form, HANDLE_DP, Hinge, KeyKind, Page, Plan, PlanInput, Rect};
 use crate::strings::Lang;
 use crate::touch::{self, TouchModel};
+use crate::variants;
 
 /// `EditorInfo` and `InputType` constants the keyboard reads.
 mod android {
@@ -46,6 +47,9 @@ const REPEAT_START: i64 = 400;
 const REPEAT_SLOW: i64 = 70;
 const REPEAT_FAST: i64 = 35;
 const REPEAT_FAST_AFTER: u32 = 15;
+/// Held this many repeats (about 1.8 s), delete takes a word at a time, every `REPEAT_WORD` ms.
+const DELETE_WORD_AFTER: u32 = 25;
+const REPEAT_WORD: i64 = 120;
 const DOUBLE_SPACE: i64 = 450;
 const DOUBLE_SHIFT: i64 = 350;
 /// Most predictions offered after a word, and how many are looked at to find them.
@@ -102,17 +106,44 @@ struct Pointer {
     last_x: f32,
     last_y: f32,
     moved: bool,
+    /// Slid from the key first touched to another (no personal offset is learned from it).
+    slid: bool,
+    /// Pressed a page key: the page it came from. The page changed at touch down; the finger may
+    /// slide to a key of the new page and type it on release, then the page goes back.
+    page_from: Option<Page>,
+    /// Flicked down (large screens): release types the key's flick character.
+    flick: bool,
 }
 
 #[derive(Debug, Clone)]
 enum Pending {
-    Undo { typed: String, presses: Vec<Press> },
-    DoubleSpace { now: i64 },
+    Undo {
+        typed: String,
+        presses: Vec<Press>,
+    },
+    DoubleSpace {
+        now: i64,
+    },
     Caps,
     Clipboard,
+    DeleteWord,
+    /// A text replacement: `code` is checked before the cursor, then becomes `phrase`.
+    Replace {
+        code: String,
+        phrase: String,
+        space: bool,
+    },
+    /// Delete right after a replacement: `typed` back to `original`.
+    Revert {
+        typed: String,
+        original: String,
+    },
 }
 
 const QUERY_CLIPBOARD: u8 = 4;
+const Q_DELETE_WORD: u8 = 5;
+const Q_REPLACE: u8 = 6;
+const Q_REVERT: u8 = 7;
 /// Accessibility ids of the clipboard panel's and the menu's rows start here (keys are 1..).
 const CLIP_NODE_BASE: u32 = 1000;
 const MENU_NODE_BASE: u32 = 2000;
@@ -205,6 +236,10 @@ pub struct Keyboard {
     repeat_at: Option<i64>,
     delete_repeats: u32,
     cursor_mode: bool,
+    /// In the trackpad, the cursor moves extend a selection (another finger, or holding still).
+    selecting: bool,
+    /// The trackpad moved the cursor since it started.
+    cursor_moved: bool,
     cursor_acc: (f32, f32),
     drag: Option<(f32, f32)>,
     pressed: Option<usize>,
@@ -229,6 +264,25 @@ pub struct Keyboard {
     voice_shown: bool,
     /// The emoji panel's items while it is open.
     emoji: Vec<String>,
+    /// A long press's row of variants, and the pointer holding it.
+    popup: Option<Popup>,
+    popup_owner: Option<i32>,
+    /// The pointer holding shift, and whether a letter was typed meanwhile (then shift ends with
+    /// the release).
+    shift_held: Option<i32>,
+    shift_used: bool,
+    /// The symbol page was opened by a tap on the letters page: a space after something typed
+    /// there goes back to the letters (an apostrophe at once).
+    symbols_return: bool,
+    symbols_typed: bool,
+    /// English: the letters typed since the last other key (for text replacement).
+    en_word: String,
+    /// The code whose phrase the bar offers.
+    replace_offer: Option<String>,
+    /// (typed, original) of the last replacement, undone by an immediate delete.
+    revert: Option<(String, String)>,
+    /// Fuzzy pinyin pairs the engine was given.
+    fuzzy_applied: Option<Vec<String>>,
 }
 
 impl Keyboard {
@@ -281,6 +335,8 @@ impl Keyboard {
             repeat_at: None,
             delete_repeats: 0,
             cursor_mode: false,
+            selecting: false,
+            cursor_moved: false,
             cursor_acc: (0.0, 0.0),
             drag: None,
             pressed: None,
@@ -296,6 +352,16 @@ impl Keyboard {
             voice: false,
             voice_shown: false,
             emoji: Vec::new(),
+            popup: None,
+            popup_owner: None,
+            shift_held: None,
+            shift_used: false,
+            symbols_return: false,
+            symbols_typed: false,
+            en_word: String::new(),
+            replace_offer: None,
+            revert: None,
+            fuzzy_applied: None,
         }
     }
 
@@ -355,6 +421,8 @@ impl Keyboard {
         self.failed = None;
         self.tier = Some(self.config.config.tier);
         self.apply_learning();
+        self.fuzzy_applied = None;
+        self.apply_fuzzy();
         Ok(())
     }
 
@@ -382,8 +450,70 @@ impl Keyboard {
         }
     }
 
+    fn apply_fuzzy(&mut self) {
+        let want = &self.config.config.fuzzy;
+        if self.fuzzy_applied.as_ref() == Some(want) {
+            return;
+        }
+        if let Some(e) = &mut self.engine {
+            let rules: Vec<Rule> = want.iter().filter_map(|n| Rule::from_name(n)).collect();
+            e.set_fuzzy(&rules);
+            self.fuzzy_applied = Some(want.clone());
+        }
+    }
+
+    /// The phrase of a text replacement whose code is `code` (case ignored).
+    fn shortcut_for(&self, code: &str) -> Option<String> {
+        if code.is_empty() {
+            return None;
+        }
+        self.config
+            .config
+            .shortcuts
+            .iter()
+            .find(|s| !s.phrase.is_empty() && s.code.trim().eq_ignore_ascii_case(code))
+            .map(|s| s.phrase.clone())
+    }
+
+    /// English: offers the phrase of the word being typed, if it is a code.
+    fn offer_replacement(&mut self) {
+        self.replace_offer = None;
+        if self.chinese || self.plain_only {
+            return;
+        }
+        if let Some(p) = self.shortcut_for(&self.en_word) {
+            self.predictions = vec![p];
+            self.replace_offer = Some(self.en_word.clone());
+        }
+    }
+
+    /// The offered replacement, while it is still what the bar shows: (code, phrase).
+    fn live_offer(&self) -> Option<(String, String)> {
+        let code = self.replace_offer.as_ref()?;
+        let phrase = self.shortcut_for(code)?;
+        (*code == self.en_word && self.predictions == [phrase.clone()])
+            .then(|| (code.clone(), phrase))
+    }
+
+    fn start_replace(&mut self, out: &mut Out, code: String, phrase: String, space: bool) {
+        self.replace_offer = None;
+        out.query = Some((
+            Q_REPLACE,
+            Pending::Replace {
+                code: code.clone(),
+                phrase,
+                space,
+            },
+            Action::QueryTextBefore {
+                id: Q_REPLACE,
+                n: utf16_len(&code),
+            },
+        ));
+    }
+
     fn apply_config(&mut self, out: &mut Out) {
         let c = self.config.config.clone();
+        self.apply_fuzzy();
         self.touch.lambda = c.touch_areas.lambda();
         self.touch.personal = c.personal_touch && self.learn_here && !self.degraded;
         self.apply_learning();
@@ -575,7 +705,7 @@ impl Keyboard {
     }
 
     /// The bar's buttons: the clipboard (left) and "⋯" (right); on the emoji panel, back to the
-    /// keys and delete.
+    /// keys and delete. Large screens add undo, redo and paste right of the clipboard.
     fn tools(&self) -> Vec<u8> {
         if self.bar_mode == BarMode::Emoji {
             return vec![frame::TOOL_KEYBOARD, frame::TOOL_DELETE];
@@ -583,6 +713,14 @@ impl Keyboard {
         let mut tools = Vec::new();
         if !self.password && !self.degraded {
             tools.push(frame::TOOL_CLIPBOARD);
+        }
+        if !self.degraded
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|p| matches!(p.form, Form::Centered | Form::Split))
+        {
+            tools.extend([frame::TOOL_UNDO, frame::TOOL_REDO, frame::TOOL_PASTE]);
         }
         tools.push(frame::TOOL_MORE);
         tools
@@ -691,6 +829,13 @@ impl Keyboard {
             v.push(MenuItem::Form(Choice::Split));
         }
         v.push(MenuItem::Form(Choice::Floating));
+        if self
+            .base_input()
+            .is_some_and(|i| layout::one_hand_available(&i))
+        {
+            v.push(MenuItem::Form(Choice::Left));
+            v.push(MenuItem::Form(Choice::Right));
+        }
         v.push(MenuItem::Settings);
         v
     }
@@ -717,9 +862,17 @@ impl Keyboard {
     }
 
     fn current_choice(&self) -> Choice {
-        match self.plan.as_ref().map(|p| p.form) {
-            Some(Form::Split) => Choice::Split,
-            Some(Form::Floating) => Choice::Floating,
+        let one_hand = self.plan.as_ref().and_then(|p| {
+            p.keys
+                .iter()
+                .find(|k| *k.kind() == KeyKind::OneHand)
+                .map(|k| k.text() == "left")
+        });
+        match (self.plan.as_ref().map(|p| p.form), one_hand) {
+            (_, Some(true)) => Choice::Left,
+            (_, Some(false)) => Choice::Right,
+            (Some(Form::Split), _) => Choice::Split,
+            (Some(Form::Floating), _) => Choice::Floating,
             _ => Choice::Whole,
         }
     }
@@ -737,6 +890,8 @@ impl Keyboard {
                     MenuItem::Form(Choice::Whole) => l.menu_whole(),
                     MenuItem::Form(Choice::Split) => l.menu_split(),
                     MenuItem::Form(Choice::Floating) => l.menu_floating(),
+                    MenuItem::Form(Choice::Left) => l.menu_left(),
+                    MenuItem::Form(Choice::Right) => l.menu_right(),
                     MenuItem::Settings => l.menu_settings(),
                 }
                 .to_string(),
@@ -849,6 +1004,7 @@ impl Keyboard {
                 cursor_mode: self.cursor_mode,
                 expanded: self.expanded || self.bar_mode == BarMode::Emoji,
                 voice: self.voice,
+                popup: self.popup.clone(),
                 zones: self.zones(),
                 clip: if self.clip_open {
                     self.clip_scene()
@@ -864,6 +1020,9 @@ impl Keyboard {
         if let Some((id, pending, action)) = out.query.take() {
             out.actions.push(action);
             self.pending = Some((id, pending));
+        }
+        if !self.config.config.haptics {
+            out.actions.retain(|a| !matches!(a, Action::Haptic(_)));
         }
         f.actions = out.actions;
         f
@@ -941,6 +1100,11 @@ impl Keyboard {
         self.cancel_touches();
         self.expanded = false;
         self.shift = Shift::Off;
+        self.symbols_return = false;
+        self.symbols_typed = false;
+        self.en_word.clear();
+        self.replace_offer = None;
+        self.revert = None;
         self.replan();
         self.show_idle(&mut out);
         self.update_auto_cap(&mut out);
@@ -1027,8 +1191,18 @@ impl Keyboard {
         if self.repeat_at.is_some_and(|t| t <= time) {
             self.delete_repeats += 1;
             let n = self.delete_repeats;
-            self.on_delete(&mut out, n);
-            let step = if n > REPEAT_FAST_AFTER {
+            let word = n > DELETE_WORD_AFTER && !self.composing();
+            if word {
+                self.delete_word(&mut out);
+            } else {
+                self.on_delete(&mut out, n);
+            }
+            if self.config.config.sound {
+                out.act(Action::Sound(frame::SOUND_DELETE));
+            }
+            let step = if word {
+                REPEAT_WORD
+            } else if n > REPEAT_FAST_AFTER {
                 REPEAT_FAST
             } else {
                 REPEAT_SLOW
@@ -1095,6 +1269,42 @@ impl Keyboard {
                 self.clips.set_current(text, flag, self.clock);
                 out.all();
             }
+            Pending::Replace {
+                code,
+                phrase,
+                space,
+            } => {
+                let sp = if space { " " } else { "" };
+                if text.is_some_and(|t| t.eq_ignore_ascii_case(&code)) {
+                    out.act(Action::DeleteBefore(utf16_len(&code)));
+                    let typed = format!("{phrase}{sp}");
+                    out.act(Action::Commit(typed.clone()));
+                    self.revert = Some((typed, format!("{code}{sp}")));
+                } else if space {
+                    out.act(Action::Commit(" ".into()));
+                }
+                self.en_word.clear();
+                self.predictions.clear();
+                self.show_idle(&mut out);
+                self.update_auto_cap(&mut out);
+            }
+            Pending::Revert { typed, original } => {
+                if text == Some(typed.as_str()) {
+                    out.act(Action::DeleteBefore(utf16_len(&typed)));
+                    out.act(Action::Commit(original));
+                } else {
+                    self.plain_delete(&mut out, 0);
+                }
+            }
+            Pending::DeleteWord => match text {
+                Some(t) => {
+                    let n = word_before(t);
+                    if n > 0 {
+                        out.act(Action::DeleteBefore(n));
+                    }
+                }
+                None => out.act(Action::Backspace),
+            },
             Pending::Caps => {
                 if self.shift != Shift::Lock {
                     self.shift = if flag { Shift::Once } else { Shift::Off };
@@ -1132,6 +1342,7 @@ impl Keyboard {
                         KeyKind::Emoji => l.emoji().into(),
                         KeyKind::ImeSwitch => l.ime_switch().into(),
                         KeyKind::Voice => l.voice(self.voice).into(),
+                        KeyKind::OneHand => l.one_hand_expand().into(),
                         KeyKind::Page(Page::Symbols) => l.symbols().into(),
                         KeyKind::Page(Page::More) => l.more_symbols().into(),
                         KeyKind::Page(Page::Letters) => l.letters().into(),
@@ -1284,6 +1495,29 @@ impl Keyboard {
             }
             return;
         }
+        if self.cursor_mode {
+            // In the trackpad another finger starts a selection (docs/IME-IOS-PARITY.md, 4).
+            if !self.selecting {
+                self.selecting = true;
+                out.act(Action::Haptic(1));
+            }
+            self.pointers.push(Pointer {
+                id,
+                x,
+                y,
+                key: None,
+                alts: Vec::new(),
+                long_fired: true,
+                last_x: x,
+                last_y: y,
+                moved: false,
+                slid: false,
+                page_from: None,
+                flick: false,
+            });
+            out.redraw = true;
+            return;
+        }
         // Rollover: a new finger completes the key still held by the previous one.
         let held: Vec<Pointer> = self.pointers.clone();
         for other in held {
@@ -1335,11 +1569,22 @@ impl Keyboard {
             last_x: x,
             last_y: y,
             moved: false,
+            slid: false,
+            page_from: None,
+            flick: false,
         };
         self.pressed = ptr.key;
         if let Some(k) = ptr.key {
             let key = plan.keys[k].clone();
             out.act(Action::Haptic(0));
+            if self.config.config.sound {
+                out.act(Action::Sound(match key.kind() {
+                    KeyKind::Delete => frame::SOUND_DELETE,
+                    KeyKind::Space => frame::SOUND_SPACE,
+                    KeyKind::Enter => frame::SOUND_RETURN,
+                    _ => frame::SOUND_STANDARD,
+                }));
+            }
             match key.kind() {
                 KeyKind::Letter | KeyKind::Char => {
                     let t = if key.is_letter() && self.shift != Shift::Off {
@@ -1354,6 +1599,25 @@ impl Keyboard {
                     ptr.long_fired = true;
                     self.on_delete(out, 0);
                     self.repeat_at = Some(time + REPEAT_START);
+                }
+                KeyKind::Shift => {
+                    // Shift acts at touch down; held, it capitalises every letter typed meanwhile.
+                    ptr.long_fired = true;
+                    self.toggle_shift();
+                    self.shift_held = Some(id);
+                    self.shift_used = false;
+                }
+                KeyKind::Page(page) => {
+                    // The page changes at once (docs/IME-IOS-PARITY.md, section 2).
+                    ptr.long_fired = true;
+                    ptr.page_from = Some(self.page);
+                    ptr.key = None;
+                    ptr.alts.clear();
+                    self.pressed = None;
+                    self.set_page(out, *page);
+                    self.pointers.push(ptr);
+                    out.redraw = true;
+                    return;
                 }
                 _ => {}
             }
@@ -1371,6 +1635,19 @@ impl Keyboard {
                 out.layout = true;
             }
             self.drag = Some((raw_x, raw_y));
+            return;
+        }
+        if self.popup_owner == Some(id) {
+            if let Some(pop) = &mut self.popup {
+                let before = pop.sel;
+                pop.select(x);
+                if pop.sel != before {
+                    out.redraw = true;
+                }
+            }
+            return;
+        }
+        if self.slide(out, id, x, y) {
             return;
         }
         let d = self.window.as_ref().map_or(1.0, |w| w.density);
@@ -1391,13 +1668,21 @@ impl Keyboard {
             let dx = (self.cursor_acc.0 / step_x) as i32;
             let dy = (self.cursor_acc.1 / step_y) as i32;
             if !composing {
+                let selecting = self.selecting;
+                let press = |code: u16| {
+                    if selecting {
+                        Action::KeyShift(code)
+                    } else {
+                        Action::Key(code)
+                    }
+                };
                 let h = if dx > 0 {
                     keycode::DPAD_RIGHT
                 } else {
                     keycode::DPAD_LEFT
                 };
                 for _ in 0..dx.unsigned_abs() {
-                    out.act(Action::Key(h));
+                    out.act(press(h));
                 }
                 let v = if dy > 0 {
                     keycode::DPAD_DOWN
@@ -1405,7 +1690,13 @@ impl Keyboard {
                     keycode::DPAD_UP
                 };
                 for _ in 0..dy.unsigned_abs() {
-                    out.act(Action::Key(v));
+                    out.act(press(v));
+                }
+                if dx != 0 || dy != 0 {
+                    self.cursor_moved = true;
+                    self.en_word.clear();
+                    // Holding still no longer starts a selection.
+                    self.long_at = None;
                 }
             }
             self.cursor_acc.0 -= dx as f32 * step_x;
@@ -1452,7 +1743,50 @@ impl Keyboard {
             .iter()
             .position(|p| p.id == id)
             .map(|i| self.pointers.remove(i));
+        if self.popup_owner == Some(id) {
+            self.popup_owner = None;
+            if let Some(pop) = self.popup.take()
+                && !cancel
+                && let Some(t) = pop.items.get(pop.sel).cloned()
+            {
+                self.commit_variant(out, &t);
+            }
+        }
+        if self.shift_held == Some(id) {
+            self.shift_held = None;
+            if self.shift_used && self.shift != Shift::Lock {
+                self.shift = Shift::Off;
+            }
+        }
         if let Some(p) = &ptr
+            && let Some(from) = p.page_from
+        {
+            match p.key {
+                Some(k) if !cancel => {
+                    // Slid to a key of the new page: type it, then back to where it started.
+                    self.on_key(out, k, p.alts.clone(), p.last_x, p.last_y);
+                    self.pending_touch = None;
+                    if self.page != from {
+                        self.set_page(out, from);
+                    }
+                }
+                _ => {
+                    // A tap: the new page stays.
+                    self.symbols_return = from == Page::Letters && self.page != Page::Letters;
+                }
+            }
+        }
+        if let Some(p) = &ptr
+            && p.flick
+            && !cancel
+            && !p.long_fired
+            && let Some(k) = p
+                .key
+                .and_then(|k| self.plan.as_ref().map(|pl| pl.keys[k].clone()))
+            && let Some(fc) = variants::flick(&k, self.chinese)
+        {
+            self.commit_variant(out, fc);
+        } else if let Some(p) = &ptr
             && !cancel
             && !p.long_fired
         {
@@ -1468,6 +1802,7 @@ impl Keyboard {
             .unwrap_or(false);
         if was_space && self.cursor_mode {
             self.cursor_mode = false;
+            self.selecting = false;
         }
         if self.pointers.is_empty() || cancel {
             self.cancel_touches();
@@ -1482,7 +1817,191 @@ impl Keyboard {
         self.pressed = None;
         self.preview = None;
         self.cursor_mode = false;
+        self.selecting = false;
         self.drag = None;
+        self.popup = None;
+        self.popup_owner = None;
+        self.shift_held = None;
+    }
+
+    /// A finger moved on a typing key or after a page key: the key under it now is the one typed
+    /// on release, and the preview follows it (docs/IME-IOS-PARITY.md, section 1). True when the
+    /// move was handled here.
+    fn slide(&mut self, out: &mut Out, id: i32, x: f32, y: f32) -> bool {
+        let Some(i) = self.pointers.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let Some(plan) = &self.plan else { return false };
+        let typing = |k: &layout::Key| matches!(k.kind(), KeyKind::Letter | KeyKind::Char);
+        let ptr = &self.pointers[i];
+        let page_slide = ptr.page_from.is_some();
+        if !page_slide {
+            if ptr.long_fired || self.cursor_mode {
+                return false;
+            }
+            let Some(k) = ptr.key.map(|k| &plan.keys[k]) else {
+                return false;
+            };
+            if !typing(k) {
+                return false;
+            }
+            // Large screens: flicking a key down types the character above its letter.
+            if matches!(plan.form, Form::Centered | Form::Split)
+                && let Some(fc) = variants::flick(k, self.chinese)
+            {
+                let (dx, dy) = (x - ptr.x, y - ptr.y);
+                let armed = dy > 0.45 * k.rect.h() && dx.abs() < 0.7 * k.rect.w();
+                if armed != ptr.flick {
+                    let ki = ptr.key.unwrap_or_default();
+                    let own = if k.is_letter() && self.shift != Shift::Off {
+                        k.text().to_uppercase()
+                    } else {
+                        k.text().to_string()
+                    };
+                    self.preview = Some(if armed {
+                        (ki, fc.to_string(), true)
+                    } else {
+                        (ki, own, false)
+                    });
+                    self.long_at = (!armed).then_some(self.clock + LONG_PRESS);
+                    self.pointers[i].flick = armed;
+                    out.redraw = true;
+                }
+                if armed {
+                    return true;
+                }
+            }
+            let ptr = &self.pointers[i];
+            let Some(k) = ptr.key.map(|k| &plan.keys[k]) else {
+                return false;
+            };
+            let slot = k.ghost.unwrap_or(k.rect);
+            if slot
+                .outset(plan.gap_x / 2.0, plan.gap_y / 2.0)
+                .contains(x, y)
+            {
+                return true;
+            }
+        }
+        let letters = self.letters_for_touch();
+        let r = match plan.ghost_at(x, y) {
+            Some(g) => Some(touch::Resolved {
+                key: g,
+                alts: plan.keys[g]
+                    .letter()
+                    .map(|c| vec![(c, 0.0)])
+                    .unwrap_or_default(),
+                core: true,
+            }),
+            None => self.touch.resolve(
+                x,
+                y,
+                plan.real_keys(),
+                letters.as_ref(),
+                plan.gap_x,
+                plan.gap_y,
+            ),
+        }
+        .filter(|r| typing(&plan.keys[r.key]));
+        let shift = self.shift != Shift::Off;
+        let ptr = &mut self.pointers[i];
+        ptr.last_x = x;
+        ptr.last_y = y;
+        match r {
+            Some(r) if Some(r.key) != ptr.key => {
+                let key = &plan.keys[r.key];
+                let t = if key.is_letter() && shift {
+                    key.text().to_uppercase()
+                } else {
+                    key.text().to_string()
+                };
+                ptr.key = Some(r.key);
+                ptr.alts = r.alts;
+                ptr.x = x;
+                ptr.y = y;
+                ptr.slid = true;
+                self.pressed = Some(r.key);
+                self.preview = Some((r.key, t, false));
+                self.long_at = (!page_slide).then_some(self.clock + LONG_PRESS);
+                out.redraw = true;
+            }
+            Some(_) => {}
+            None if page_slide && ptr.key.is_some() => {
+                ptr.key = None;
+                self.pressed = None;
+                self.preview = None;
+                out.redraw = true;
+            }
+            // Off every typing key: the key last under the finger stays.
+            None => {}
+        }
+        true
+    }
+
+    fn toggle_shift(&mut self) {
+        let now = self.now_hint();
+        self.shift = match self.shift {
+            Shift::Once if now - self.last_shift_at < DOUBLE_SHIFT => Shift::Lock,
+            Shift::Off => Shift::Once,
+            _ => Shift::Off,
+        };
+        self.last_shift_at = now;
+    }
+
+    fn set_page(&mut self, out: &mut Out, page: Page) {
+        self.page = page;
+        self.symbols_return = false;
+        self.symbols_typed = false;
+        self.replan();
+        self.show_idle(out);
+        out.layout = true;
+        if page == Page::Letters && out.query.is_none() {
+            self.update_auto_cap(out);
+        }
+    }
+
+    /// After a character was typed on a symbol page opened by a tap.
+    fn typed_on_symbols(&mut self, out: &mut Out, text: &str) {
+        if self.page == Page::Letters || !self.symbols_return {
+            return;
+        }
+        if text == "'" {
+            self.set_page(out, Page::Letters);
+        } else {
+            self.symbols_typed = true;
+        }
+    }
+
+    /// Types a variant chosen from a long press's row.
+    fn commit_variant(&mut self, out: &mut Out, text: &str) {
+        self.pending_touch = None;
+        self.undo = None;
+        if self.composing() {
+            self.take_first(out);
+        }
+        self.predictions.clear();
+        let t = if self.shift != Shift::Off {
+            text.to_uppercase()
+        } else {
+            text.to_string()
+        };
+        if t.chars().all(char::is_alphabetic) {
+            self.en_word.push_str(&t);
+        } else {
+            self.en_word.clear();
+        }
+        out.act(Action::Commit(t));
+        if self.shift_held.is_some() {
+            self.shift_used = true;
+        } else if self.shift == Shift::Once {
+            self.shift = Shift::Off;
+        }
+        self.show_idle(out);
+        self.typed_on_symbols(out, text);
+        if out.query.is_none() {
+            self.update_auto_cap(out);
+        }
+        out.redraw = true;
     }
 
     fn fire(&mut self, out: &mut Out, p: &Pointer) {
@@ -1492,6 +2011,9 @@ impl Keyboard {
             return;
         }
         self.on_key(out, k, p.alts.clone(), p.x, p.y);
+        if p.slid {
+            self.pending_touch = None;
+        }
     }
 
     fn on_long_press(&mut self, out: &mut Out) {
@@ -1505,10 +2027,21 @@ impl Keyboard {
             return;
         };
         match key.kind() {
+            KeyKind::Space if self.cursor_mode => {
+                // Held still in the trackpad: start selecting.
+                if !self.selecting && !self.cursor_moved {
+                    self.selecting = true;
+                    out.act(Action::Haptic(1));
+                    out.redraw = true;
+                }
+            }
             KeyKind::Space => {
                 self.pointers[i].long_fired = true;
                 self.cursor_mode = true;
+                self.selecting = false;
+                self.cursor_moved = false;
                 self.cursor_acc = (0.0, 0.0);
+                self.long_at = Some(self.clock + LONG_PRESS);
                 out.act(Action::Haptic(1));
                 out.redraw = true;
             }
@@ -1517,18 +2050,18 @@ impl Keyboard {
                 out.act(Action::ImePicker);
             }
             KeyKind::Letter | KeyKind::Char => {
-                let Some(alt) = key.spec.alt.clone() else {
+                let items = variants::variants(&key);
+                let (Some(plan), Some(w)) = (&self.plan, &self.window) else {
                     return;
                 };
-                self.pointers[i].long_fired = true;
-                self.preview = Some((k, alt.clone(), true));
-                out.act(Action::Haptic(1));
-                self.pending_touch = None;
-                self.undo = None;
-                if self.composing() {
-                    self.take_first(out);
+                if items.is_empty() || self.pointers[i].page_from.is_some() {
+                    return;
                 }
-                out.act(Action::Commit(alt));
+                self.pointers[i].long_fired = true;
+                self.popup = Some(Popup::new(k, &key.rect, items, plan.width, w.density));
+                self.popup_owner = Some(self.pointers[i].id);
+                self.preview = None;
+                out.act(Action::Haptic(1));
                 out.redraw = true;
             }
             _ => {}
@@ -1602,6 +2135,26 @@ impl Keyboard {
             .map(|d| d.preedit.clone())
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| letters.clone());
+        // A text replacement whose code is these letters comes first.
+        let mut decoded = decoded;
+        if self.committed.is_empty()
+            && let Some(phrase) = self.shortcut_for(&letters.replace('\'', ""))
+        {
+            decoded
+                .get_or_insert_with(Decoded::default)
+                .candidates
+                .insert(
+                    0,
+                    Candidate {
+                        text: phrase,
+                        consumed: self.presses.len(),
+                        reading: Vec::new(),
+                        cost: 0.0,
+                        corrected: false,
+                        user: false,
+                    },
+                );
+        }
         out.act(Action::Composing(format!("{}{}", self.committed, preedit)));
         self.letters = self
             .engine
@@ -1770,6 +2323,13 @@ impl Keyboard {
         self.pending_touch = (key.is_letter() && key.ghost.is_none()).then_some((k, x, y));
         if *key.kind() != KeyKind::Delete {
             self.undo = None;
+            self.revert = None;
+        }
+        if !matches!(
+            key.kind(),
+            KeyKind::Letter | KeyKind::Delete | KeyKind::Shift | KeyKind::Space
+        ) {
+            self.en_word.clear();
         }
         if self.voice && *key.kind() != KeyKind::Voice {
             out.act(Action::VoiceStop);
@@ -1790,10 +2350,14 @@ impl Keyboard {
                     } else {
                         key.text().to_string()
                     };
-                    out.act(Action::Commit(s));
-                    if self.shift == Shift::Once {
+                    out.act(Action::Commit(s.clone()));
+                    if self.shift_held.is_some() {
+                        self.shift_used = true;
+                    } else if self.shift == Shift::Once {
                         self.shift = Shift::Off;
                     }
+                    self.en_word.push_str(&s);
+                    self.offer_replacement();
                     self.show_idle(out);
                 }
             }
@@ -1810,12 +2374,19 @@ impl Keyboard {
                     self.take_first(out);
                 }
                 self.predictions.clear();
-                self.predictions.clear();
                 out.act(Action::Commit(key.text().to_string()));
                 self.show_idle(out);
-                self.update_auto_cap(out);
+                self.typed_on_symbols(out, key.text());
+                if out.query.is_none() {
+                    self.update_auto_cap(out);
+                }
             }
-            KeyKind::Space => self.on_space(out),
+            KeyKind::Space => {
+                self.on_space(out);
+                if self.page != Page::Letters && self.symbols_return && self.symbols_typed {
+                    self.set_page(out, Page::Letters);
+                }
+            }
             KeyKind::Enter => {
                 if self.composing() {
                     self.commit_letters(out);
@@ -1829,20 +2400,11 @@ impl Keyboard {
                     out.act(Action::Key(keycode::ENTER));
                 }
             }
-            KeyKind::Shift => {
-                let now = self.now_hint();
-                self.shift = match self.shift {
-                    Shift::Once if now - self.last_shift_at < DOUBLE_SHIFT => Shift::Lock,
-                    Shift::Off => Shift::Once,
-                    _ => Shift::Off,
-                };
-                self.last_shift_at = now;
-            }
+            KeyKind::Shift => self.toggle_shift(),
             KeyKind::Page(p) => {
-                self.page = *p;
-                self.replan();
-                self.show_idle(out);
-                out.layout = true;
+                let from = self.page;
+                self.set_page(out, *p);
+                self.symbols_return = from == Page::Letters && *p != Page::Letters;
             }
             KeyKind::Globe => {
                 if self.plain_only {
@@ -1873,6 +2435,16 @@ impl Keyboard {
                 out.all();
             }
             KeyKind::ImeSwitch => out.act(Action::ImePicker),
+            KeyKind::OneHand => {
+                if self.composing() {
+                    self.commit_letters(out);
+                }
+                let class = self.class().to_string();
+                self.state.forms.insert(class, Choice::Whole);
+                self.replan();
+                out.act(Action::Save);
+                out.all();
+            }
             KeyKind::Voice => {
                 if self.voice {
                     out.act(Action::VoiceStop);
@@ -1963,6 +2535,12 @@ impl Keyboard {
             return;
         }
         let now = self.now_hint();
+        if let Some((code, phrase)) = self.live_offer() {
+            self.start_replace(out, code, phrase, true);
+            self.last_space_at = now;
+            return;
+        }
+        self.en_word.clear();
         self.predictions.clear();
         self.show_idle(out);
         if self.config.config.double_space && now - self.last_space_at < DOUBLE_SPACE {
@@ -2000,6 +2578,22 @@ impl Keyboard {
             self.refresh_composition(out);
             return;
         }
+        if let Some((typed, original)) = self.revert.take()
+            && repeat == 0
+        {
+            out.query = Some((
+                Q_REVERT,
+                Pending::Revert {
+                    typed: typed.clone(),
+                    original,
+                },
+                Action::QueryTextBefore {
+                    id: Q_REVERT,
+                    n: utf16_len(&typed),
+                },
+            ));
+            return;
+        }
         if let Some((typed, presses)) = self.undo.take()
             && repeat == 0
             && !typed.is_empty()
@@ -2020,10 +2614,33 @@ impl Keyboard {
         self.plain_delete(out, repeat);
     }
 
+    /// Held long, delete takes the word before the cursor (read first, then deleted).
+    fn delete_word(&mut self, out: &mut Out) {
+        self.pending_touch = None;
+        self.undo = None;
+        self.revert = None;
+        self.en_word.clear();
+        self.predictions.clear();
+        if self.bar_mode == BarMode::Predictions {
+            self.show_idle(out);
+        }
+        out.query = Some((
+            Q_DELETE_WORD,
+            Pending::DeleteWord,
+            Action::QueryTextBefore {
+                id: Q_DELETE_WORD,
+                n: 64,
+            },
+        ));
+    }
+
     fn plain_delete(&mut self, out: &mut Out, repeat: u32) {
         self.undo = None;
+        self.revert = None;
         self.predictions.clear();
         out.act(Action::Backspace);
+        self.en_word.pop();
+        self.offer_replacement();
         self.show_idle(out);
         if repeat == 0 {
             self.update_auto_cap(out);
@@ -2034,6 +2651,10 @@ impl Keyboard {
         match self.bar_mode {
             BarMode::Candidates => self.pick(out, index),
             BarMode::Predictions => {
+                if let Some((code, phrase)) = self.live_offer() {
+                    self.start_replace(out, code, phrase, false);
+                    return;
+                }
                 let Some(w) = self.predictions.get(index).cloned() else {
                     return;
                 };
@@ -2124,6 +2745,23 @@ impl Keyboard {
                 self.cancel_touches();
                 out.all();
             }
+            frame::TOOL_UNDO | frame::TOOL_REDO | frame::TOOL_PASTE => {
+                if self.composing() {
+                    self.commit_letters(out);
+                }
+                let kind = match tool {
+                    frame::TOOL_UNDO => frame::EDIT_UNDO,
+                    frame::TOOL_REDO => frame::EDIT_REDO,
+                    _ => frame::EDIT_PASTE,
+                };
+                out.act(Action::Edit(kind));
+                out.act(Action::Haptic(0));
+                // What was there before is gone or changed: capitals and predictions start over.
+                self.en_word.clear();
+                self.revert = None;
+                self.predictions.clear();
+                self.show_idle(out);
+            }
             frame::TOOL_SETTINGS => out.act(Action::OpenSettings),
             frame::TOOL_HIDE => out.act(Action::Hide),
             _ => {}
@@ -2133,4 +2771,67 @@ impl Keyboard {
 
 fn utf16_len(s: &str) -> u16 {
     s.encode_utf16().count().min(u16::MAX as usize) as u16
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F)
+}
+
+/// Parts of an emoji sequence that never stand alone (joiner, variation selector, skin tone, tag).
+fn is_emoji_part(c: char) -> bool {
+    matches!(c as u32, 0x200D | 0xFE0E | 0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F)
+}
+
+/// How many UTF-16 units a word-wise delete takes from the end of `text`: the spaces before the
+/// cursor, then a run of letters and digits, or up to two Chinese characters, or one other
+/// character (a whole emoji sequence).
+fn word_before(text: &str) -> u16 {
+    let c: Vec<char> = text.chars().collect();
+    let mut i = c.len();
+    while i > 0 && c[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    if i > 0 {
+        let last = c[i - 1];
+        if is_cjk(last) {
+            let stop = i.saturating_sub(2);
+            while i > stop && is_cjk(c[i - 1]) {
+                i -= 1;
+            }
+        } else if last.is_alphanumeric() {
+            while i > 0 && c[i - 1].is_alphanumeric() && !is_cjk(c[i - 1]) {
+                i -= 1;
+            }
+        } else {
+            while i > 0 && is_emoji_part(c[i - 1]) {
+                i -= 1;
+            }
+            i = i.saturating_sub(1);
+            while i > 0 && c[i - 1] == '\u{200D}' {
+                i -= 1;
+                while i > 0 && is_emoji_part(c[i - 1]) {
+                    i -= 1;
+                }
+                i = i.saturating_sub(1);
+            }
+        }
+    }
+    c[i..].iter().map(|ch| ch.len_utf16()).sum::<usize>() as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_before;
+
+    #[test]
+    fn words_before_the_cursor() {
+        assert_eq!(word_before("hello world  "), 7);
+        assert_eq!(word_before("hello"), 5);
+        assert_eq!(word_before("我们今天去"), 2);
+        assert_eq!(word_before("ok, "), 2);
+        assert_eq!(word_before("hi 👍🏽"), 4);
+        assert_eq!(word_before("a 👩\u{200D}💻"), 5);
+        assert_eq!(word_before(""), 0);
+        assert_eq!(word_before("   "), 3);
+    }
 }

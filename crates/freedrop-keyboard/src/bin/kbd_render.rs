@@ -288,8 +288,14 @@ fn render(
         // As the shell draws them: the clipboard (or back to the keys) left, the rest right.
         let mut left = span_l + 28.0 * d;
         let mut x = span_r - 28.0 * d;
-        for t in bar.tools.iter().rev() {
-            let cx = if matches!(*t, frame::TOOL_CLIPBOARD | frame::TOOL_KEYBOARD) {
+        let lefts = bar.tools.iter().filter(|t| frame::tool_on_left(**t));
+        let rights = bar.tools.iter().rev().filter(|t| !frame::tool_on_left(**t));
+        for t in lefts.chain(rights) {
+            let cx = if frame::tool_on_left(*t) {
+                // The edit group stands a little apart from the clipboard.
+                if *t == frame::TOOL_UNDO && left > span_l + 28.0 * d {
+                    left += 12.0 * d;
+                }
                 left += 48.0 * d;
                 left - 48.0 * d
             } else {
@@ -305,6 +311,9 @@ fn render(
                 frame::TOOL_KEYBOARD => "⌨",
                 frame::TOOL_DELETE => "⌫",
                 frame::TOOL_SETTINGS => "⚙",
+                frame::TOOL_UNDO => "撤",
+                frame::TOOL_REDO => "重",
+                frame::TOOL_PASTE => "贴",
                 _ => "?",
             };
             c.text(cx, bar_h / 2.0, 18.0 * d, 24.0 * d, col, false, label);
@@ -462,6 +471,23 @@ fn main() {
         kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 1000)
     };
     let idle: Setup = |kb, _| kb.start_input(1, 0, false);
+    // Long press on e (English), the finger on the third variant.
+    let variants: Setup = |kb, _| {
+        kb.start_input(1, 0, false);
+        let n = kb.nodes();
+        let g = n.iter().find(|n| n.label.contains("英文")).unwrap().id;
+        kb.node_click(g as i32);
+        let n = kb.nodes();
+        let c = |l: &str| {
+            let r = n.iter().find(|n| n.label == l).unwrap().rect;
+            ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+        };
+        let ((x, y), (rx, _)) = (c("e"), c("r"));
+        kb.touch_event(TOUCH_DOWN, 0, x, y, x, y, 1000);
+        kb.tick(1400);
+        let x2 = x + 2.0 * (rx - x);
+        kb.touch_event(1, 0, x2, y - 90.0, x2, y - 90.0, 1450)
+    };
     let menu: Setup = |kb, _| {
         kb.start_input(1, 0, false);
         kb.bar(2, frame::TOOL_MORE as i32)
@@ -523,6 +549,20 @@ fn main() {
             clipboard,
         ),
         ("phone-idle", window(1080.0, 2400.0, 3.0), "", "", idle),
+        (
+            "phone-one-hand",
+            window(1080.0, 2400.0, 3.0),
+            "",
+            r#"{"forms":{"phone":"left"}}"#,
+            typing,
+        ),
+        (
+            "phone-variants",
+            window(1080.0, 2400.0, 3.0),
+            "",
+            "",
+            variants,
+        ),
         ("phone-menu", window(1080.0, 2400.0, 3.0), "", "", menu),
         ("phone-emoji", window(1080.0, 2400.0, 3.0), "", "", emoji),
         ("phone-emoji-night", night.clone(), "", "", emoji),

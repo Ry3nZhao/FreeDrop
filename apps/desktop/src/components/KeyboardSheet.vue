@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ImeConfig } from '../backend'
+import { FUZZY_PAIRS } from '../backend/types'
 import { useApp } from '../stores/app'
 import BottomSheet from './BottomSheet.vue'
 import Toggle from './Toggle.vue'
@@ -64,6 +65,30 @@ const touchKey = { off: 'touchOff', standard: 'touchStandard', strong: 'touchStr
 const splitModes = ['auto', 'on', 'off'] as const
 const splitKey = { auto: 'splitAuto', on: 'splitOn', off: 'splitOff' } as const
 const margins = ['auto', 'none', 'standard', 'wide'] as const
+
+function toggleFuzzy(pair: string) {
+  if (!config.value) return
+  const on = config.value.fuzzy ?? []
+  void set({ fuzzy: on.includes(pair) ? on.filter((p) => p !== pair) : [...on, pair] })
+}
+
+const newCode = ref('')
+const newPhrase = ref('')
+const canAdd = computed(() => newCode.value.trim() !== '' && newPhrase.value.trim() !== '')
+
+function addShortcut() {
+  if (!config.value || !canAdd.value) return
+  const code = newCode.value.trim()
+  const rest = (config.value.shortcuts ?? []).filter((s) => s.code.toLowerCase() !== code.toLowerCase())
+  void set({ shortcuts: [...rest, { code, phrase: newPhrase.value.trim() }] })
+  newCode.value = ''
+  newPhrase.value = ''
+}
+
+function removeShortcut(code: string) {
+  if (!config.value) return
+  void set({ shortcuts: (config.value.shortcuts ?? []).filter((s) => s.code !== code) })
+}
 const marginKey = { auto: 'marginAuto', none: 'marginNone', standard: 'marginStandard', wide: 'marginWide' } as const
 </script>
 
@@ -208,6 +233,76 @@ const marginKey = { auto: 'marginAuto', none: 'marginNone', standard: 'marginSta
             <Toggle :model-value="config.auto_cap" :label="t('ime.autoCap')" @update:model-value="set({ auto_cap: $event })" />
           </div>
         </section>
+
+        <h3 class="section-title">{{ t('ime.feedback') }}</h3>
+        <section class="card rows">
+          <div class="item">
+            <div class="grow">
+              <span class="label">{{ t('ime.sound') }}</span>
+              <span class="hint faint">{{ t('ime.soundHint') }}</span>
+            </div>
+            <Toggle :model-value="config.sound ?? false" :label="t('ime.sound')" @update:model-value="set({ sound: $event })" />
+          </div>
+          <div class="item">
+            <span class="label grow">{{ t('ime.haptics') }}</span>
+            <Toggle :model-value="config.haptics ?? true" :label="t('ime.haptics')" @update:model-value="set({ haptics: $event })" />
+          </div>
+        </section>
+
+        <h3 class="section-title">{{ t('ime.fuzzy') }}</h3>
+        <section class="card rows">
+          <div class="item col">
+            <div class="chips" role="group" :aria-label="t('ime.fuzzy')">
+              <button
+                v-for="p in FUZZY_PAIRS"
+                :key="p"
+                class="chip"
+                :class="{ on: (config.fuzzy ?? []).includes(p) }"
+                :aria-pressed="(config.fuzzy ?? []).includes(p)"
+                @click="toggleFuzzy(p)"
+              >
+                {{ p.replace('-', ' = ') }}
+              </button>
+            </div>
+            <span class="hint faint">{{ t('ime.fuzzyHint') }}</span>
+          </div>
+        </section>
+
+        <h3 class="section-title">{{ t('ime.shortcuts') }}</h3>
+        <section class="card rows">
+          <div v-for="s in config.shortcuts ?? []" :key="s.code" class="item">
+            <span class="grow">
+              <span class="label">{{ s.phrase }}</span>
+              <span class="hint faint">{{ s.code }}</span>
+            </span>
+            <button class="btn" :aria-label="t('ime.shortcutRemove', { code: s.code })" @click="removeShortcut(s.code)">×</button>
+          </div>
+          <p v-if="!(config.shortcuts ?? []).length" class="item hint faint">{{ t('ime.shortcutsEmpty') }}</p>
+          <div class="item col">
+            <div class="add-row">
+              <input
+                v-model="newCode"
+                class="field code"
+                maxlength="24"
+                autocapitalize="off"
+                autocomplete="off"
+                spellcheck="false"
+                :placeholder="t('ime.shortcutCode')"
+                :aria-label="t('ime.shortcutCode')"
+              />
+              <input
+                v-model="newPhrase"
+                class="field"
+                maxlength="500"
+                :placeholder="t('ime.shortcutPhrase')"
+                :aria-label="t('ime.shortcutPhrase')"
+                @keydown.enter="addShortcut"
+              />
+              <button class="btn" :disabled="!canAdd" @click="addShortcut">{{ t('ime.shortcutAdd') }}</button>
+            </div>
+            <span class="hint faint">{{ t('ime.shortcutsHint') }}</span>
+          </div>
+        </section>
         <p class="credits faint">{{ t('ime.credits') }}</p>
       </template>
     </div>
@@ -320,6 +415,38 @@ const marginKey = { auto: 'marginAuto', none: 'marginNone', standard: 'marginSta
 }
 .danger-text {
   color: var(--warn);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chip {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 16px;
+  border: var(--stroke) solid var(--line-strong);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
+}
+.chip.on {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: var(--acc-fg);
+}
+.add-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.add-row .field {
+  flex: 1;
+  min-width: 0;
+}
+.add-row .field.code {
+  flex: 0 0 30%;
 }
 .credits {
   text-align: center;

@@ -7,6 +7,7 @@
 
 pub mod compile;
 pub mod decoder;
+pub mod fuzzy;
 pub mod lexicon;
 pub mod syllables;
 pub mod user;
@@ -15,6 +16,7 @@ use std::io;
 use std::path::Path;
 
 pub use decoder::{Candidate, Decoded, Decoder, Key};
+pub use fuzzy::{Fuzzy, Rule};
 pub use lexicon::Lexicon;
 pub use user::UserDict;
 
@@ -23,6 +25,7 @@ pub struct Engine {
     layers: Vec<Lexicon>,
     user: UserDict,
     learning: bool,
+    fuzzy: Fuzzy,
 }
 
 fn mismatch() -> io::Error {
@@ -70,6 +73,7 @@ impl Engine {
             layers,
             user,
             learning: true,
+            fuzzy: Fuzzy::default(),
         })
     }
 
@@ -78,6 +82,7 @@ impl Engine {
             layers: vec![lex],
             user,
             learning: true,
+            fuzzy: Fuzzy::default(),
         }
     }
 
@@ -88,6 +93,7 @@ impl Engine {
             layers,
             user,
             learning: true,
+            fuzzy: Fuzzy::default(),
         }
     }
 
@@ -113,14 +119,23 @@ impl Engine {
     }
 
     fn decoder(&self) -> Decoder<'_> {
-        Decoder::new(
+        let mut d = Decoder::new(
             &self.layers,
             if self.learning {
                 Some(&self.user)
             } else {
                 None
             },
-        )
+        );
+        if !self.fuzzy.is_empty() {
+            d.fuzzy = Some(&self.fuzzy);
+        }
+        d
+    }
+
+    /// Turns on these fuzzy pinyin pairs (and off the others).
+    pub fn set_fuzzy(&mut self, rules: &[Rule]) {
+        self.fuzzy = Fuzzy::new(self.layers[0].syllables(), rules);
     }
 
     pub fn decode(&self, keys: &[Key]) -> Decoded {

@@ -8,15 +8,18 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyCharacterMap
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.RoundedCorner
@@ -24,6 +27,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import androidx.core.util.Consumer
@@ -319,6 +323,59 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
   // ------------------------------------------------------------------ frames
 
   /** Carries out a frame (docs/IME-BRIDGE.md, section 4). */
+  /** Shift down, [code], shift up: what a hardware keyboard sends to extend a selection. */
+  private fun sendShifted(ic: InputConnection?, code: Int) {
+    ic ?: return
+    val t = SystemClock.uptimeMillis()
+    val meta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+    val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+    val vk = KeyCharacterMap.VIRTUAL_KEYBOARD
+    fun ev(action: Int, key: Int, m: Int) = KeyEvent(t, t, action, key, 0, m, vk, 0, flags)
+    ic.sendKeyEvent(ev(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, meta))
+    ic.sendKeyEvent(ev(KeyEvent.ACTION_DOWN, code, meta))
+    ic.sendKeyEvent(ev(KeyEvent.ACTION_UP, code, meta))
+    ic.sendKeyEvent(ev(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0))
+    // An editor must not keep a sticky shift from this.
+    ic.clearMetaKeyStates(KeyEvent.META_SHIFT_MASK)
+  }
+
+  /**
+   * Undo, redo or paste in the editor: its own context-menu command where it has one (TextView
+   * and its kin), otherwise Ctrl+Z, Ctrl+Shift+Z or Ctrl+V. The keyboard never reads the
+   * clipboard for this.
+   */
+  private fun editCommand(ic: InputConnection?, kind: Int) {
+    ic ?: return
+    val id = when (kind) {
+      0 -> android.R.id.undo
+      1 -> android.R.id.redo
+      else -> android.R.id.paste
+    }
+    if (ic.performContextMenuAction(id)) return
+    val t = SystemClock.uptimeMillis()
+    var meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+    if (kind == 1) meta = meta or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+    val code = if (kind == 2) KeyEvent.KEYCODE_V else KeyEvent.KEYCODE_Z
+    val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+    val vk = KeyCharacterMap.VIRTUAL_KEYBOARD
+    ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, meta, vk, 0, flags))
+    ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, meta, vk, 0, flags))
+    ic.clearMetaKeyStates(KeyEvent.META_CTRL_MASK or KeyEvent.META_SHIFT_MASK)
+  }
+
+  /** The system's own key click (the setting is the keyboard's; silent and vibrate modes win). */
+  private fun playClick(kind: Int) {
+    val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+    if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+    val fx = when (kind) {
+      1 -> AudioManager.FX_KEYPRESS_DELETE
+      2 -> AudioManager.FX_KEYPRESS_SPACEBAR
+      3 -> AudioManager.FX_KEYPRESS_RETURN
+      else -> AudioManager.FX_KEYPRESS_STANDARD
+    }
+    am.playSoundEffect(fx, -1f)
+  }
+
   private fun apply(buffer: ByteBuffer?) {
     val f = try {
       Frame.read(buffer)
@@ -350,6 +407,9 @@ class FreeDropIme : InputMethodService(), KeyboardView.Listener {
         is Action.QueryTextBefore, is Action.QueryCaps, is Action.QueryClipboard -> query = a
         Action.VoiceStart -> main.post { startVoice() }
         Action.VoiceStop -> recognizer?.stopListening()
+        is Action.KeyShift -> sendShifted(ic, a.code)
+        is Action.Sound -> playClick(a.kind)
+        is Action.Edit -> editCommand(ic, a.kind)
       }
     }
     f.layout?.let { applyLayout(it) }
