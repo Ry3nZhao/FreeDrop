@@ -484,6 +484,17 @@ fn to_core(kind: &str, payload: &str) -> Result<String, String> {
         crate::ble::set_window_open(payload == "1");
         return Ok(String::new());
     }
+    // Updates (Updater.kt): download progress "done total", and how the system installer ended.
+    if kind == "update_progress" || kind == "update_result" {
+        if let Some(app) = APP.lock().unwrap().clone() {
+            if kind == "update_progress" {
+                crate::update::android_progress(&app, payload);
+            } else {
+                crate::update::android_install_result(&app, payload);
+            }
+        }
+        return Ok(String::new());
+    }
     let core = CORE.get().ok_or("the core is not running")?;
     let node = &core.node;
     // The core's facade may spawn tasks; give this (non-runtime) thread a runtime context.

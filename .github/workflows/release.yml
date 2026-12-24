@@ -1,0 +1,123 @@
+# A draft GitHub Release with every package, the update manifests and SHA256SUMS.txt, from a version
+# tag (docs/RELEASING.md, docs/UPDATER-DESIGN.md section 6).
+#
+#   vX.Y.Z        a release: once published, "latest" points at it and every installed copy is offered it
+#   vX.Y.Z-pre.N  a prerelease (N = 1..8): only copies with "Receive beta versions" are offered it
+#
+# The tag must match the version in apps/desktop/src-tauri/tauri.conf.json. The release is left as a
+# draft: nothing reaches users until a maintainer has checked it and pressed "Publish release".
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-pre\.([1-8]))?$ ]]; then
+            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-pre.N (N = 1..8)."
+            exit 1
+          fi
+          if (( BASH_REMATCH[2] > 999 || BASH_REMATCH[3] > 99 )); then
+            echo "::error::Minor must be at most 999 and patch at most 99 (Android versionCode rule)."
+            exit 1
+          fi
+          version="${tag#v}"
+          conf=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          if [[ "$conf" != "$version" ]]; then
+            echo "::error::tauri.conf.json says $conf, the tag says $version."
+            exit 1
+          fi
+          pubkey=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').plugins?.updater?.pubkey ?? ''")
+          if [[ -z "$pubkey" ]]; then
+            echo "::error::plugins.updater.pubkey in tauri.conf.json is empty (docs/RELEASING.md, one-time setup)."
+            exit 1
+          fi
+          if [[ ! -f apps/desktop/src-tauri/gen/android/signing/freedrop.lineage ]]; then
+            echo "::error::The Android key rotation lineage is missing (docs/RELEASING.md, one-time setup)."
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          if [[ -n "${BASH_REMATCH[4]}" ]]; then echo "prerelease=true" >>"$GITHUB_OUTPUT"; else echo "prerelease=false" >>"$GITHUB_OUTPUT"; fi
+
+  build:
+    name: Build
+    needs: check
+    uses: ./.github/workflows/bundle.yml
+    with:
+      release: true
+    secrets: inherit
+
+  publish:
+    name: Draft release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: FreeDrop-*
+          merge-multiple: true
+      - name: Name the command line tool
+        shell: bash
+        run: |
+          if [[ -f dist/freedrop ]]; then mv -v dist/freedrop dist/freedrop-macos-aarch64; fi
+          ls -l dist
+      # Release notes: docs/release-notes/<version>.md when it exists (its first lines also go into the
+      # manifests, which the app shows), otherwise GitHub's generated notes.
+      - name: Update manifests
+        shell: bash
+        run: |
+          notes="docs/release-notes/$VERSION.md"
+          node .github/scripts/make-update-manifest.mjs --dir dist --version "$VERSION" --notes-file "$notes"
+      - name: Sign the manifests
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for f in dist/latest.json dist/latest-android.json; do
+            npx --yes @tauri-apps/cli@^2 signer sign --app-version "$VERSION" "$f" >/dev/null
+            test -f "$f.sig"
+          done
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- * | tee SHA256SUMS.txt
+      - name: Create the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+        run: |
+          args=(--draft --verify-tag --title "FreeDrop $VERSION")
+          if [[ "$PRERELEASE" == "true" ]]; then args+=(--prerelease); fi
+          notes="docs/release-notes/$VERSION.md"
+          if [[ -f "$notes" ]]; then args+=(--notes-file "$notes"); else args+=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" dist/*
+          echo "Draft created. Check it (docs/RELEASING.md), then publish it on GitHub." >>"$GITHUB_STEP_SUMMARY"

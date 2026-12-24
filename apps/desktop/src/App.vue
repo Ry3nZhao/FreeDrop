@@ -49,7 +49,7 @@ watch(
 watch(
   () => app.openPage.value,
   (page) => {
-    if (page === 'ime') tab.value = 'settings'
+    if (page === 'ime' || page === 'update') tab.value = 'settings'
   },
   { immediate: true },
 )
@@ -80,6 +80,15 @@ function closeSetup() {
   }
 }
 
+// First start: ask once whether to check for updates (docs/UPDATER-DESIGN.md 2.6, Q4).
+// Not on top of the Android setup sheet; it comes after that one is closed.
+const updateAskOpen = computed(() => !!app.update.value?.ask && !setupOpen.value)
+const updateAsked = ref(false)
+function answerUpdate(check: boolean) {
+  updateAsked.value = true
+  void app.answerUpdateAsk(check)
+}
+
 /** Small dot on the History tab while something is in flight. */
 const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting' || x.state === 'transferring'))
 </script>
@@ -99,6 +108,7 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
         <span class="ic">
           <Icon :name="x.icon" :size="20" />
           <i v-if="x.key === 'history' && busy" class="busy" />
+          <i v-if="x.key === 'settings' && app.updateBadge.value" class="badge" />
         </span>
         <span class="lb">{{ t(`tabs.${x.key}`) }}</span>
       </button>
@@ -118,6 +128,14 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
       <p class="setup-intro muted">{{ t('android.setupIntro') }}</p>
       <div class="card setup-card"><AndroidSetup /></div>
       <button class="btn primary block" @click="closeSetup">{{ t('android.setupDone') }}</button>
+    </BottomSheet>
+
+    <BottomSheet :open="updateAskOpen && !updateAsked" :title="t('update.askTitle')" :dismissible="false" @close="answerUpdate(false)">
+      <p class="setup-intro muted">{{ t('update.askText') }}</p>
+      <div class="ask-actions">
+        <button class="btn primary block" @click="answerUpdate(true)">{{ t('update.askYes') }}</button>
+        <button class="btn ghost block" @click="answerUpdate(false)">{{ t('update.askNo') }}</button>
+      </div>
     </BottomSheet>
   </div>
 </template>
@@ -204,6 +222,21 @@ const busy = computed(() => app.transfers.value.some((x) => x.state === 'waiting
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--card);
+}
+.ask-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .busy {
   position: absolute;

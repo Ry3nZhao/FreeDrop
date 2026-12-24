@@ -14,7 +14,11 @@
 //   4. builds the keyboard's dictionary layers (rime-ice, pinned in
 //      crates/freedrop-ime/dict/source.json) into gen/android/app/src/main/assets/ime/
 //      base.lex, ext.lex and tencent.lex (docs/IME-DESIGN.md, section 3),
-//   5. runs Gradle with -PfreedropPrebuiltRust=true so its Rust task does nothing.
+//   5. writes app/tauri.properties (versionName, and versionCode by the rule below),
+//   6. runs Gradle with -PfreedropPrebuiltRust=true so its Rust task does nothing.
+//
+// The release APK comes out unsigned (app-<flavor>-release-unsigned.apk): the release workflow
+// signs it with apksigner, with the key rotation lineage (docs/UPDATER-DESIGN.md, 4.3).
 //
 // usage: node scripts/android-build.mjs [--release] [--targets aarch64,armv7,i686,x86_64]
 //                                       [--check] [--no-frontend] [--no-dict] [--no-gradle]
@@ -228,6 +232,30 @@ async function buildDictionary() {
     ...sources.map((s) => files[s] ?? fail(`dict/source.json has no ${s}.dict.yaml`)),
   ])
   run('cargo', ['run', '--release', '-p', 'freedrop-ime', '--bin', 'freedrop-dictc', '--', ...dictcArgs], { cwd: repoDir })
+}
+
+// ------------------------------------------------------------------ version
+
+// versionCode = major*1000000 + minor*1000 + patch*10 + n, where n = N for "-pre.N" (1..8) and 9
+// for a release, so a prerelease sorts below its release and everything sorts above 1.1.0
+// (1001000, the last version under the old rule). Same rule: src-tauri/src/update/verify.rs and
+// .github/workflows/release.yml. Written on every build, so no worktree needs a hand-copied file.
+function versionCode(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-pre\.([1-8]))?$/.exec(version)
+  if (!m) return null
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  if (minor > 999 || patch > 99) return null
+  return major * 1_000_000 + minor * 1_000 + patch * 10 + (m[4] ? Number(m[4]) : 9)
+}
+
+if (!checkOnly && !flag('--no-gradle')) {
+  const version = config.version
+  const code = versionCode(version) ?? fail(`version "${version}" does not fit X.Y.Z or X.Y.Z-pre.N (N = 1..8)`)
+  writeFileSync(
+    join(androidDir, 'app', 'tauri.properties'),
+    `tauri.android.versionName=${version}\ntauri.android.versionCode=${code}\n`,
+  )
+  console.log(`\nversion ${version}, versionCode ${code}`)
 }
 
 // ------------------------------------------------------------------ gradle

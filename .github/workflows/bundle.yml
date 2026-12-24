@@ -6,14 +6,28 @@
 #            otherwise (forks, secrets not set up) ad-hoc signed: docs/MACOS.md says how to open it then.
 #   Windows  .msi and NSIS setup .exe (unsigned)
 #   Linux    .deb and .AppImage
+#   Android  release APKs for arm64 and for all four ABIs (universal), signed with the release key
+#            and the key rotation lineage when the Android secrets are set (docs/UPDATER-DESIGN.md 4.3)
+#
+# Updater signatures (docs/UPDATER-DESIGN.md 2.4): with TAURI_SIGNING_PRIVATE_KEY set and a public key
+# in tauri.conf.json, every installer gets a <file>.sig bound to the version, and macOS also an
+# .app.tar.gz for the updater. Without them (forks, branches) the packages are built as before, with
+# a warning.
 #
 # Run it from the Actions tab (workflow_dispatch) or by pushing the macOS or integration branch.
+# The release workflow (release.yml) calls it with `release: true`: then every signature is required.
 name: Bundle
 
 on:
   workflow_dispatch:
   push:
     branches: [claude/macos-2b2c6e, claude/integration-abe3ff, 'claude/release-*']
+  workflow_call:
+    inputs:
+      release:
+        description: Fail instead of warning when a signing secret is missing.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +53,7 @@ jobs:
             bundles: dmg
             artifact: FreeDrop-macos-apple-silicon
             files: dmg/*.dmg
+            updater-arch: aarch64
             # The command line tool too: `freedrop ble-probe` shows what the Bluetooth radio does.
             cli: true
           - name: macOS (universal)
@@ -48,6 +63,7 @@ jobs:
             bundles: dmg
             artifact: FreeDrop-macos-universal
             files: dmg/*.dmg
+            updater-arch: universal
           - name: Windows
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -110,19 +126,57 @@ jobs:
             echo "::warning title=macOS signing::Setting up signing failed (see the log above), so the packages stay ad-hoc signed and are not notarised."
             bash .github/scripts/macos-signing.sh cleanup
           fi
+      # Updater signatures need the private key (a secret) and the public key the app is built with.
+      - name: Updater signing setup
+        id: updater
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RELEASE: ${{ inputs.release }}
+        run: bash .github/scripts/updater-signing.sh setup
       # The Tauri CLI builds the frontend (beforeBuildCommand), the app and the bundles. With signing set
       # up it also signs the app (hardened runtime, entitlements.plist) and the dmg, and notarises and
-      # staples the app.
+      # staples the app. With the updater key it writes the updater signatures.
       - name: Build and bundle
         working-directory: apps/desktop
         shell: bash
-        run: npx --yes @tauri-apps/cli@^2 build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater.outputs.enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.updater.outputs.enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          extra=()
+          if [[ "${{ steps.updater.outputs.enabled }}" == "true" ]]; then
+            extra=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          npx --yes @tauri-apps/cli@^2 build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${extra[@]}"
       - name: Collect bundles
         shell: bash
         run: |
           mkdir -p out
           cd apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle
           cp -v ${{ matrix.files }} "$GITHUB_WORKSPACE/out/"
+          if [[ "${{ steps.updater.outputs.enabled }}" == "true" ]]; then
+            for f in ${{ matrix.files }}; do
+              if [[ -f "$f.sig" ]]; then cp -v "$f.sig" "$GITHUB_WORKSPACE/out/"; fi
+            done
+            # macOS: the updater's archive is "FreeDrop.app.tar.gz" for both builds; name it by version and
+            # architecture, as the manifest expects (docs/UPDATER-DESIGN.md 2.3).
+            if [[ -n "${{ matrix.updater-arch }}" ]]; then
+              version=$(node -p "require('$GITHUB_WORKSPACE/apps/desktop/src-tauri/tauri.conf.json').version")
+              name="FreeDrop_${version}_${{ matrix.updater-arch }}.app.tar.gz"
+              cp -v macos/*.app.tar.gz "$GITHUB_WORKSPACE/out/$name"
+              cp -v macos/*.app.tar.gz.sig "$GITHUB_WORKSPACE/out/$name.sig"
+            fi
+          fi
+      # Installers the CLI left without an updater signature (it may not sign .deb) get one here, bound
+      # to the version like the others.
+      - name: Sign the remaining installers for the updater
+        if: steps.updater.outputs.enabled == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash .github/scripts/updater-signing.sh sign-missing out
       # Tauri notarises the app inside the dmg but not the dmg itself.
       - name: Notarise the disk image
         if: steps.signing.outputs.signed == 'true'
@@ -172,3 +226,78 @@ jobs:
         if: always() && runner.os == 'macOS'
         shell: bash
         run: bash .github/scripts/macos-signing.sh cleanup
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 30.0.16248370
+      BUILD_TOOLS: 36.0.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;30.0.16248370
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/desktop/src-tauri
+            .
+          key: android
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      # Two release builds: arm64 only (most phones, smaller) and all four ABIs. The script writes
+      # tauri.properties (versionName, versionCode) and leaves the APKs unsigned.
+      - name: Build
+        working-directory: apps/desktop
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          chmod +x src-tauri/gen/android/gradlew
+          node scripts/android-build.mjs --release --targets aarch64
+          node scripts/android-build.mjs --release --no-frontend
+      - name: Sign
+        id: sign
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_OLD_KEYSTORE_BASE64: ${{ secrets.ANDROID_OLD_KEYSTORE_BASE64 }}
+          ANDROID_OLD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_OLD_KEYSTORE_PASSWORD }}
+          RELEASE: ${{ inputs.release }}
+        run: bash .github/scripts/android-signing.sh out
+      - name: Updater signing setup
+        id: updater
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RELEASE: ${{ inputs.release }}
+        run: bash .github/scripts/updater-signing.sh setup
+      - name: Sign the APKs for the updater
+        if: steps.updater.outputs.enabled == 'true' && steps.sign.outputs.signed == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash .github/scripts/updater-signing.sh sign-missing out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeDrop-android
+          if-no-files-found: error
+          path: out/*

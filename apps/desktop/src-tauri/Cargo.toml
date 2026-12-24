@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
@@ -23,7 +24,14 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
+# Update checks (src/update.rs): the signed manifests, the version order and the APK hash.
+minisign-verify = "0.3"
+semver = "1"
+sha2 = "0.10"
+# "Report a problem" (src/feedback.rs): redacting the summary, the prefilled issue address.
+regex = "1"
+percent-encoding = "2"
 
 freedrop-core = { path = "../../../crates/freedrop-core" }
 freedrop-net = { path = "../../../crates/freedrop-net" }
@@ -36,6 +44,11 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
+# The update manifests (src/update): the same HTTP client and TLS as the updater plugin.
+reqwest = { version = "0.13", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+os_info = { version = "3", default-features = false }
 
 # Windows 11 look (Mica backdrop, accent colour): see src/win_theme.rs. Both are already in
 # Tauri's dependency tree on Windows.
