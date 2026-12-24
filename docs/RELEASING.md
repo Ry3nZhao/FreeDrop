@@ -13,7 +13,8 @@ FreeDrop 的发版是“推标签 → CI 出草稿 → 人工检查 → 点发�
 
 做完这一节之前，`release.yml` 会在第一步就停下，并说明缺什么。
 
-下面的命令都是 PowerShell，在**仓库外**的一个安全目录里执行，例如 `$env:USERPROFILE\freedrop-keys`。生成的私钥文件不要放进仓库。
+下面的命令都是 PowerShell，在一个安全目录里执行，例如仓库外的 `$env:USERPROFILE\freedrop-keys`。生成的私钥文件不要提交进仓库。
+也可以把密钥放在仓库根目录的 `.secrets/` 里：这个目录已被 git 忽略，不会被提交。这时把下面命令里的 `$env:USERPROFILE\freedrop-keys` 换成这个目录。
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\freedrop-keys"

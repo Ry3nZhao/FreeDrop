@@ -5,6 +5,9 @@
 Thumbs.db
 *.tmp
 
+# Signing keys kept in the repository folder (docs/RELEASING.md section 1); never committed.
+.secrets/
+
 # Local Claude Code preview config
 .claude/
 
