@@ -1,6 +1,6 @@
 <script setup lang="ts">
 export type IconName =
-  | 'windows' | 'linux' | 'android' | 'macos' | 'ios' | 'unknown'
+  | 'windows' | 'linux' | 'android' | 'macos' | 'ios' | 'ipados' | 'harmonyos' | 'unknown'
   | 'radar' | 'history' | 'devices' | 'settings'
   | 'off' | 'person' | 'everyone'
   | 'arrow-up' | 'arrow-down' | 'check' | 'x' | 'alert' | 'clock'
@@ -21,7 +21,10 @@ const glyphs: Record<IconName, string> = {
   macos: '<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 19h19"/>',
   linux: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15H17"/>',
   android: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
-  ios: '<rect x="6.5" y="2.5" width="11" height="19" rx="3"/><path d="M10.5 5.5h3"/>',
+  // Phone with a notch bar at the top (iPhone), a tablet, and a phone with a round camera dot.
+  ios: '<rect x="6.5" y="2.5" width="11" height="19" rx="3"/><path d="M10.5 5h3"/>',
+  ipados: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M11 18.5h2"/>',
+  harmonyos: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><circle cx="12" cy="5.5" r="0.9" ' + F + '/>',
   unknown: '<rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="12" cy="12" r="1.2" ' + F + '/>',
 
   // Tabs. "Nearby" is a signal reaching out; "my devices" is the three shapes the app uses for

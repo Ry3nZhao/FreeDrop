@@ -6,6 +6,7 @@
 //! commands and events of a desktop or mobile shell.
 
 mod clip;
+mod ext;
 mod link;
 mod pair;
 mod session;
@@ -27,6 +28,7 @@ use crate::backend::{
 };
 use crate::beacon::{self, Beacon};
 use crate::clipboard::{ClipboardBackend, ClipboardConfig, ClipboardStatus};
+use crate::external::{ExternalProtocol, ProtocolStatus};
 use crate::group::{Group, MemberHint};
 use crate::id::{DeviceId, TransferId};
 use crate::identity::Identity;
@@ -63,6 +65,8 @@ pub struct Backends {
     pub introducers: Vec<Arc<dyn Introducer>>,
     /// Ways to set up a network with a device that shares none.
     pub links: Vec<Arc<dyn Link>>,
+    /// Other vendors' protocols (`docs/EXTERNAL-PROTOCOLS.md`).
+    pub external: Vec<Arc<dyn ExternalProtocol>>,
 }
 
 /// A running FreeDrop node. Cheap to clone; all clones share one node.
@@ -156,6 +160,8 @@ pub(crate) struct State {
     clipboard_config: ClipboardConfig,
     /// Staging directories (names) in use by running transfers.
     staging: HashSet<String>,
+    /// Peers and state of external protocols.
+    ext: ext::ExtState,
 }
 
 struct Gate(Weak<Inner>);
@@ -219,6 +225,7 @@ impl Node {
             last_devices: Vec::new(),
             clipboard_config: persisted.clipboard.unwrap_or_default(),
             staging: HashSet::new(),
+            ext: ext::ExtState::default(),
         };
         let inner = Arc::new(Inner {
             identity,
@@ -265,6 +272,7 @@ impl Node {
             discovery.start(tx.clone()).await?;
         }
         tokio::spawn(inner.clone().discovery_loop(rx));
+        inner.start_external().await;
         tokio::spawn(inner.clone().announcer());
         if !inner.backends.links.is_empty() {
             tokio::spawn(inner.clone().link_reaper());
@@ -333,6 +341,9 @@ impl Node {
         if paths.is_empty() {
             return Err(Error::InvalidInput("nothing to send".into()));
         }
+        if self.inner.is_external(&device) {
+            return self.inner.external_send_paths(device, paths).await;
+        }
         let plan = tokio::task::spawn_blocking(move || transfer::plan_files(&paths))
             .await
             .map_err(|e| Error::InvalidState(format!("planning task failed: {e}")))??;
@@ -348,6 +359,11 @@ impl Node {
     ) -> Result<TransferId> {
         if files.is_empty() {
             return Err(Error::InvalidInput("nothing to send".into()));
+        }
+        if self.inner.is_external(&device) {
+            return Err(Error::InvalidInput(
+                "files without a path cannot be sent over other protocols yet".into(),
+            ));
         }
         let plan = tokio::task::spawn_blocking(move || transfer::plan_open_files(files))
             .await
@@ -368,6 +384,12 @@ impl Node {
 
     /// Offer a text snippet to a device.
     pub async fn send_text(&self, device: DeviceId, text: String) -> Result<TransferId> {
+        if self.inner.is_external(&device) {
+            if text.is_empty() {
+                return Err(Error::InvalidInput("nothing to send".into()));
+            }
+            return self.inner.external_send_text(device, text);
+        }
         let plan = transfer::plan_text(text)?;
         self.inner.start_send(device, plan)
     }
@@ -404,6 +426,18 @@ impl Node {
         Ok(())
     }
 
+    /// Health of each external protocol (`protocols_changed` events carry
+    /// the same list).
+    pub fn protocol_statuses(&self) -> Vec<ProtocolStatus> {
+        self.inner.protocol_statuses()
+    }
+
+    /// The send sheet opened or closed: protocols that only look for
+    /// devices while it is open start or stop browsing.
+    pub async fn set_browsing(&self, on: bool) {
+        self.inner.set_browsing(on).await;
+    }
+
     pub fn get_visibility(&self) -> VisibilityState {
         self.inner.lock().visibility.current(now_unix_ms())
     }
@@ -417,6 +451,7 @@ impl Node {
         };
         self.inner.emit(Event::VisibilityChanged(state));
         self.inner.announce_wake.notify_one();
+        self.inner.sync_presence();
         state
     }
 
@@ -546,6 +581,7 @@ impl Node {
         for transport in &self.inner.backends.transports {
             transport.shutdown().await;
         }
+        self.inner.shutdown_external().await;
     }
 }
 
@@ -730,13 +766,7 @@ impl Inner {
                 claimed_kind.unwrap_or(DeviceKind::Unknown),
             )
         });
-        Device {
-            id: *id,
-            name,
-            kind,
-            trust: self.trust_of(st, id),
-            online,
-        }
+        Device::native(*id, name, kind, self.trust_of(st, id), online)
     }
 
     fn devices(&self, st: &State) -> Vec<Device> {
@@ -757,6 +787,8 @@ impl Inner {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.id.cmp(&b.id))
         });
+        // Other protocols' devices come last, grouped by protocol.
+        devices.extend(st.ext.peers.devices());
         devices
     }
 
@@ -1180,6 +1212,8 @@ impl Inner {
         let mut last: Option<Option<Announcement>> = None;
         loop {
             let (announcement, wait) = self.tick();
+            // Visibility may have expired or the name changed.
+            self.sync_presence();
             if last.as_ref() != Some(&announcement) {
                 for discovery in &self.backends.discoveries {
                     if let Err(err) = discovery.announce(announcement.clone()).await {

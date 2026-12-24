@@ -26,9 +26,9 @@ use std::path::PathBuf;
 use freedrop_core::ProfileConfig;
 #[cfg(not(target_os = "android"))]
 use freedrop_net::NetConfig;
-use tauri::{Manager, RunEvent};
 #[cfg(desktop)]
 use tauri::WindowEvent;
+use tauri::{Manager, RunEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use state::AppState;
@@ -43,9 +43,15 @@ use state::AppState;
 fn start_core(app: &tauri::App) -> Result<AppState, String> {
     let data_dir = match std::env::var_os("FREEDROP_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None => app.path().app_data_dir().map_err(|e| format!("cannot find the app data directory: {e}"))?,
+        None => app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("cannot find the app data directory: {e}"))?,
     };
-    let port = std::env::var("FREEDROP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let port = std::env::var("FREEDROP_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
     #[cfg(not(target_os = "ios"))]
     let profile = ProfileConfig {
         data_dir: Some(data_dir.clone()),
@@ -68,7 +74,37 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     // Bluetooth LE discovery is always part of the node where a backend exists; whether it does
     // anything is the user's setting, applied through the switch `ble::init` returns.
     let window_open = !std::env::args().any(|a| a == "--minimized");
-    let ble_control = ble::init(&state::load_prefs(&data_dir), false, window_open);
+    let prefs = state::load_prefs(&data_dir);
+    let ble_control = ble::init(&prefs, false, window_open);
+    // Other vendors' protocols, each behind its switch in settings (all off by default). One mDNS
+    // responder serves FreeDrop's own discovery and Quick Share.
+    // iOS: none of them are wired up yet, and the app may not open multicast sockets (discovery
+    // goes through the system's DNS-SD instead), so there is no hub either.
+    #[cfg(target_os = "ios")]
+    let (hub, protocols) = (None, Vec::new());
+    #[cfg(not(target_os = "ios"))]
+    let (hub, protocols) = {
+        let hub = freedrop_net::MdnsHub::new().map_err(|e| e.to_string())?;
+        let enabled = |p| prefs.protocols.get(&p).copied().unwrap_or(false);
+        let mut protocols =
+            freedrop_interop::switch::standard_modules(&data_dir, Some(hub.clone()), enabled);
+        // AirDrop runs on the awdl0 interface of the FreeDrop AirDrop component; without it, it shows as
+        // unavailable with the reason.
+        let airdrop_dir = data_dir.join("interop").join("airdrop");
+        protocols.insert(
+            0,
+            freedrop_interop::switch::Switchable::new(
+                freedrop_core::external::ProtocolId::AirDrop,
+                enabled(freedrop_core::external::ProtocolId::AirDrop),
+                Box::new(move || {
+                    std::sync::Arc::new(freedrop_proto_airdrop::AirDrop::new(
+                        freedrop_proto_airdrop::AirDropConfig::new(airdrop_dir.clone()),
+                    ))
+                }),
+            ),
+        );
+        (Some(hub), protocols)
+    };
     let node = tauri::async_runtime::block_on(freedrop_net::start_node(
         profile,
         NetConfig {
@@ -81,6 +117,8 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
             links: freedrop_link::platform_link().into_iter().collect(),
             #[cfg(target_os = "ios")]
             links: vec![ios::link()],
+            mdns_hub: hub,
+            external: protocols.iter().map(|p| p.clone() as _).collect(),
             ..NetConfig::default()
         },
     ))
@@ -98,14 +136,20 @@ fn start_core(app: &tauri::App) -> Result<AppState, String> {
     // core's `clipboard_sync` setting (applied immediately, persisted); an unsupported system is
     // recorded in the status (with a reason) instead of failing startup.
     #[cfg(not(target_os = "ios"))]
-    let clipboard = tauri::async_runtime::block_on(async { freedrop_clipboard::start_system_clipboard(&node) });
+    let clipboard =
+        tauri::async_runtime::block_on(async { freedrop_clipboard::start_system_clipboard(&node) });
     #[cfg(target_os = "ios")]
     let clipboard = tauri::async_runtime::block_on(async {
         ios::start_clipboard(&node);
         node.clipboard_status()
     });
-    eprintln!("freedrop: clipboard {:?} backend={:?} reason={:?}", clipboard.state, clipboard.backend, clipboard.reason);
-    Ok(AppState::new(node, data_dir))
+    eprintln!(
+        "freedrop: clipboard {:?} backend={:?} reason={:?}",
+        clipboard.state, clipboard.backend, clipboard.reason
+    );
+    let mut state = AppState::new(node, data_dir);
+    state.protocols = protocols;
+    Ok(state)
 }
 
 /// Android: the application class already started the node (it must also run while no
@@ -128,8 +172,10 @@ fn log_start_error(app: &tauri::App, message: &str) {
     if let Ok(dir) = app.path().app_log_dir() {
         use std::io::Write;
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut file) =
-            std::fs::OpenOptions::new().create(true).append(true).open(dir.join("startup-error.log"))
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("startup-error.log"))
         {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -159,7 +205,9 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
         ));
-        builder = builder.plugin(tauri_plugin_notification::init()).plugin(tauri_plugin_opener::init());
+        builder = builder
+            .plugin(tauri_plugin_notification::init())
+            .plugin(tauri_plugin_opener::init());
         // Installs updates from the verified manifest only (src/update); no JS access.
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -188,6 +236,14 @@ pub fn run() {
             commands::set_settings,
             commands::set_ui_locale,
             commands::get_clipboard_status,
+            commands::get_protocols,
+            commands::set_protocol,
+            commands::set_browsing,
+            commands::xiaomi_account,
+            commands::xiaomi_login_start,
+            commands::xiaomi_login_wait,
+            commands::xiaomi_login_cancel,
+            commands::xiaomi_logout,
             commands::get_platform,
             commands::get_system_theme,
             commands::android_call,

@@ -34,6 +34,7 @@ use tracing::{debug, warn};
 use super::session::linger;
 use super::{Inner, Session};
 use crate::backend::{BiStream, Connection};
+use crate::external::ProtocolId;
 use crate::id::{DeviceId, TransferId};
 use crate::model::{
     Device, Direction, Event, IncomingRequest, ItemKind, Thumbnail, Transfer, TransferItem,
@@ -778,6 +779,8 @@ impl Inner {
             created_at: now_unix_ms(),
             resumed_bytes: 0,
             resumable: false,
+            protocol: ProtocolId::FreeDrop,
+            verification_code: None,
             direct: false,
         };
         let cancel = CancellationToken::new();
@@ -1096,6 +1099,8 @@ pub(crate) async fn receive(
         resumed_bytes: 0,
         resumable: false,
         direct: inner.over_link(&session.conn),
+        protocol: ProtocolId::FreeDrop,
+        verification_code: None,
     };
     let cancel = CancellationToken::new();
     let (decision_tx, decision_rx) = oneshot::channel();
@@ -1126,6 +1131,8 @@ pub(crate) async fn receive(
                 .as_ref()
                 .map(|text| text.chars().take(TEXT_PREVIEW_CHARS).collect()),
             thumbnail,
+            verification_code: None,
+            identity_changed: false,
         }));
         tokio::select! {
             decision = decision_rx => decision.unwrap_or(false),

@@ -51,7 +51,10 @@ pub fn configured() -> bool {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
 }
 
 /// How this copy of FreeDrop was installed, which decides how it can be updated.
@@ -76,7 +79,10 @@ pub enum InstallKind {
 impl InstallKind {
     /// The app can install the update itself. macOS waits for a decision (docs, Q6).
     pub fn can_install(self) -> bool {
-        matches!(self, Self::Nsis | Self::Msi | Self::Appimage | Self::Deb | Self::Rpm | Self::Apk)
+        matches!(
+            self,
+            Self::Nsis | Self::Msi | Self::Appimage | Self::Deb | Self::Rpm | Self::Apk
+        )
     }
 
     /// With "automatic updates" on, a downloaded update is installed silently when the app quits.
@@ -221,7 +227,9 @@ pub fn status(app: &AppHandle) -> UpdateStatus {
         skipped: prefs.update_skip.clone(),
         phase: inner.phase,
         progress: match (inner.phase, inner.total) {
-            (Phase::Downloading, Some(total)) if total > 0 => Some((inner.done as f64 / total as f64).min(1.0)),
+            (Phase::Downloading, Some(total)) if total > 0 => {
+                Some((inner.done as f64 / total as f64).min(1.0))
+            }
             _ => None,
         },
     }
@@ -247,7 +255,11 @@ fn save_prefs(app: &AppHandle, f: impl FnOnce(&mut crate::state::UiPrefs)) {
 
 #[cfg(desktop)]
 fn zh(app: &AppHandle) -> bool {
-    app.state::<AppState>().locale.lock().unwrap().starts_with("zh")
+    app.state::<AppState>()
+        .locale
+        .lock()
+        .unwrap()
+        .starts_with("zh")
 }
 
 /// A transfer is waiting or running: installing would end it.
@@ -257,7 +269,12 @@ pub fn busy(app: &AppHandle) -> bool {
         .node
         .list_transfers()
         .iter()
-        .any(|t| matches!(t.state, TransferState::Waiting | TransferState::Transferring))
+        .any(|t| {
+            matches!(
+                t.state,
+                TransferState::Waiting | TransferState::Transferring
+            )
+        })
 }
 
 // ---------------------------------------------------------------------------- fetching
@@ -314,8 +331,10 @@ async fn locate(beta: bool, file: &str) -> Result<verify::Located, String> {
         });
     }
     let listing = fetch_text(&verify::releases_api_url()).await?;
-    let releases: serde_json::Value = serde_json::from_str(&listing).map_err(|e| format!("release list: {e}"))?;
-    verify::pick_release(&releases, file).ok_or_else(|| "no release with an update manifest".to_string())
+    let releases: serde_json::Value =
+        serde_json::from_str(&listing).map_err(|e| format!("release list: {e}"))?;
+    verify::pick_release(&releases, file)
+        .ok_or_else(|| "no release with an update manifest".to_string())
 }
 
 /// The signed manifest of the channel, verified.
@@ -338,7 +357,11 @@ fn available(manifest: &verify::Manifest, size: Option<u64>) -> Available {
 }
 
 #[cfg(desktop)]
-async fn find_update(app: &AppHandle, beta: bool, current: &Version) -> Result<Option<Available>, String> {
+async fn find_update(
+    app: &AppHandle,
+    beta: bool,
+    current: &Version,
+) -> Result<Option<Available>, String> {
     let manifest = fetch_manifest(beta, verify::DESKTOP_MANIFEST).await?;
     if manifest.version <= *current {
         return Ok(None);
@@ -373,9 +396,15 @@ fn device() -> Result<Device, String> {
 }
 
 #[cfg(target_os = "android")]
-async fn find_update(app: &AppHandle, beta: bool, current: &Version) -> Result<Option<Available>, String> {
+async fn find_update(
+    app: &AppHandle,
+    beta: bool,
+    current: &Version,
+) -> Result<Option<Available>, String> {
     let manifest = fetch_manifest(beta, verify::ANDROID_MANIFEST).await?;
-    let device = tauri::async_runtime::spawn_blocking(device).await.map_err(|e| e.to_string())??;
+    let device = tauri::async_runtime::spawn_blocking(device)
+        .await
+        .map_err(|e| e.to_string())??;
     let android: verify::AndroidManifest =
         serde_json::from_value(manifest.json.clone()).map_err(|e| format!("manifest: {e}"))?;
     if verify::parse_version(&android.version).as_ref() != Some(&manifest.version) {
@@ -385,7 +414,10 @@ async fn find_update(app: &AppHandle, beta: bool, current: &Version) -> Result<O
         return Ok(None);
     }
     if device.sdk < android.min_sdk {
-        return Err(format!("needs Android API {} (this phone: {})", android.min_sdk, device.sdk));
+        return Err(format!(
+            "needs Android API {} (this phone: {})",
+            android.min_sdk, device.sdk
+        ));
     }
     let apk = verify::choose_apk(&android.apks, &device.abi)
         .ok_or_else(|| format!("no package for {}", device.abi))?
@@ -402,7 +434,11 @@ async fn find_update(app: &AppHandle, beta: bool, current: &Version) -> Result<O
 }
 
 #[cfg(target_os = "ios")]
-async fn find_update(_app: &AppHandle, _beta: bool, _current: &Version) -> Result<Option<Available>, String> {
+async fn find_update(
+    _app: &AppHandle,
+    _beta: bool,
+    _current: &Version,
+) -> Result<Option<Available>, String> {
     Ok(None)
 }
 
@@ -419,14 +455,18 @@ fn discard_apk(inner: &mut Inner) {
 /// them and the last one is a day old.
 pub async fn check(app: AppHandle, manual: bool) -> Result<UpdateStatus, String> {
     let prefs = app.state::<AppState>().prefs.lock().unwrap().clone();
-    if !manual && (prefs.update_check != Some(true) || now_ms().saturating_sub(prefs.update_last_check) < CHECK_INTERVAL_MS) {
+    if !manual
+        && (prefs.update_check != Some(true)
+            || now_ms().saturating_sub(prefs.update_last_check) < CHECK_INTERVAL_MS)
+    {
         return Ok(status(&app));
     }
     if !configured() {
         return Err("this build has no update key".into());
     }
     let already = with_inner(&app, |inner| {
-        let already = inner.checking || matches!(inner.phase, Phase::Downloading | Phase::Installing);
+        let already =
+            inner.checking || matches!(inner.phase, Phase::Downloading | Phase::Installing);
         if !already {
             inner.checking = true;
             inner.error = None;
@@ -465,7 +505,8 @@ pub async fn check(app: AppHandle, manual: bool) -> Result<UpdateStatus, String>
             notify_available(&app, &found);
             save_prefs(&app, |p| p.update_notified = Some(found.version.clone()));
         }
-        if !skipped && prefs.update_auto && install_kind().can_install() && auto_download_allowed() {
+        if !skipped && prefs.update_auto && install_kind().can_install() && auto_download_allowed()
+        {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = download(app, true).await;
@@ -527,16 +568,25 @@ pub fn settings_changed(app: &AppHandle, channel_changed: bool) {
 fn notify_available(app: &AppHandle, found: &Available) {
     use tauri_plugin_notification::NotificationExt;
     let (title, body) = if zh(app) {
-        (format!("FreeDrop {} 可用", found.version), "打开 FreeDrop 的设置即可更新。".to_string())
+        (
+            format!("FreeDrop {} 可用", found.version),
+            "打开 FreeDrop 的设置即可更新。".to_string(),
+        )
     } else {
-        (format!("FreeDrop {} is available", found.version), "Open FreeDrop's settings to update.".to_string())
+        (
+            format!("FreeDrop {} is available", found.version),
+            "Open FreeDrop's settings to update.".to_string(),
+        )
     };
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
 #[cfg(target_os = "android")]
 fn notify_available(_app: &AppHandle, found: &Available) {
-    let _ = crate::android::call("update.notify", &serde_json::json!({ "state": "available", "version": found.version }).to_string());
+    let _ = crate::android::call(
+        "update.notify",
+        &serde_json::json!({ "state": "available", "version": found.version }).to_string(),
+    );
 }
 
 #[cfg(target_os = "ios")]
@@ -582,7 +632,10 @@ pub async fn download(app: AppHandle, auto: bool) -> Result<UpdateStatus, String
         if inner.available.is_none() {
             return Err("no update to download".to_string());
         }
-        if matches!(inner.phase, Phase::Downloading | Phase::Ready | Phase::Installing) {
+        if matches!(
+            inner.phase,
+            Phase::Downloading | Phase::Ready | Phase::Installing
+        ) {
             return Ok(false);
         }
         inner.phase = Phase::Downloading;
@@ -609,7 +662,10 @@ pub async fn download(app: AppHandle, auto: bool) -> Result<UpdateStatus, String
     #[cfg(target_os = "android")]
     if ok && auto {
         if let Some(found) = status(&app).available {
-            let _ = crate::android::call("update.notify", &serde_json::json!({ "state": "ready", "version": found.version }).to_string());
+            let _ = crate::android::call(
+                "update.notify",
+                &serde_json::json!({ "state": "ready", "version": found.version }).to_string(),
+            );
         }
     }
     #[cfg(not(target_os = "android"))]
@@ -624,7 +680,9 @@ pub async fn download(app: AppHandle, auto: bool) -> Result<UpdateStatus, String
 #[cfg(desktop)]
 fn updater(app: &AppHandle, for_exit: bool) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
-    let endpoint = verify::stable_url(verify::DESKTOP_MANIFEST).parse().map_err(|e| format!("{e}"))?;
+    let endpoint = verify::stable_url(verify::DESKTOP_MANIFEST)
+        .parse()
+        .map_err(|e| format!("{e}"))?;
     let mut builder = app
         .updater_builder()
         .pubkey(PUBKEY)
@@ -663,7 +721,10 @@ async fn download_inner(app: &AppHandle) -> Result<(), String> {
     let update = plugin_update(app, false)?;
     let progress_app = app.clone();
     let bytes = update
-        .download(move |chunk, total| progress(&progress_app, chunk as u64, total), || {})
+        .download(
+            move |chunk, total| progress(&progress_app, chunk as u64, total),
+            || {},
+        )
         .await
         .map_err(|e| e.to_string())?;
     with_inner(app, |inner| inner.ready = Some((update, bytes)));
@@ -677,20 +738,31 @@ async fn download_inner(_app: &AppHandle) -> Result<(), String> {
 
 #[cfg(target_os = "android")]
 async fn download_inner(app: &AppHandle) -> Result<(), String> {
-    let (apk, version_code) = with_inner(app, |inner| inner.apk.clone()).ok_or("no package chosen")?;
-    let version = with_inner(app, |inner| inner.available.as_ref().and_then(|a| verify::parse_version(&a.version)))
-        .ok_or("no update")?;
-    let request = serde_json::json!({ "url": apk.url, "size": apk.size, "name": apk.file_name() }).to_string();
-    let path = tauri::async_runtime::spawn_blocking(move || crate::android::call("update.download", &request))
-        .await
-        .map_err(|e| e.to_string())??;
+    let (apk, version_code) =
+        with_inner(app, |inner| inner.apk.clone()).ok_or("no package chosen")?;
+    let version = with_inner(app, |inner| {
+        inner
+            .available
+            .as_ref()
+            .and_then(|a| verify::parse_version(&a.version))
+    })
+    .ok_or("no update")?;
+    let request = serde_json::json!({ "url": apk.url, "size": apk.size, "name": apk.file_name() })
+        .to_string();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        crate::android::call("update.download", &request)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let checked = (|| -> Result<(), String> {
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         verify::verify_apk(&bytes, &apk, &version, PUBKEY)?;
         drop(bytes);
         let info = crate::android::call("update.inspect", &path)?;
         let info: serde_json::Value = serde_json::from_str(&info).map_err(|e| e.to_string())?;
-        if info.get("packageName").and_then(serde_json::Value::as_str) != Some("app.freedrop.android") {
+        if info.get("packageName").and_then(serde_json::Value::as_str)
+            != Some("app.freedrop.android")
+        {
             return Err("the package is not FreeDrop".into());
         }
         if info.get("versionCode").and_then(serde_json::Value::as_i64) != Some(version_code) {
@@ -726,7 +798,8 @@ pub async fn install(app: AppHandle) -> Result<String, String> {
 
 #[cfg(desktop)]
 async fn install_inner(app: AppHandle) -> Result<String, String> {
-    let (update, bytes) = with_inner(&app, |inner| inner.ready.take()).ok_or("nothing downloaded")?;
+    let (update, bytes) =
+        with_inner(&app, |inner| inner.ready.take()).ok_or("nothing downloaded")?;
     with_inner(&app, |inner| inner.phase = Phase::Installing);
     emit(&app);
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -760,9 +833,10 @@ async fn install_inner(_app: AppHandle) -> Result<String, String> {
 #[cfg(target_os = "android")]
 async fn install_inner(app: AppHandle) -> Result<String, String> {
     let path = with_inner(&app, |inner| inner.apk_path.clone()).ok_or("nothing downloaded")?;
-    let answer = tauri::async_runtime::spawn_blocking(move || crate::android::call("update.install", &path))
-        .await
-        .map_err(|e| e.to_string())??;
+    let answer =
+        tauri::async_runtime::spawn_blocking(move || crate::android::call("update.install", &path))
+            .await
+            .map_err(|e| e.to_string())??;
     if answer == "started" {
         with_inner(&app, |inner| inner.phase = Phase::Installing);
         emit(&app);

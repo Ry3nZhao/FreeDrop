@@ -60,14 +60,19 @@ pub fn verify_signature(data: &[u8], signature: &str, pubkey: &str) -> Result<St
         .map_err(|e| format!("public key: {e}"))?;
     let sig = Signature::decode(&base64_text(signature).map_err(|e| format!("signature: {e}"))?)
         .map_err(|e| format!("signature: {e}"))?;
-    key.verify(data, &sig, true).map_err(|e| format!("signature does not match: {e}"))?;
+    key.verify(data, &sig, true)
+        .map_err(|e| format!("signature does not match: {e}"))?;
     // Only now is the trusted comment trustworthy: the global signature covers it.
     Ok(sig.trusted_comment().to_owned())
 }
 
 /// A `key:value` field of a trusted comment (`file`, `version`, `timestamp`).
 pub fn signed_field<'a>(comment: &'a str, key: &str) -> Option<&'a str> {
-    comment.split('\t').find_map(|field| field.strip_prefix(key).and_then(|rest| rest.strip_prefix(':')))
+    comment.split('\t').find_map(|field| {
+        field
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix(':'))
+    })
 }
 
 /// Verifies a signed file: signature, the file name it was signed as, and (when the signature
@@ -103,7 +108,12 @@ pub struct Manifest {
     pub json: Value,
 }
 
-pub fn open_manifest(bytes: &[u8], signature: &str, pubkey: &str, file: &str) -> Result<Manifest, String> {
+pub fn open_manifest(
+    bytes: &[u8],
+    signature: &str,
+    pubkey: &str,
+    file: &str,
+) -> Result<Manifest, String> {
     // The version inside is only read once the signature checked out.
     verify_signature(bytes, signature, pubkey)?;
     let json: Value = serde_json::from_slice(bytes).map_err(|e| format!("manifest: {e}"))?;
@@ -116,7 +126,10 @@ pub fn open_manifest(bytes: &[u8], signature: &str, pubkey: &str, file: &str) ->
     Ok(Manifest {
         version,
         notes: json.get("notes").and_then(Value::as_str).map(str::to_owned),
-        pub_date: json.get("pub_date").and_then(Value::as_str).map(str::to_owned),
+        pub_date: json
+            .get("pub_date")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         json,
     })
 }
@@ -136,10 +149,18 @@ pub fn pick_release(releases: &Value, file: &str) -> Option<Located> {
     let prefix = download_prefix();
     let mut best: Option<(Version, Located)> = None;
     for release in releases.as_array()? {
-        if release.get("draft").and_then(Value::as_bool).unwrap_or(true) {
+        if release
+            .get("draft")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
             continue;
         }
-        let Some(version) = release.get("tag_name").and_then(Value::as_str).and_then(parse_version) else {
+        let Some(version) = release
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .and_then(parse_version)
+        else {
             continue;
         };
         let assets = release.get("assets").and_then(Value::as_array);
@@ -155,8 +176,17 @@ pub fn pick_release(releases: &Value, file: &str) -> Option<Located> {
         let (Some(manifest_url), Some(signature_url)) = (url_of(file), url_of(&sig_name)) else {
             continue;
         };
-        if best.as_ref().is_none_or(|(v, _)| version.cmp(v) == Ordering::Greater) {
-            best = Some((version, Located { manifest_url, signature_url }));
+        if best
+            .as_ref()
+            .is_none_or(|(v, _)| version.cmp(v) == Ordering::Greater)
+        {
+            best = Some((
+                version,
+                Located {
+                    manifest_url,
+                    signature_url,
+                },
+            ));
         }
     }
     best.map(|(_, located)| located)
@@ -220,7 +250,13 @@ pub fn verify_apk(bytes: &[u8], apk: &Apk, version: &Version, pubkey: &str) -> R
     if !hex.eq_ignore_ascii_case(apk.sha256.trim()) {
         return Err("SHA-256 does not match the manifest".into());
     }
-    verify_signed_file(bytes, &apk.signature, pubkey, apk.file_name(), Some(version))
+    verify_signed_file(
+        bytes,
+        &apk.signature,
+        pubkey,
+        apk.file_name(),
+        Some(version),
+    )
 }
 
 /// Android versionCode for a version (docs/UPDATER-DESIGN.md, section 5):
@@ -240,7 +276,12 @@ pub fn version_code(version: &Version) -> Option<i64> {
     if version.minor > 999 || version.patch > 99 {
         return None;
     }
-    Some(version.major as i64 * 1_000_000 + version.minor as i64 * 1_000 + version.patch as i64 * 10 + n)
+    Some(
+        version.major as i64 * 1_000_000
+            + version.minor as i64 * 1_000
+            + version.patch as i64 * 10
+            + n,
+    )
 }
 
 #[cfg(test)]
@@ -265,7 +306,10 @@ mod tests {
     #[test]
     fn signature_and_trusted_comment() {
         let comment = verify_signature(APK, APK_SIG, PUBKEY).unwrap();
-        assert_eq!(signed_field(&comment, "file"), Some("FreeDrop_1.2.0_android-arm64.apk"));
+        assert_eq!(
+            signed_field(&comment, "file"),
+            Some("FreeDrop_1.2.0_android-arm64.apk")
+        );
         assert_eq!(signed_field(&comment, "version"), Some("1.2.0"));
         assert!(verify_signature(b"apk-bytez", APK_SIG, PUBKEY).is_err());
         assert!(verify_signature(APK, MANIFEST_SIG, PUBKEY).is_err());
@@ -274,10 +318,14 @@ mod tests {
     #[test]
     fn manifest_needs_its_name_and_version_signed() {
         // This fixture was signed without --app-version: refused, the release workflow always passes it.
-        let err = open_manifest(MANIFEST, MANIFEST_SIG, PUBKEY, DESKTOP_MANIFEST).err().unwrap();
+        let err = open_manifest(MANIFEST, MANIFEST_SIG, PUBKEY, DESKTOP_MANIFEST)
+            .err()
+            .unwrap();
         assert!(err.contains("no version"), "{err}");
         // Signed as latest.json, presented as the Android manifest.
-        assert!(verify_signed_file(MANIFEST, MANIFEST_SIG, PUBKEY, ANDROID_MANIFEST, None).is_err());
+        assert!(
+            verify_signed_file(MANIFEST, MANIFEST_SIG, PUBKEY, ANDROID_MANIFEST, None).is_err()
+        );
         assert!(verify_signed_file(MANIFEST, MANIFEST_SIG, PUBKEY, DESKTOP_MANIFEST, None).is_ok());
     }
 
@@ -285,19 +333,37 @@ mod tests {
     fn apk_checks() {
         let apk = Apk {
             abi: "arm64-v8a".into(),
-            url: format!("{}v1.2.0/FreeDrop_1.2.0_android-arm64.apk", download_prefix()),
+            url: format!(
+                "{}v1.2.0/FreeDrop_1.2.0_android-arm64.apk",
+                download_prefix()
+            ),
             size: APK.len() as u64,
             sha256: "c5d0f0d1f3d4c0b0bd0e3a4a9b5ccce7a1fc9d71f0d6f23aa8e3d4f7c5e70f5e".into(),
             signature: APK_SIG.into(),
         };
-        let real = Sha256::digest(APK).iter().map(|b| format!("{b:02x}")).collect::<String>();
-        assert!(verify_apk(APK, &apk, &v("1.2.0"), PUBKEY).unwrap_err().contains("SHA-256"));
-        let apk = Apk { sha256: real, ..apk };
+        let real = Sha256::digest(APK)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        assert!(verify_apk(APK, &apk, &v("1.2.0"), PUBKEY)
+            .unwrap_err()
+            .contains("SHA-256"));
+        let apk = Apk {
+            sha256: real,
+            ..apk
+        };
         verify_apk(APK, &apk, &v("1.2.0"), PUBKEY).unwrap();
         // Signed for 1.2.0, announced as 1.3.0: an old package passed off as new.
-        assert!(verify_apk(APK, &apk, &v("1.3.0"), PUBKEY).unwrap_err().contains("version"));
-        let renamed = Apk { url: format!("{}v1.2.0/other.apk", download_prefix()), ..apk.clone() };
-        assert!(verify_apk(APK, &renamed, &v("1.2.0"), PUBKEY).unwrap_err().contains("signed as"));
+        assert!(verify_apk(APK, &apk, &v("1.3.0"), PUBKEY)
+            .unwrap_err()
+            .contains("version"));
+        let renamed = Apk {
+            url: format!("{}v1.2.0/other.apk", download_prefix()),
+            ..apk.clone()
+        };
+        assert!(verify_apk(APK, &renamed, &v("1.2.0"), PUBKEY)
+            .unwrap_err()
+            .contains("signed as"));
         let short = Apk { size: 3, ..apk };
         assert!(verify_apk(APK, &short, &v("1.2.0"), PUBKEY).is_err());
     }
@@ -312,7 +378,10 @@ mod tests {
             signature: String::new(),
         };
         let p = download_prefix();
-        let both = vec![apk("universal", &format!("{p}v1/u.apk")), apk("arm64-v8a", &format!("{p}v1/a.apk"))];
+        let both = vec![
+            apk("universal", &format!("{p}v1/u.apk")),
+            apk("arm64-v8a", &format!("{p}v1/a.apk")),
+        ];
         assert_eq!(choose_apk(&both, "arm64-v8a").unwrap().abi, "arm64-v8a");
         assert_eq!(choose_apk(&both, "x86_64").unwrap().abi, "universal");
         let foreign = vec![apk("arm64-v8a", "https://example.com/a.apk")];
@@ -340,10 +409,19 @@ mod tests {
         ]);
         let got = pick_release(&list, DESKTOP_MANIFEST).unwrap();
         assert_eq!(got.manifest_url, format!("{p}v1.2.1-pre.2/latest.json"));
-        assert_eq!(got.signature_url, format!("{p}v1.2.1-pre.2/latest.json.sig"));
+        assert_eq!(
+            got.signature_url,
+            format!("{p}v1.2.1-pre.2/latest.json.sig")
+        );
         // A final release outranks its prereleases.
-        let list = json!([rel("v1.2.1-pre.2", false, &full), rel("v1.2.1", false, &full)]);
-        assert_eq!(pick_release(&list, DESKTOP_MANIFEST).unwrap().manifest_url, format!("{p}v1.2.1/latest.json"));
+        let list = json!([
+            rel("v1.2.1-pre.2", false, &full),
+            rel("v1.2.1", false, &full)
+        ]);
+        assert_eq!(
+            pick_release(&list, DESKTOP_MANIFEST).unwrap().manifest_url,
+            format!("{p}v1.2.1/latest.json")
+        );
         // Assets hosted elsewhere are ignored.
         let odd = json!([{ "tag_name": "v9.0.0", "draft": false, "assets": [
             {"name": "latest.json", "browser_download_url": "https://example.com/latest.json"},

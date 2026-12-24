@@ -43,3 +43,119 @@ Rust crates, npm packages and Android libraries are pulled in by Cargo.lock,
 apps/desktop/package.json and the Gradle build. Their licenses (MIT, Apache-2.0, BSD-2/3-Clause,
 ISC, Zlib, MPL-2.0, Unicode-3.0, CC0, Unlicense and combinations of these) are all compatible
 with GPL-3.0. Each package carries its own license text.
+
+-------------------------------------------------------------------------------------------
+AirDrop support / AirDrop 支持（docs/AIRDROP.md）
+-------------------------------------------------------------------------------------------
+
+winawdl — radio_link pipe protocol (radio/radio_link.h, version 3)
+  Source:   https://github.com/raph559/winawdl  (commit 70fa66c5529860fa9c9cf4b73962197d367dd21c)
+  License:  MIT, full text in licenses/winawdl-MIT.txt
+  Copyright (c) 2026 Raphaël Richaud
+
+  crates/freedrop-radio-link is a Rust implementation of that protocol definition, so that
+  FreeDrop's AWDL service can talk to separately running user-mode radio processes.
+  crates/freedrop-radio-link 按该协议定义用 Rust 实现，用于和独立运行的用户态网卡进程通信。
+
+owly — owly-airdrop and owly-awdl crates (AirDrop protocol core and driver; AWDL)
+  Source:   https://github.com/t4t5/owly  (commit b611c3024924cf9fa20a048dfeaaafd3ce1e39c2)
+  License:  MIT, full text in licenses/owly-MIT.txt
+  Copyright (c) 2026 T4T5
+
+  Cargo dependencies of crates/freedrop-proto-airdrop (owly-airdrop) and
+  crates/freedrop-airdropd (owly-awdl), pinned to that commit; not modified.
+  crates/freedrop-proto-airdrop（owly-airdrop）和 crates/freedrop-airdropd（owly-awdl）的
+  Cargo 依赖，固定到上述提交，未修改。
+
+nekodrop / winawdl — driver INFs (register proxy, WinUSB binding)
+  Source:   https://github.com/zheznanohana/nekodrop  (commit 663f396a9875e4d2b1a87e9fc8e9959baefd040b)
+            driver/regproxy/winawdl_regproxy.inf, driver/winusb/nekodrop_winusb.inf,
+            both marked SPDX-License-Identifier: MIT; the first adapted from winawdl's
+            RTL8852CE proxy INF (https://github.com/raph559/winawdl)
+  License:  MIT, full text in licenses/winawdl-MIT.txt
+
+  installer/airdrop/driver/regproxy/freedrop_regproxy.inf and
+  installer/airdrop/driver/winusb/freedrop_winusb.inf are FreeDrop's versions of those INFs
+  (provider, file names, device list), under the same MIT terms.
+  上述两个 INF 的 FreeDrop 版本（改了提供者、文件名、设备列表），沿用 MIT。
+
+Wintun (wintun.dll, shipped beside freedrop-airdropd.exe in the AirDrop component)
+  Source:   https://www.wintun.net  (prebuilt, signed by WireGuard LLC)
+  License:  Prebuilt Binaries License (redistribution of the unmodified DLL); the Rust
+            bindings (wintun crate) are MIT
+  Copyright (C) 2018-2021 WireGuard LLC
+
+Referenced only, no code copied / 仅参考，未复制代码:
+  - zheznanohana/nekodrop (GPL-2.0): architecture, card list, driver signing approach,
+    the radio programs' command lines, how a card is given back
+  - seemoo-lab/opendrop, seemoo-lab/owl (GPL-3.0): AirDrop and AWDL protocol behaviour
+  - t4t5/owly (MIT): card list for Linux; owly-radio is a planned dependency of the Linux
+    service and will be listed above when added
+  - Linux ath12k (GPL-2.0): parameters quoted in docs/WCN7850-FEASIBILITY.md
+
+The Wi-Fi radio programs (freedrop-radio-*.exe, GPL-2.0-only) and the register-proxy driver
+(MIT) are built by radios/build.ps1 from nekodrop at the commit above and ship only in the
+optional AirDrop component, as separate programs that FreeDrop's service starts and talks to
+over a named pipe; none is linked into FreeDrop. The component carries their license texts,
+the firmware licenses and radios\SOURCES.txt, which names the corresponding source.
+网卡程序（freedrop-radio-*.exe，GPL-2.0-only）和寄存器代理驱动（MIT）由 radios/build.ps1 从上述
+nekodrop 提交构建，只随可选的 AirDrop 组件分发，是 FreeDrop 服务启动、经命名管道通信的独立程序，
+都不链接进 FreeDrop。组件里附它们的许可证全文、固件许可证和写明对应源码位置的 radios\SOURCES.txt。
+
+-------------------------------------------------------------------------------------------
+Other vendors' sharing protocols (crates/freedrop-interop) / 与其他厂商分享协议互通
+-------------------------------------------------------------------------------------------
+
+quickshare-cli-py — Quick Share protocol flow (receive, send, UKEY2, SecureMessage, PIN)
+  Source:   https://github.com/adityatelange/quickshare-cli-py  (commit 891c73b88720587470cec602bfe5a9cc321ef25a)
+  License:  MIT, full text in licenses/quickshare-cli-py-MIT.txt
+  Copyright (c) 2026 Aditya Telange
+
+  crates/freedrop-interop/src/quickshare/ is a Rust rewrite following its structure.
+  crates/freedrop-interop/src/quickshare/ 参照其结构用 Rust 重写。
+
+Google Nearby protocol buffer definitions (via quickshare-cli-py)
+  License:  Apache-2.0, full text in licenses/google-nearby-Apache-2.0.txt
+  Copyright 2020 Google LLC
+
+  crates/freedrop-interop/src/quickshare/pb.rs restates those messages as Rust structures with
+  the same field numbers. pb.rs 用同样的字段号把这些消息写成 Rust 结构。
+
+LocalSend protocol (https://github.com/localsend/protocol, v2.2): implemented from the public
+specification; no LocalSend code used. 按公开协议文档实现，未使用 LocalSend 代码。
+
+CatShare (https://github.com/kmod-midori/CatShare, commit 034a52b67fd1a5834c9cb3de2656dc244f3c3b3b)
+  License:  MIT, full text in licenses/CatShare-MIT.txt
+  Copyright 2025 Midori Kochiya
+
+  crates/freedrop-interop/src/mta/ implements the MTA protocol as CatShare does (UUIDs, advert
+  layout, key exchange, WebSocket messages, ZIP layout), rewritten in Rust.
+  mta/ 按 CatShare 的做法实现 MTA 协议，用 Rust 重写。
+
+mtapy (https://github.com/est/mtapy, commit b771d752914c3e8af718f9f5f1374478a760eaae), GPL-3.0: read for comparison only, no code
+  used. 只作对照阅读，未使用其代码。
+
+HyperClix (https://github.com/ZeroFormStudio/HyperClix, commit 94b9a26b1e259dbabd934d2bbdb98b9ced27fae0)
+  License:  MIT, full text in licenses/HyperClix-MIT.txt
+  Copyright (c) 2026 linglitel
+
+  crates/freedrop-interop/src/xiaomi/ follows its Xiaomi account sign-in, device certificate
+  request and peer certificate checks, the account handshake, the Lyra frame definitions
+  (pb.rs restates its auth.proto and lyra.proto with the same field numbers), the KCP settings
+  and the mDNS AppData layout, rewritten in Rust.
+  xiaomi/ 按其做法实现小米账号扫码登录、设备证书申请、对端证书校验、账号握手、Lyra 帧定义
+  （pb.rs 按同样字段号重写其 auth.proto 和 lyra.proto）、KCP 参数和 mDNS AppData 格式，用 Rust 重写。
+
+anDrop (https://github.com/TakeruF/androp, commit 5c808fcc1a6a8f0c783910698dec3ee05dcc3b55)
+  License:  GPL-3.0-only, the same as FreeDrop (full text in LICENSE)
+  Copyright (c) 2026 anDrop contributors
+
+  crates/freedrop-interop/src/xiaomi/{wire,session,express}.rs port its Lyra "everyone" mode
+  (Sources/lyra_control.py, lyra_session.py, lyra_receiver.py, lyra_lane.py, lyra_express.py)
+  to Rust: the session key agreement, the service request, the Express events, the data lanes
+  and the block format. anDrop credits TabletConnect (https://github.com/E7G/TabletConnect,
+  commit ee07bd5576b20cb2f880dc302116da4435b755e5, GPL-3.0, E7G and contributors) for the Lyra
+  LAN sender wire format.
+  xiaomi/ 下这三个文件把 anDrop 的小米互传“所有人可见”模式移植为 Rust：会话密钥协商、服务请求、
+  Express 事件、数据通道和数据块格式。anDrop 注明其 Lyra 局域网发送格式参考了 TabletConnect。
+  The planned Huawei adapter will also draw on anDrop. 计划中的华为分享也将参考 anDrop。

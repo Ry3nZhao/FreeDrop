@@ -30,9 +30,21 @@ struct Labels {
 
 fn labels(locale: &str) -> Labels {
     if locale.starts_with("zh") {
-        Labels { open: "打开 FreeDrop", off: "接收关闭", mine: "仅我的设备", everyone: "所有人（10 分钟）", quit: "退出" }
+        Labels {
+            open: "打开 FreeDrop",
+            off: "接收关闭",
+            mine: "仅我的设备",
+            everyone: "所有人（10 分钟）",
+            quit: "退出",
+        }
     } else {
-        Labels { open: "Open FreeDrop", off: "Receiving off", mine: "My devices only", everyone: "Everyone (10 min)", quit: "Quit" }
+        Labels {
+            open: "Open FreeDrop",
+            off: "Receiving off",
+            mine: "My devices only",
+            everyone: "Everyone (10 min)",
+            quit: "Quit",
+        }
     }
 }
 
@@ -54,12 +66,18 @@ pub fn hint_still_running(app: &AppHandle) {
     let zh = state.locale().starts_with("zh");
     let (title, body) = if cfg!(target_os = "macos") {
         if zh {
-            ("FreeDrop 仍在运行", "接收文件和共享剪贴板会继续工作。可以从菜单栏的图标重新打开或退出。")
+            (
+                "FreeDrop 仍在运行",
+                "接收文件和共享剪贴板会继续工作。可以从菜单栏的图标重新打开或退出。",
+            )
         } else {
             ("FreeDrop is still running", "Receiving and the shared clipboard keep working. Open or quit it from its icon in the menu bar.")
         }
     } else if zh {
-        ("FreeDrop 仍在运行", "接收文件和共享剪贴板会继续工作。可以从通知区域的图标重新打开或退出。")
+        (
+            "FreeDrop 仍在运行",
+            "接收文件和共享剪贴板会继续工作。可以从通知区域的图标重新打开或退出。",
+        )
     } else {
         ("FreeDrop is still running", "Receiving and the shared clipboard keep working. Open or quit it from its icon in the notification area.")
     };
@@ -90,7 +108,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", l.open, true, None::<&str>)?;
     let off = CheckMenuItem::with_id(app, "vis_off", l.off, true, false, None::<&str>)?;
     let mine = CheckMenuItem::with_id(app, "vis_mine", l.mine, true, true, None::<&str>)?;
-    let everyone = CheckMenuItem::with_id(app, "vis_everyone", l.everyone, true, false, None::<&str>)?;
+    let everyone =
+        CheckMenuItem::with_id(app, "vis_everyone", l.everyone, true, false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -109,7 +128,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
                 show_main_window(tray.app_handle());
             }
         });
@@ -117,7 +141,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
         builder = builder
-            .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray/tray-dark-32.png"))?)
+            .icon(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/tray/tray-dark-32.png"
+            ))?)
             .icon_as_template(true);
     }
     #[cfg(not(target_os = "macos"))]
@@ -126,7 +152,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     }
     builder.build(app)?;
 
-    app.manage(TrayState(Mutex::new(Some(TrayHandles { open, off, mine, everyone, quit }))));
+    app.manage(TrayState(Mutex::new(Some(TrayHandles {
+        open,
+        off,
+        mine,
+        everyone,
+        quit,
+    }))));
     sync_visibility(app, app.state::<AppState>().node.get_visibility().mode);
     Ok(())
 }

@@ -58,7 +58,11 @@ fn integrate_appimage(appimage: &Path) -> io::Result<()> {
     let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
     let installed = system_data_dirs()
         .into_iter()
-        .filter(|dir| appdir.as_ref().is_none_or(|appdir| !dir.starts_with(appdir)))
+        .filter(|dir| {
+            appdir
+                .as_ref()
+                .is_none_or(|appdir| !dir.starts_with(appdir))
+        })
         .any(|dir| dir.join("applications").join(&entry_name).is_file());
     if installed {
         return Ok(());
@@ -77,7 +81,11 @@ fn integrate_appimage(appimage: &Path) -> io::Result<()> {
         let dir = data_home.join("icons/hicolor").join(size).join("apps");
         write_if_changed(&dir, &format!("{ICON_NAME}.png"), png)?;
     }
-    write_if_changed(&data_home.join("applications"), &entry_name, entry.as_bytes())
+    write_if_changed(
+        &data_home.join("applications"),
+        &entry_name,
+        entry.as_bytes(),
+    )
 }
 
 fn data_home() -> Option<PathBuf> {
@@ -87,8 +95,12 @@ fn data_home() -> Option<PathBuf> {
 
 fn system_data_dirs() -> Vec<PathBuf> {
     let dirs = std::env::var_os("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty());
-    let dirs = dirs.as_deref().unwrap_or(OsStr::new("/usr/local/share:/usr/share"));
-    std::env::split_paths(dirs).filter(|dir| dir.is_absolute()).collect()
+    let dirs = dirs
+        .as_deref()
+        .unwrap_or(OsStr::new("/usr/local/share:/usr/share"));
+    std::env::split_paths(dirs)
+        .filter(|dir| dir.is_absolute())
+        .collect()
 }
 
 fn absolute(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -112,7 +124,9 @@ fn desktop_entry(appimage: &Path) -> io::Result<String> {
     let path = appimage
         .to_str()
         .filter(|path| !path.chars().any(char::is_control))
-        .ok_or_else(|| io::Error::other("the AppImage path cannot be written in a desktop entry"))?;
+        .ok_or_else(|| {
+            io::Error::other("the AppImage path cannot be written in a desktop entry")
+        })?;
     Ok(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -159,7 +173,10 @@ mod tests {
 
     #[test]
     fn entry_for_plain_path() {
-        let entry = desktop_entry(Path::new("/home/a/Applications/FreeDrop_0.1.0_amd64.AppImage")).unwrap();
+        let entry = desktop_entry(Path::new(
+            "/home/a/Applications/FreeDrop_0.1.0_amd64.AppImage",
+        ))
+        .unwrap();
         assert!(entry.starts_with("[Desktop Entry]\n"));
         assert!(entry.contains("\nTryExec=/home/a/Applications/FreeDrop_0.1.0_amd64.AppImage\n"));
         assert!(entry.contains("\nExec=\"/home/a/Applications/FreeDrop_0.1.0_amd64.AppImage\"\n"));
@@ -172,9 +189,14 @@ mod tests {
     fn exec_quoting() {
         // Quoting rule first, then the string escape doubles every backslash.
         let path = r#"/home/a/My Apps/50% "new"/$x`y`\z.AppImage"#;
-        assert_eq!(quote_exec_arg(path), r#""/home/a/My Apps/50%% \"new\"/\$x\`y\`\\z.AppImage""#);
+        assert_eq!(
+            quote_exec_arg(path),
+            r#""/home/a/My Apps/50%% \"new\"/\$x\`y\`\\z.AppImage""#
+        );
         let entry = desktop_entry(Path::new(path)).unwrap();
-        assert!(entry.contains(r#"Exec="/home/a/My Apps/50%% \\"new\\"/\\$x\\`y\\`\\\\z.AppImage""#));
+        assert!(
+            entry.contains(r#"Exec="/home/a/My Apps/50%% \\"new\\"/\\$x\\`y\\`\\\\z.AppImage""#)
+        );
         assert!(entry.contains(r#"TryExec=/home/a/My Apps/50% "new"/$x`y`\\z.AppImage"#));
     }
 
@@ -185,12 +207,16 @@ mod tests {
 
     #[test]
     fn writes_only_on_change() {
-        let dir = std::env::temp_dir().join(format!("freedrop-desktop-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("freedrop-desktop-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         write_if_changed(&dir, "a", b"one").unwrap();
         let before = fs::metadata(dir.join("a")).unwrap().modified().unwrap();
         write_if_changed(&dir, "a", b"one").unwrap();
-        assert_eq!(fs::metadata(dir.join("a")).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            fs::metadata(dir.join("a")).unwrap().modified().unwrap(),
+            before
+        );
         write_if_changed(&dir, "a", b"two").unwrap();
         assert_eq!(fs::read(dir.join("a")).unwrap(), b"two");
         assert!(!dir.join(".a.tmp").exists());

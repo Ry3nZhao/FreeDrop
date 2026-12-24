@@ -36,12 +36,16 @@ pub async fn draft(app: &AppHandle) -> FeedbackDraft {
         "{} ({} channel, {})",
         status.current_version(),
         status.channel_name(),
-        serde_json::to_value(update::install_kind()).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+        serde_json::to_value(update::install_kind())
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default(),
     );
     let app2 = app.clone();
-    let (system, extra_log) = tauri::async_runtime::spawn_blocking(move || (system_line(), recent_log(&app2)))
-        .await
-        .unwrap_or_default();
+    let (system, extra_log) =
+        tauri::async_runtime::spawn_blocking(move || (system_line(), recent_log(&app2)))
+            .await
+            .unwrap_or_default();
     let mut logs = diagnostics(app, &status);
     if !extra_log.trim().is_empty() {
         logs.push_str("\n\n");
@@ -49,11 +53,20 @@ pub async fn draft(app: &AppHandle) -> FeedbackDraft {
     }
     let logs = truncate(&redact(&logs, &known_names(app)), MAX_LOGS);
     let url = issue_url(&version, &system, &logs);
-    FeedbackDraft { url, version, system, logs }
+    FeedbackDraft {
+        url,
+        version,
+        system,
+        logs,
+    }
 }
 
 fn issue_url(version: &str, system: &str, logs: &str) -> String {
-    const QUERY: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+    const QUERY: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
     let enc = |s: &str| utf8_percent_encode(s, QUERY).to_string();
     format!(
         "https://github.com/{}/issues/new?template=bug_report.yml&version={}&devices={}&logs={}",
@@ -104,7 +117,10 @@ fn diagnostics(app: &AppHandle, status: &update::UpdateStatus) -> String {
     let last = if status.last_check_ms() == 0 {
         "never".to_string()
     } else {
-        format!("{} min ago", update::now_ms().saturating_sub(status.last_check_ms()) / 60_000)
+        format!(
+            "{} min ago",
+            update::now_ms().saturating_sub(status.last_check_ms()) / 60_000
+        )
     };
     out.push_str(&format!("\nupdate check: {last}"));
     if let Some(e) = status.error_text() {
@@ -116,8 +132,12 @@ fn diagnostics(app: &AppHandle, status: &update::UpdateStatus) -> String {
 #[cfg(desktop)]
 fn recent_log(app: &AppHandle) -> String {
     // The desktop app keeps no log except the reasons start-up failed.
-    let Ok(dir) = app.path().app_log_dir() else { return String::new() };
-    let Ok(text) = std::fs::read_to_string(dir.join("startup-error.log")) else { return String::new() };
+    let Ok(dir) = app.path().app_log_dir() else {
+        return String::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("startup-error.log")) else {
+        return String::new();
+    };
     let lines: Vec<&str> = text.lines().collect();
     let tail = &lines[lines.len().saturating_sub(5)..];
     format!("startup errors (last {}):\n{}", tail.len(), tail.join("\n"))
@@ -126,7 +146,9 @@ fn recent_log(app: &AppHandle) -> String {
 /// Android: this process's recent warnings and errors from logcat (Kotlin, `diag.log`).
 #[cfg(target_os = "android")]
 fn recent_log(_app: &AppHandle) -> String {
-    crate::android::call("diag.log", "").map(|l| format!("recent warnings:\n{l}")).unwrap_or_default()
+    crate::android::call("diag.log", "")
+        .map(|l| format!("recent warnings:\n{l}"))
+        .unwrap_or_default()
 }
 
 /// iOS: no log is kept.
@@ -183,8 +205,14 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)\b([0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", "<mac>"),
         // IPv6 (with ::, scope ids) before IPv4 and hex
         // (compressed "fe80::1%12" and the full form; not "12:30:45" or "std::fs")
-        (r"(?i)\b(?:[0-9a-f]{1,4}:)*[0-9a-f]{0,4}::(?:[0-9a-f]{1,4}:)*[0-9a-f]{1,4}\b(?:%\w+)?", "<ip>"),
-        (r"(?i)\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b(?:%\w+)?", "<ip>"),
+        (
+            r"(?i)\b(?:[0-9a-f]{1,4}:)*[0-9a-f]{0,4}::(?:[0-9a-f]{1,4}:)*[0-9a-f]{1,4}\b(?:%\w+)?",
+            "<ip>",
+        ),
+        (
+            r"(?i)\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b(?:%\w+)?",
+            "<ip>",
+        ),
         (r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b", "<ip>"),
         // Windows and Unix paths, content URIs
         (r"(?i)\b[a-z]:\\[^\s,;)]*", "<path>"),
@@ -224,12 +252,24 @@ mod tests {
                     uri content://media/external/images/1 token dGhpc2lzYXZlcnlsb25nYmFzZTY0dG9rZW52YWx1ZQ==";
         let out = redact(text, &names);
         for leak in [
-            "holiday", "Ryen", "192.168", "fe80", "Pixel", "9f86d0", "aa:bb", "Downloads", "example.com", "media/external",
+            "holiday",
+            "Ryen",
+            "192.168",
+            "fe80",
+            "Pixel",
+            "9f86d0",
+            "aa:bb",
+            "Downloads",
+            "example.com",
+            "media/external",
             "dGhpc2l",
         ] {
             assert!(!out.contains(leak), "{leak} left in: {out}");
         }
-        assert!(out.contains("<device>") && out.contains("<ip>") && out.contains("<path>"), "{out}");
+        assert!(
+            out.contains("<device>") && out.contains("<ip>") && out.contains("<path>"),
+            "{out}"
+        );
         // Ordinary words, versions and counts stay readable.
         let plain = "clipboard: Running, enabled true, backend wl-clipboard (version 2.2.1), 3 online at 12:30:45 in freedrop_net::mdns";
         assert_eq!(redact(plain, &[]), plain);

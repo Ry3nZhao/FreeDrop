@@ -44,8 +44,23 @@ fn parse_palette(bytes: &[u8]) -> Option<AccentPalette> {
     if bytes.len() < 28 {
         return None;
     }
-    let c = |i: usize| format!("#{:02x}{:02x}{:02x}", bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2]);
-    Some(AccentPalette { light3: c(0), light2: c(1), light1: c(2), base: c(3), dark1: c(4), dark2: c(5), dark3: c(6) })
+    let c = |i: usize| {
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            bytes[i * 4],
+            bytes[i * 4 + 1],
+            bytes[i * 4 + 2]
+        )
+    };
+    Some(AccentPalette {
+        light3: c(0),
+        light2: c(1),
+        light1: c(2),
+        base: c(3),
+        dark1: c(4),
+        dark2: c(5),
+        dark3: c(6),
+    })
 }
 
 fn read_accent() -> Option<AccentPalette> {
@@ -59,7 +74,10 @@ fn read_accent() -> Option<AccentPalette> {
 }
 
 pub fn system_theme() -> SystemTheme {
-    SystemTheme { mica: MICA.load(Ordering::Relaxed), accent: read_accent() }
+    SystemTheme {
+        mica: MICA.load(Ordering::Relaxed),
+        accent: read_accent(),
+    }
 }
 
 #[cfg(test)]
@@ -70,8 +88,8 @@ mod tests {
     fn parses_default_blue_palette() {
         // The palette Windows ships for its default blue accent.
         let bytes: [u8; 32] = [
-            0x99, 0xeb, 0xff, 0, 0x4c, 0xc2, 0xff, 0, 0x00, 0x91, 0xf8, 0, 0x00, 0x78, 0xd4, 0, 0x00, 0x67, 0xc0, 0,
-            0x00, 0x3e, 0x92, 0, 0x00, 0x1a, 0x68, 0, 0xf7, 0x63, 0x0c, 0,
+            0x99, 0xeb, 0xff, 0, 0x4c, 0xc2, 0xff, 0, 0x00, 0x91, 0xf8, 0, 0x00, 0x78, 0xd4, 0,
+            0x00, 0x67, 0xc0, 0, 0x00, 0x3e, 0x92, 0, 0x00, 0x1a, 0x68, 0, 0xf7, 0x63, 0x0c, 0,
         ];
         let p = parse_palette(&bytes).unwrap();
         assert_eq!(p.base, "#0078d4");

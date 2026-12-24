@@ -120,7 +120,11 @@ pub unsafe extern "C" fn freedrop_ios_event(kind: *const c_char, payload: *const
             if let Some(clipboard) = CLIPBOARD.get().cloned() {
                 // Not on the main thread, and not on a thread of the async runtime.
                 std::thread::spawn(move || {
-                    clipboard.local_copy(LocalCopy { text: Some(payload), png: None, sensitive: false })
+                    clipboard.local_copy(LocalCopy {
+                        text: Some(payload),
+                        png: None,
+                        sensitive: false,
+                    })
                 });
             }
         }
@@ -136,7 +140,10 @@ pub unsafe extern "C" fn freedrop_ios_event(kind: *const c_char, payload: *const
 ///
 /// `token` must be a NUL-terminated string and `len` a valid pointer.
 #[no_mangle]
-pub unsafe extern "C" fn freedrop_ios_clipboard_image(token: *const c_char, len: *mut usize) -> *mut u8 {
+pub unsafe extern "C" fn freedrop_ios_clipboard_image(
+    token: *const c_char,
+    len: *mut usize,
+) -> *mut u8 {
     let token = string(token);
     let Some(clipboard) = CLIPBOARD.get() else {
         return std::ptr::null_mut();
@@ -162,7 +169,9 @@ pub unsafe extern "C" fn freedrop_ios_clipboard_image(token: *const c_char, len:
 #[no_mangle]
 pub unsafe extern "C" fn freedrop_ios_free_bytes(bytes: *mut u8, len: usize) {
     if !bytes.is_null() {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(bytes, len)));
+        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            bytes, len,
+        )));
     }
 }
 
@@ -176,7 +185,10 @@ pub fn attach_app(app: AppHandle) {
 /// The container's path changes when the app is reinstalled or updated, so this is worked out
 /// at every start rather than stored.
 pub fn documents_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")).join("Documents")
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+        .join("Documents")
 }
 
 /// The device name for a new profile: what the user named the iPhone / iPad, as far as iOS
@@ -185,7 +197,9 @@ pub fn first_device_name(data_dir: &Path) -> Option<String> {
     if data_dir.join("settings.json").exists() {
         return None;
     }
-    call("device.name", "").ok().filter(|name| !name.trim().is_empty())
+    call("device.name", "")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
 }
 
 // ---------------------------------------------------------------------------- clipboard
@@ -238,7 +252,9 @@ impl ClipboardBackend for IosClipboard {
 
 /// Attach the pasteboard to the node (the counterpart of `start_system_clipboard`).
 pub fn start_clipboard(node: &Node) {
-    let clipboard = CLIPBOARD.get_or_init(|| Arc::new(AndroidClipboard::new(Arc::new(Port)))).clone();
+    let clipboard = CLIPBOARD
+        .get_or_init(|| Arc::new(AndroidClipboard::new(Arc::new(Port))))
+        .clone();
     if let Err(err) = node.clipboard_start(Arc::new(IosClipboard(clipboard))) {
         node.clipboard_mark_unsupported(err.to_string());
     }
@@ -250,7 +266,10 @@ pub fn start_clipboard(node: &Node) {
 /// the extra time iOS grants (about half a minute), and tell the user about requests and
 /// finished receives with a notification when the app is not in front (Swift checks that).
 pub fn transfer_updated(app: &AppHandle, t: &Transfer) {
-    let active = matches!(t.state, TransferState::Waiting | TransferState::Transferring);
+    let active = matches!(
+        t.state,
+        TransferState::Waiting | TransferState::Transferring
+    );
     let (was_busy, busy) = {
         let mut guard = ACTIVE.lock().unwrap();
         let set = guard.get_or_insert_with(HashSet::new);
@@ -266,23 +285,36 @@ pub fn transfer_updated(app: &AppHandle, t: &Transfer) {
         let _ = call(if busy { "bg.begin" } else { "bg.end" }, "");
     }
     let first_time = |id: &str| {
-        app.try_state::<AppState>().is_some_and(|state| state.notified.lock().unwrap().insert(id.to_owned()))
+        app.try_state::<AppState>()
+            .is_some_and(|state| state.notified.lock().unwrap().insert(id.to_owned()))
     };
-    if t.direction == Direction::Receive && t.state == TransferState::Done && first_time(&t.id.to_string()) {
+    if t.direction == Direction::Receive
+        && t.state == TransferState::Done
+        && first_time(&t.id.to_string())
+    {
         let zh = zh(app);
-        let title = if zh { format!("已收到来自 {} 的内容", t.peer_name) } else { format!("Received from {}", t.peer_name) };
+        let title = if zh {
+            format!("已收到来自 {} 的内容", t.peer_name)
+        } else {
+            format!("Received from {}", t.peer_name)
+        };
         notify(&title, &summary(t, zh));
     }
 }
 
 pub fn incoming_request(app: &AppHandle, t: &Transfer) {
     let zh = zh(app);
-    let title = if zh { format!("{} 想给你发送", t.peer_name) } else { format!("{} wants to send you", t.peer_name) };
+    let title = if zh {
+        format!("{} 想给你发送", t.peer_name)
+    } else {
+        format!("{} wants to send you", t.peer_name)
+    };
     notify(&title, &summary(t, zh));
 }
 
 fn zh(app: &AppHandle) -> bool {
-    app.try_state::<AppState>().is_some_and(|state| state.locale().starts_with("zh"))
+    app.try_state::<AppState>()
+        .is_some_and(|state| state.locale().starts_with("zh"))
 }
 
 fn summary(t: &Transfer, zh: bool) -> String {
@@ -321,23 +353,34 @@ impl freedrop_link::LinkDriver for IosLink {
         true
     }
 
-    fn host(&self, _ssid: &str, _passphrase: &str) -> Result<freedrop_core::backend::HostedLink, String> {
+    fn host(
+        &self,
+        _ssid: &str,
+        _passphrase: &str,
+    ) -> Result<freedrop_core::backend::HostedLink, String> {
         Err("iOS cannot host a network".into())
     }
 
     fn join(&self, credentials: &freedrop_core::link::LinkCredentials) -> Result<(), String> {
-        let request = serde_json::json!({ "ssid": credentials.ssid, "passphrase": credentials.passphrase });
+        let request =
+            serde_json::json!({ "ssid": credentials.ssid, "passphrase": credentials.passphrase });
         call("wifi.join", &request.to_string())?;
         // Joined: wait for an address next to the host's.
         let host = *credentials.endpoint.ip();
         let deadline = std::time::Instant::now() + JOIN_ADDRESS_WAIT;
         while std::time::Instant::now() < deadline {
-            if freedrop_link::local_ipv4().iter().any(|(ip, prefix)| freedrop_link::in_subnet(host, *ip, *prefix)) {
+            if freedrop_link::local_ipv4()
+                .iter()
+                .any(|(ip, prefix)| freedrop_link::in_subnet(host, *ip, *prefix))
+            {
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        Err(format!("joined {} but got no address on it", credentials.ssid))
+        Err(format!(
+            "joined {} but got no address on it",
+            credentials.ssid
+        ))
     }
 
     fn release(&self) {

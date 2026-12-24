@@ -3,8 +3,17 @@
 // Fields marked "optional extension" are additions the UI can live without.
 
 /** 'unknown' is a platform this UI build has no icon for. */
-export type DeviceKind = 'windows' | 'linux' | 'android' | 'macos' | 'ios' | 'unknown'
+export type DeviceKind = 'windows' | 'linux' | 'android' | 'macos' | 'ios' | 'ipados' | 'harmonyos' | 'unknown'
 export type Trust = 'mine' | 'known' | 'stranger'
+/** Transfer protocol, see docs/EXTERNAL-PROTOCOLS.md. Absent means FreeDrop's own. */
+export type Protocol = 'freedrop' | 'airdrop' | 'localsend' | 'quickshare' | 'xiaomi' | 'oppo' | 'huawei' | 'unknown'
+
+export interface PeerCaps {
+  files: boolean
+  folders: boolean
+  text: boolean
+  links: boolean
+}
 
 export interface Device {
   id: string
@@ -12,6 +21,17 @@ export interface Device {
   kind: DeviceKind
   trust: Trust
   online: boolean
+  /** optional extension: set for devices found over another vendor's protocol (always strangers) */
+  protocol?: Protocol
+  /** optional extension: model as the device states it, e.g. "iPhone16,1" */
+  model?: string
+  /** optional extension: what an external device accepts; absent means everything */
+  caps?: PeerCaps
+}
+
+/** True for devices reached over another vendor's protocol (AirDrop, LocalSend, ...). */
+export function isExternal(device: Device): boolean {
+  return !!device.protocol && device.protocol !== 'freedrop'
 }
 
 export type ItemKind = 'file' | 'folder' | 'image' | 'text'
@@ -62,6 +82,39 @@ export interface Transfer {
   resumable?: boolean
   /** optional extension: runs over a direct link (Wi-Fi Direct) instead of a shared network */
   direct?: boolean
+  /** optional extension: another vendor's protocol carries this transfer */
+  protocol?: Protocol
+  /** optional extension: code both screens show; the users compare it before accepting */
+  verificationCode?: string
+  /** optional extension, incoming only: a known name now comes with a different key */
+  identityChanged?: boolean
+  /** optional extension, incoming only: the protocol does not prove who the sender is */
+  unverified?: boolean
+}
+
+/** Health of one external protocol (`protocols_changed`). */
+export interface ProtocolStatus {
+  protocol: Protocol
+  state: 'off' | 'unavailable' | 'starting' | 'ready' | 'degraded'
+  reason?: string
+  /** strangers can currently find this device over the protocol */
+  discoverable: boolean
+}
+
+/** The Xiaomi account this computer is signed in with (小米互传). */
+export interface XiaomiAccount {
+  /** the account ID, masked (`12****89`) */
+  account: string
+  region: string
+  /** when the device certificate runs out, Unix seconds */
+  expires: number
+}
+
+/** A Xiaomi sign-in in progress: the QR code to scan with a phone on the same account. */
+export interface XiaomiLogin {
+  /** data URL of a PNG */
+  image: string
+  expiresIn: number
 }
 
 export type VisibilityMode = 'off' | 'mine' | 'everyone'
@@ -323,6 +376,8 @@ export interface BackendEvents {
   pairing_state: PairingState
   /** Not in the first contract draft: lets the tray / core change visibility and tell the UI. */
   visibility_changed: VisibilityState
+  /** External protocols (AirDrop, LocalSend, ...) started, stopped or changed health. */
+  protocols_changed: ProtocolStatus[]
   /** Android: something was shared into the app (fetch it with android.takeShare). */
   android_share: undefined
   /** Android: permissions / Shizuku / background state may have changed. */

@@ -36,7 +36,13 @@ pub fn valid_expiry(seconds: u32) -> bool {
 
 /// Is there a Bluetooth backend for this platform at all?
 pub fn supported() -> bool {
-    cfg!(any(windows, target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios"))
+    cfg!(any(
+        windows,
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios"
+    ))
 }
 
 struct Policy {
@@ -63,7 +69,8 @@ impl Policy {
             eprintln!("freedrop: bluetooth discovery {} (drop silent devices after {expiry} s; 0 = never)", if active { "on" } else { "off" });
         }
         self.control.set_active(active);
-        self.control.set_expiry((expiry > 0).then(|| Duration::from_secs(expiry.into())));
+        self.control
+            .set_expiry((expiry > 0).then(|| Duration::from_secs(expiry.into())));
     }
 }
 
@@ -76,7 +83,10 @@ pub fn init(prefs: &UiPrefs, legacy_on: bool, window_open: bool) -> BleControl {
         _ if legacy_on => "always",
         _ => DEFAULT_MODE,
     };
-    let expiry = prefs.ble_expiry.filter(|&seconds| valid_expiry(seconds)).unwrap_or(DEFAULT_EXPIRY);
+    let expiry = prefs
+        .ble_expiry
+        .filter(|&seconds| valid_expiry(seconds))
+        .unwrap_or(DEFAULT_EXPIRY);
     let policy = POLICY.get_or_init(|| Policy {
         control: BleControl::new(),
         mode: Mutex::new(mode.to_owned()),
@@ -89,11 +99,16 @@ pub fn init(prefs: &UiPrefs, legacy_on: bool, window_open: bool) -> BleControl {
 }
 
 pub fn mode() -> String {
-    POLICY.get().map_or_else(|| DEFAULT_MODE.to_owned(), |p| p.mode.lock().unwrap().clone())
+    POLICY.get().map_or_else(
+        || DEFAULT_MODE.to_owned(),
+        |p| p.mode.lock().unwrap().clone(),
+    )
 }
 
 pub fn expiry() -> u32 {
-    POLICY.get().map_or(DEFAULT_EXPIRY, |p| p.expiry.load(Ordering::SeqCst))
+    POLICY
+        .get()
+        .map_or(DEFAULT_EXPIRY, |p| p.expiry.load(Ordering::SeqCst))
 }
 
 pub fn set_mode(mode: &str) {

@@ -9,6 +9,10 @@ import type {
   FeedbackDraft,
   PendingShare,
   Platform,
+  Protocol,
+  XiaomiAccount,
+  XiaomiLogin,
+  ProtocolStatus,
   SafeInsets,
   Settings,
   SystemTheme,
@@ -97,6 +101,23 @@ export interface Backend {
 
   /** Real engine state for the settings page: supported?, backend, last sync. */
   getClipboardStatus(): Promise<ClipboardStatus>
+
+  // --- other vendors' protocols (LocalSend, Quick Share, ...) -------------
+  /** One entry per protocol this build can speak; empty where none is available. Changes arrive as protocols_changed. */
+  getProtocols(): Promise<ProtocolStatus[]>
+  /** The switch in settings: starts or stops the protocol now and remembers the choice. */
+  setProtocol(protocol: Protocol, enabled: boolean): Promise<ProtocolStatus[]>
+  /** The radar is on screen: protocols that only look for devices meanwhile start or stop doing so. */
+  setBrowsing(on: boolean): Promise<void>
+  /** Null when not signed in; `{ error }` when the stored sign-in cannot be used. */
+  getXiaomiAccount(): Promise<XiaomiAccount | { error: string } | null>
+  /** Asks Xiaomi for a QR code (this contacts account.xiaomi.com). */
+  startXiaomiLogin(region: string): Promise<XiaomiLogin>
+  /** Resolves once the phone confirmed and this computer has its device certificate. */
+  waitXiaomiLogin(): Promise<XiaomiAccount>
+  cancelXiaomiLogin(): Promise<void>
+  /** Deletes the account, key and certificates stored on this computer. */
+  signOutXiaomi(): Promise<void>
 
   // --- platform pickers (not core commands; TauriBackend uses the dialog plugin) -----
   pickFiles(): Promise<string[]>

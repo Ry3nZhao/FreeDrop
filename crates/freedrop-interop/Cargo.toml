@@ -1,0 +1,82 @@
+[package]
+name = "freedrop-interop"
+description = "FreeDrop interoperability with other vendors' sharing protocols (LocalSend, Quick Share, ...)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["localsend", "quickshare", "mta", "xiaomi"]
+localsend = []
+quickshare = ["dep:freedrop-net"]
+mta = [
+    "localsend",
+    "dep:flate2",
+    "dep:crc32fast",
+    "dep:tokio-tungstenite",
+    "dep:windows",
+    "dep:freedrop-link",
+]
+xiaomi = ["dep:x509-parser", "dep:rustls-native-certs", "dep:kcp", "dep:freedrop-net"]
+
+[dependencies]
+aes = "0.8"
+async-trait = "0.1"
+bytes = "1"
+cbc = { version = "0.1", features = ["alloc"] }
+crc32fast = { version = "1", optional = true }
+data-encoding = "2.11"
+flate2 = { version = "1", optional = true }
+freedrop-core = { path = "../freedrop-core", default-features = false }
+freedrop-net = { path = "../freedrop-net", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hkdf = "0.13"
+hmac = "0.13"
+http-body-util = "0.1"
+if-addrs = "0.15"
+kcp = { version = "0.6", optional = true }
+mdns-sd = "0.22"
+prost = "0.14"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ring = "0.17"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls-native-certs = { version = "0.8", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+socket2 = "0.6"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt", "sync", "time", "net", "fs", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"], optional = true }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+x509-parser = { version = "0.18", features = ["verify"], optional = true }
+zeroize = "1"
+
+# The MTA radio on Windows.
+[target.'cfg(windows)'.dependencies]
+freedrop-link = { path = "../freedrop-link", optional = true }
+windows = { version = "0.62", optional = true, features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Devices_WiFi",
+    "Foundation",
+    "Foundation_Collections",
+    "Security_Credentials",
+    "Storage_Streams",
+] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }
+tempfile = "3"
+tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }

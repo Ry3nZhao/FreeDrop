@@ -6,6 +6,7 @@
 //!   multicast themselves.
 //! * [`QuicTransport`] - QUIC (TLS 1.3) connections authenticated with the
 //!   devices' long-term keys.
+//! * [`MdnsHub`] - one mDNS responder shared with the external protocols.
 //!
 //! Bluetooth LE discovery lives in the crate `freedrop-ble` and is added by
 //! [`start_node`] on request.
@@ -18,6 +19,7 @@
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub mod dnssd;
+pub mod hub;
 pub mod mdns;
 pub mod quic;
 
@@ -26,6 +28,7 @@ use std::sync::Arc;
 
 pub use freedrop_core::backend::{Connection, Discovery, Transport};
 use freedrop_core::{Backends, Node, Profile, ProfileConfig, Result};
+pub use hub::MdnsHub;
 pub use mdns::MdnsDiscovery;
 pub use quic::QuicTransport;
 
@@ -48,9 +51,15 @@ pub struct NetConfig {
     /// Look for devices with mDNS. On by default; off is for testing other
     /// discovery backends on a network where mDNS would find devices first.
     pub mdns: bool,
+    /// Shared mDNS responder, when external protocols (Quick Share, ...)
+    /// run in the same process; `None` gives FreeDrop a responder of its own.
+    pub mdns_hub: Option<Arc<MdnsHub>>,
     /// Backends that set up a network between devices that share none
     /// (Wi-Fi Direct). Supplied by the application; none by default.
     pub links: Vec<Arc<dyn freedrop_core::backend::Link>>,
+    /// Other vendors' protocols (AirDrop, LocalSend, ...). Supplied by the
+    /// application; none by default.
+    pub external: Vec<Arc<dyn freedrop_core::external::ExternalProtocol>>,
 }
 
 impl std::fmt::Debug for NetConfig {
@@ -61,12 +70,21 @@ impl std::fmt::Debug for NetConfig {
             .field("ble", &self.ble)
             .field("ble_control", &self.ble_control)
             .field("mdns", &self.mdns)
+            .field("mdns_hub", &self.mdns_hub.is_some())
             .field(
                 "links",
                 &self
                     .links
                     .iter()
                     .map(|link| link.name())
+                    .collect::<Vec<_>>(),
+            )
+            .field(
+                "external",
+                &self
+                    .external
+                    .iter()
+                    .map(|protocol| protocol.id().as_str())
                     .collect::<Vec<_>>(),
             )
             .finish()
@@ -81,7 +99,9 @@ impl Default for NetConfig {
             ble: false,
             ble_control: freedrop_ble::BleControl::default(),
             mdns: true,
+            mdns_hub: None,
             links: Vec::new(),
+            external: Vec::new(),
         }
     }
 }
@@ -99,7 +119,13 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
         #[cfg(target_os = "ios")]
         discoveries.push(Arc::new(dnssd::DnsSdDiscovery::new()?));
         #[cfg(not(target_os = "ios"))]
-        discoveries.push(Arc::new(MdnsDiscovery::new()?));
+        {
+            let mdns = match &net.mdns_hub {
+                Some(hub) => MdnsDiscovery::with_hub(hub.clone()),
+                None => MdnsDiscovery::new()?,
+            };
+            discoveries.push(Arc::new(mdns));
+        }
     }
     let mut introducers = Vec::new();
     if net.ble {
@@ -123,6 +149,7 @@ pub async fn start_node(profile: ProfileConfig, net: NetConfig) -> Result<Node> 
             transports: vec![transport],
             introducers,
             links: net.links.clone(),
+            external: net.external.clone(),
         },
     )
     .await

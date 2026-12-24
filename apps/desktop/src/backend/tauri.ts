@@ -13,6 +13,10 @@ import type {
   ImeConfig,
   PendingShare,
   Platform,
+  Protocol,
+  XiaomiAccount,
+  XiaomiLogin,
+  ProtocolStatus,
   SafeInsets,
   Settings,
   SystemTheme,
@@ -81,6 +85,16 @@ export class TauriBackend implements Backend {
   setSettings = (patch: Partial<Settings>) => invoke<Settings>('set_settings', { patch })
 
   getClipboardStatus = () => invoke<ClipboardStatus>('get_clipboard_status')
+
+  getProtocols = () => invoke<ProtocolStatus[]>('get_protocols')
+  setProtocol = (protocol: Protocol, enabled: boolean) =>
+    invoke<ProtocolStatus[]>('set_protocol', { protocol, enabled })
+  setBrowsing = (on: boolean) => invoke<void>('set_browsing', { on })
+  getXiaomiAccount = () => invoke<XiaomiAccount | { error: string } | null>('xiaomi_account')
+  startXiaomiLogin = (region: string) => invoke<XiaomiLogin>('xiaomi_login_start', { region })
+  waitXiaomiLogin = () => invoke<XiaomiAccount>('xiaomi_login_wait')
+  cancelXiaomiLogin = () => invoke<void>('xiaomi_login_cancel')
+  signOutXiaomi = () => invoke<void>('xiaomi_logout')
 
   setUiLocale = (locale: string) => invoke<void>('set_ui_locale', { locale })
 

@@ -1,0 +1,17 @@
+[package]
+name = "freedrop-radio-link"
+description = "The radio_link pipe protocol between FreeDrop's AWDL service and a user-mode Wi-Fi radio process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = "2"
+tokio = { version = "1.54", features = ["io-util", "net", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["rt", "macros", "io-util", "time"] }
+
+[lints]
+workspace = true

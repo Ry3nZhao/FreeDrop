@@ -17,6 +17,7 @@ pub mod backend;
 pub mod beacon;
 pub mod clipboard;
 pub mod error;
+pub mod external;
 pub mod group;
 pub mod id;
 pub mod identity;
@@ -28,6 +29,7 @@ pub mod node;
 pub mod pairing;
 pub mod proto;
 pub mod sanitize;
+pub mod secret;
 pub mod store;
 pub mod visibility;
 

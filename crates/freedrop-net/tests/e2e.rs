@@ -65,6 +65,7 @@ impl Peer {
                 transports: vec![transport],
                 introducers: vec![Arc::new(introducer)],
                 links,
+                external: Vec::new(),
             },
         )
         .await

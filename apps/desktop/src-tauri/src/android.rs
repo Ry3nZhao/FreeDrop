@@ -25,7 +25,8 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use freedrop_ble::{AdvertisingStatus, Radio, RadioSink};
 use freedrop_clipboard::{AndroidClipboard, AndroidPort, LocalCopy};
 use freedrop_core::{
-    Direction, Event, Node, PairingState, ProfileConfig, SendFile, Transfer, TransferId, TransferState, Visibility,
+    Direction, Event, Node, PairingState, ProfileConfig, SendFile, Transfer, TransferId,
+    TransferState, Visibility,
 };
 use freedrop_net::NetConfig;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
@@ -86,14 +87,24 @@ pub fn attach_app(app: AppHandle) {
 /// Call `Native.fromCore(kind, payload)` and return its result. Blocks for as long as the Kotlin
 /// handler takes; do not call it from an async task for the slow kinds (`publish`, `open_uris`).
 pub fn call(kind: &str, payload: &str) -> Result<String, String> {
-    let bridge = BRIDGE.get().ok_or("the Android bridge is not initialised")?;
-    let mut env = bridge.vm.attach_current_thread().map_err(|e| format!("cannot attach to the JVM: {e}"))?;
+    let bridge = BRIDGE
+        .get()
+        .ok_or("the Android bridge is not initialised")?;
+    let mut env = bridge
+        .vm
+        .attach_current_thread()
+        .map_err(|e| format!("cannot attach to the JVM: {e}"))?;
     let result = env.with_local_frame(8, |env| -> jni::errors::Result<String> {
         let kind = env.new_string(kind)?;
         let payload = env.new_string(payload)?;
         let class: &JClass = bridge.class.as_obj().into();
         let value = env
-            .call_static_method(class, "fromCore", FROM_CORE_SIG, &[JValue::Object(&kind), JValue::Object(&payload)])?
+            .call_static_method(
+                class,
+                "fromCore",
+                FROM_CORE_SIG,
+                &[JValue::Object(&kind), JValue::Object(&payload)],
+            )?
             .l()?;
         if value.is_null() {
             return Ok(String::new());
@@ -143,7 +154,11 @@ impl Radio for KotlinRadio {
     }
 
     fn advertise(&self, payload: Option<&[u8]>) -> Result<(), String> {
-        let hex: String = payload.unwrap_or_default().iter().map(|byte| format!("{byte:02x}")).collect();
+        let hex: String = payload
+            .unwrap_or_default()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         call("ble.advertise", &hex).map(drop)
     }
 
@@ -156,12 +171,17 @@ impl Radio for KotlinRadio {
         let hex: String = written.iter().map(|byte| format!("{byte:02x}")).collect();
         let answer = call("ble.exchange", &format!("{address:012x}:{hex}"))?;
         (0..answer.len() / 2)
-            .map(|at| u8::from_str_radix(&answer[at * 2..at * 2 + 2], 16).map_err(|e| e.to_string()))
+            .map(|at| {
+                u8::from_str_radix(&answer[at * 2..at * 2 + 2], 16).map_err(|e| e.to_string())
+            })
             .collect()
     }
 
     fn connectable(&self, address: u64) -> Option<bool> {
-        match call("ble.connectable", &format!("{address:012x}")).ok()?.as_str() {
+        match call("ble.connectable", &format!("{address:012x}"))
+            .ok()?
+            .as_str()
+        {
             "1" => Some(true),
             "0" => Some(false),
             _ => None,
@@ -193,17 +213,34 @@ impl freedrop_link::LinkDriver for KotlinLink {
         true
     }
 
-    fn host(&self, ssid: &str, passphrase: &str) -> Result<freedrop_core::backend::HostedLink, String> {
+    fn host(
+        &self,
+        ssid: &str,
+        passphrase: &str,
+    ) -> Result<freedrop_core::backend::HostedLink, String> {
         let request = serde_json::json!({ "ssid": ssid, "passphrase": passphrase });
         let answer: serde_json::Value =
-            serde_json::from_str(&call("wifi.host", &request.to_string())?).map_err(|e| e.to_string())?;
-        let address = answer["address"].as_str().and_then(|a| a.parse().ok()).ok_or("no group address")?;
+            serde_json::from_str(&call("wifi.host", &request.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let address = answer["address"]
+            .as_str()
+            .and_then(|a| a.parse().ok())
+            .ok_or("no group address")?;
         Ok(freedrop_core::backend::HostedLink {
             ssid: answer["ssid"].as_str().unwrap_or(ssid).to_owned(),
-            passphrase: answer["passphrase"].as_str().unwrap_or(passphrase).to_owned(),
+            passphrase: answer["passphrase"]
+                .as_str()
+                .unwrap_or(passphrase)
+                .to_owned(),
             address,
-            prefix: answer["prefix"].as_u64().and_then(|p| u8::try_from(p).ok()).unwrap_or(24),
-            frequency: answer["frequency"].as_u64().and_then(|f| u16::try_from(f).ok()).filter(|f| *f > 0),
+            prefix: answer["prefix"]
+                .as_u64()
+                .and_then(|p| u8::try_from(p).ok())
+                .unwrap_or(24),
+            frequency: answer["frequency"]
+                .as_u64()
+                .and_then(|f| u16::try_from(f).ok())
+                .filter(|f| *f > 0),
         })
     }
 
@@ -246,9 +283,13 @@ impl tracing::Subscriber for Logcat {
         // Clipboard lines name types, sizes and offer ids, never content (protocol 8.3).
         (level <= tracing::Level::WARN && target.starts_with("freedrop_"))
             || (level <= tracing::Level::DEBUG
-                && ["freedrop_ble", "freedrop_core::node::clip", "freedrop_clipboard"]
-                    .iter()
-                    .any(|prefix| target.starts_with(prefix)))
+                && [
+                    "freedrop_ble",
+                    "freedrop_core::node::clip",
+                    "freedrop_clipboard",
+                ]
+                .iter()
+                .any(|prefix| target.starts_with(prefix)))
     }
 
     fn event(&self, event: &tracing::Event<'_>) {
@@ -287,7 +328,8 @@ fn start(config: &str) -> Result<(), String> {
     if CORE.get().is_some() {
         return Ok(());
     }
-    let config: StartConfig = serde_json::from_str(config).map_err(|e| format!("bad start configuration: {e}"))?;
+    let config: StartConfig =
+        serde_json::from_str(config).map_err(|e| format!("bad start configuration: {e}"))?;
     let _ = tracing::subscriber::set_global_default(Logcat);
     let data_dir = PathBuf::from(&config.data_dir);
     let _ = DATA_DIR.set(data_dir.clone());
@@ -298,7 +340,12 @@ fn start(config: &str) -> Result<(), String> {
     let ble_control = crate::ble::init(&crate::state::load_prefs(&data_dir), config.ble, false);
     let link: Arc<dyn freedrop_core::backend::Link> =
         Arc::new(freedrop_link::BridgedLink::new(Arc::new(KotlinLink)));
-    let net = NetConfig { ble: true, ble_control, links: vec![link], ..NetConfig::default() };
+    let net = NetConfig {
+        ble: true,
+        ble_control,
+        links: vec![link],
+        ..NetConfig::default()
+    };
     // The core's default name comes from the host name, which is "localhost" on Android. Only a
     // fresh profile gets the model name; later the name is whatever the user set.
     let fresh = !data_dir.join("settings.json").exists();
@@ -311,11 +358,15 @@ fn start(config: &str) -> Result<(), String> {
         let node = match freedrop_net::start_node(profile.clone(), net.clone()).await {
             Ok(node) => node,
             // A model name the core refuses must not keep the app from starting.
-            Err(freedrop_core::Error::InvalidInput(_)) if fresh => {
-                freedrop_net::start_node(ProfileConfig { device_name: Some("Android".into()), ..profile }, net)
-                    .await
-                    .map_err(|e| e.to_string())?
-            }
+            Err(freedrop_core::Error::InvalidInput(_)) if fresh => freedrop_net::start_node(
+                ProfileConfig {
+                    device_name: Some("Android".into()),
+                    ..profile
+                },
+                net,
+            )
+            .await
+            .map_err(|e| e.to_string())?,
             Err(e) => return Err(e.to_string()),
         };
         let clipboard = Arc::new(AndroidClipboard::new(Arc::new(Port)));
@@ -325,7 +376,11 @@ fn start(config: &str) -> Result<(), String> {
         Ok::<_, String>((node, clipboard))
     })?;
     spawn_event_pump(node.clone());
-    let _ = CORE.set(Core { node, data_dir, clipboard });
+    let _ = CORE.set(Core {
+        node,
+        data_dir,
+        clipboard,
+    });
     Ok(())
 }
 
@@ -334,7 +389,11 @@ fn state_json(node: &Node) -> Value {
     let visibility = node.get_visibility();
     let mine = node.list_my_devices();
     let me = node.get_self();
-    let active = node.list_transfers().iter().filter(|t| !t.state.is_final()).count();
+    let active = node
+        .list_transfers()
+        .iter()
+        .filter(|t| !t.state.is_final())
+        .count();
     json!({
         "visibility": match visibility.mode {
             Visibility::Off => "off",
@@ -386,13 +445,19 @@ fn spawn_event_pump(node: Node) {
             match events.recv().await {
                 Ok(Event::TransferUpdated(t)) => {
                     let _ = tx.send(("event.transfer", transfer_json(&t, None)));
-                    if t.direction == Direction::Receive && t.state == TransferState::Done && !t.saved_paths.is_empty() {
+                    if t.direction == Direction::Receive
+                        && t.state == TransferState::Done
+                        && !t.saved_paths.is_empty()
+                    {
                         publish(&t);
                     }
                     push_state(&tx);
                 }
                 Ok(Event::IncomingRequest(request)) => {
-                    let _ = tx.send(("event.incoming", transfer_json(&request.transfer, request.text_preview.as_deref())));
+                    let _ = tx.send((
+                        "event.incoming",
+                        transfer_json(&request.transfer, request.text_preview.as_deref()),
+                    ));
                     push_state(&tx);
                 }
                 Ok(_) | Err(RecvError::Lagged(_)) => push_state(&tx),
@@ -444,8 +509,8 @@ struct OpenedUri {
 /// streamed from the descriptor like any file. Blocking.
 pub fn open_uris(uris: &[String]) -> Result<Vec<SendFile>, String> {
     let request = serde_json::to_string(uris).map_err(|e| e.to_string())?;
-    let opened: Vec<OpenedUri> =
-        serde_json::from_str(&call("open_uris", &request)?).map_err(|e| format!("bad open_uris reply: {e}"))?;
+    let opened: Vec<OpenedUri> = serde_json::from_str(&call("open_uris", &request)?)
+        .map_err(|e| format!("bad open_uris reply: {e}"))?;
     // Take ownership of every descriptor first so none leaks if one entry failed.
     let mut files = Vec::new();
     let mut failure = None;
@@ -456,7 +521,11 @@ pub fn open_uris(uris: &[String]) -> Result<Vec<SendFile>, String> {
                 // SAFETY: Kotlin detached this descriptor (`ParcelFileDescriptor.detachFd`) for us;
                 // nothing else owns it.
                 let file = unsafe { File::from_raw_fd(entry.fd) };
-                files.push(SendFile { name: entry.name, file, mtime: entry.mtime });
+                files.push(SendFile {
+                    name: entry.name,
+                    file,
+                    mtime: entry.mtime,
+                });
             }
             None => failure = Some("no file descriptor".into()),
         }
@@ -472,12 +541,21 @@ pub fn open_uris(uris: &[String]) -> Result<Vec<SendFile>, String> {
 fn to_core(kind: &str, payload: &str) -> Result<String, String> {
     if kind == "ui_event" {
         let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
-        let event = value.get("event").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let event = value
+            .get("event")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         emit_ui(&event, value.get("payload").cloned().unwrap_or(Value::Null));
         return Ok(String::new());
     }
     if kind == "ime_relay" {
-        return Ok(if crate::android_ime::relay() { "1" } else { "0" }.into());
+        return Ok(if crate::android_ime::relay() {
+            "1"
+        } else {
+            "0"
+        }
+        .into());
     }
     if kind == "window" {
         // The window came on screen ("1") or left it: Bluetooth discovery may follow it.
@@ -513,9 +591,18 @@ fn to_core(kind: &str, payload: &str) -> Result<String, String> {
         }
         "respond" => {
             let value: Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
-            let id: TransferId = value.get("id").and_then(Value::as_str).unwrap_or_default().parse().map_err(|_| "bad transfer id")?;
-            let accept = value.get("accept").and_then(Value::as_bool).unwrap_or(false);
-            node.respond_incoming(id, accept).map_err(|e| e.to_string())?;
+            let id: TransferId = value
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .parse()
+                .map_err(|_| "bad transfer id")?;
+            let accept = value
+                .get("accept")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            node.respond_incoming(id, accept)
+                .map_err(|e| e.to_string())?;
             Ok(String::new())
         }
         "cancel" => {
@@ -540,7 +627,9 @@ fn java_string(env: &mut JNIEnv, value: &JString) -> String {
 }
 
 fn new_java_string(env: &mut JNIEnv, value: &str) -> jstring {
-    env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    env.new_string(value)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// `Native.start(config: String): String` - returns "" or the reason the core could not start.
@@ -556,12 +645,15 @@ pub extern "system" fn Java_app_freedrop_android_Native_start<'l>(
         }
     }
     let config = java_string(&mut env, &config);
-    let result = catch_unwind(AssertUnwindSafe(|| start(&config))).unwrap_or_else(|_| Err("the core panicked while starting".into()));
+    let result = catch_unwind(AssertUnwindSafe(|| start(&config)))
+        .unwrap_or_else(|_| Err("the core panicked while starting".into()));
     let message = match result {
         Ok(()) => String::new(),
         Err(message) => {
             // Also to logcat: the dialog alone is gone once dismissed.
-            log(&format!("ERROR freedrop: the core could not start: {message}"));
+            log(&format!(
+                "ERROR freedrop: the core could not start: {message}"
+            ));
             *START_ERROR.lock().unwrap() = Some(message.clone());
             message
         }
@@ -579,7 +671,8 @@ pub extern "system" fn Java_app_freedrop_android_Native_toCore<'l>(
 ) -> jstring {
     let kind = java_string(&mut env, &kind);
     let payload = java_string(&mut env, &payload);
-    let result = catch_unwind(AssertUnwindSafe(|| to_core(&kind, &payload))).unwrap_or_else(|_| Err("panic".into()));
+    let result = catch_unwind(AssertUnwindSafe(|| to_core(&kind, &payload)))
+        .unwrap_or_else(|_| Err("panic".into()));
     let reply = result.unwrap_or_else(|e| format!("error: {e}"));
     new_java_string(&mut env, &reply)
 }
@@ -596,8 +689,16 @@ pub extern "system" fn Java_app_freedrop_android_Native_clipboardCopied<'l>(
 ) {
     let Some(core) = CORE.get() else { return };
     let text = (!text.is_null()).then(|| java_string(&mut env, &text));
-    let png = if png.is_null() { None } else { env.convert_byte_array(&png).ok() };
-    let copy = LocalCopy { text, png, sensitive: sensitive != 0 };
+    let png = if png.is_null() {
+        None
+    } else {
+        env.convert_byte_array(&png).ok()
+    };
+    let copy = LocalCopy {
+        text,
+        png,
+        sensitive: sensitive != 0,
+    };
     let _ = catch_unwind(AssertUnwindSafe(|| core.clipboard.local_copy(copy)));
 }
 
@@ -649,9 +750,14 @@ pub extern "system" fn Java_app_freedrop_android_Native_bleWritten<'l>(
 ) -> jboolean {
     let Some(sink) = BLE_SINK.get() else { return 0 };
     let client = java_string(&mut env, &client);
-    let (Ok(offset), false) = (usize::try_from(offset), value.is_null()) else { return 0 };
-    let Ok(value) = env.convert_byte_array(&value) else { return 0 };
-    let accepted = catch_unwind(AssertUnwindSafe(|| sink.written(&client, offset, &value))).unwrap_or(false);
+    let (Ok(offset), false) = (usize::try_from(offset), value.is_null()) else {
+        return 0;
+    };
+    let Ok(value) = env.convert_byte_array(&value) else {
+        return 0;
+    };
+    let accepted =
+        catch_unwind(AssertUnwindSafe(|| sink.written(&client, offset, &value))).unwrap_or(false);
     jboolean::from(accepted)
 }
 
@@ -668,7 +774,9 @@ pub extern "system" fn Java_app_freedrop_android_Native_bleRead<'l>(
     let value = BLE_SINK
         .get()
         .zip(usize::try_from(offset).ok())
-        .and_then(|(sink, offset)| catch_unwind(AssertUnwindSafe(|| sink.read(&client, offset))).ok());
+        .and_then(|(sink, offset)| {
+            catch_unwind(AssertUnwindSafe(|| sink.read(&client, offset))).ok()
+        });
     match value.and_then(|value| env.byte_array_from_slice(&value).ok()) {
         Some(array) => array.into_raw(),
         None => JObject::null().into_raw(),
@@ -702,7 +810,9 @@ pub extern "system" fn Java_app_freedrop_android_Native_bleStatus<'l>(
         "on" => AdvertisingStatus::On,
         "starting" => AdvertisingStatus::Starting,
         "off" => AdvertisingStatus::Off,
-        other => AdvertisingStatus::Failed(other.strip_prefix("failed: ").unwrap_or(other).to_owned()),
+        other => {
+            AdvertisingStatus::Failed(other.strip_prefix("failed: ").unwrap_or(other).to_owned())
+        }
     };
     let _ = catch_unwind(AssertUnwindSafe(|| {
         sink.advertising(status);

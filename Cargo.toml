@@ -7,9 +7,14 @@ members = [
     "crates/freedrop-link",
     "crates/freedrop-clipboard",
     "crates/freedrop-cli",
+    "crates/freedrop-radio-link",
+    "crates/freedrop-airdrop-ctl",
+    "crates/freedrop-proto-airdrop",
+    "crates/freedrop-airdropd",
     "crates/freedrop-ime",
     "crates/freedrop-keyboard",
     "crates/freedrop-ime-android",
+    "crates/freedrop-interop",
 ]
 exclude = ["apps"]
 

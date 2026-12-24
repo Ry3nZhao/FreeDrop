@@ -1,0 +1,57 @@
+[package]
+name = "freedrop-airdropd"
+description = "FreeDrop's AirDrop service: takes a supported Wi-Fi card when AirDrop needs it, runs AWDL on it, gives it back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "freedrop-airdropd"
+path = "src/main.rs"
+
+[dependencies]
+freedrop-airdrop-ctl = { path = "../freedrop-airdrop-ctl" }
+freedrop-radio-link = { path = "../freedrop-radio-link" }
+# MIT, https://github.com/t4t5/owly (NOTICE, licenses/owly-MIT.txt), the same
+# commit as freedrop-proto-airdrop's owly-airdrop.
+owly-awdl = { git = "https://github.com/t4t5/owly", rev = "b611c3024924cf9fa20a048dfeaaafd3ce1e39c2", features = ["driver"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "signal"] }
+tracing = "0.1"
+getrandom = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# MIT. Loads wintun.dll (WireGuard LLC, shipped beside the service).
+wintun = "0.5"
+windows-service = "0.8"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Pipes",
+    "Win32_Media",
+    "Win32_Devices_Properties",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
+[dev-dependencies]
+# The AirDrop adapter against the control server (src/adapter_tests.rs).
+async-trait = "0.1"
+freedrop-core = { path = "../freedrop-core", default-features = false }
+freedrop-proto-airdrop = { path = "../freedrop-proto-airdrop" }
+tempfile = "3"
+tokio = { version = "1.54", features = ["test-util"] }
+
+# FFI (driver binding, job objects, the pipe's ACL, addresses, Wintun) is
+# confined to src/windows/sys.rs (and windows-service's entry macro).
+[lints.rust]
+unsafe_code = "deny"

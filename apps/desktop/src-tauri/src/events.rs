@@ -1,13 +1,13 @@
 //! Forwards the core's event stream to the UI as the four contract events (plus
-//! `visibility_changed`), keeps the tray in sync and raises system notifications while the
+//! `visibility_changed` and `protocols_changed`), keeps the tray in sync and raises system notifications while the
 //! window is not in front.
 
-use freedrop_core::{Event, IncomingRequest, Node, Transfer};
 #[cfg(desktop)]
 use freedrop_core::{Direction, TransferState};
-use tauri::{AppHandle, Emitter};
+use freedrop_core::{Event, IncomingRequest, Node, Transfer};
 #[cfg(desktop)]
 use tauri::Manager;
+use tauri::{AppHandle, Emitter};
 #[cfg(desktop)]
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::broadcast::error::RecvError;
@@ -44,11 +44,9 @@ fn handle(app: &AppHandle, event: Event) {
             let _ = app.emit("transfer_updated", model::transfer(&t, None, None));
             notify_received(app, &t);
         }
-        Event::IncomingRequest(IncomingRequest { transfer, text_preview, thumbnail, .. }) => {
-            let _ = app.emit(
-                "incoming_request",
-                model::transfer(&transfer, text_preview.as_deref(), thumbnail.as_ref()),
-            );
+        Event::IncomingRequest(request) => {
+            let _ = app.emit("incoming_request", model::incoming(&request));
+            let IncomingRequest { transfer, .. } = request;
             notify_request(app, &transfer);
         }
         Event::PairingState(state) => {
@@ -58,6 +56,9 @@ fn handle(app: &AppHandle, event: Event) {
             #[cfg(desktop)]
             tray::sync_visibility(app, state.mode);
             let _ = app.emit("visibility_changed", model::visibility(&state));
+        }
+        Event::ProtocolsChanged(statuses) => {
+            let _ = app.emit("protocols_changed", model::protocols(&statuses));
         }
     }
 }
@@ -113,7 +114,10 @@ fn notify_request(app: &AppHandle, t: &Transfer) {
     let (title, body) = if zh {
         (format!("{} 想给你发送", t.peer_name), summary(t, true))
     } else {
-        (format!("{} wants to send you", t.peer_name), summary(t, false))
+        (
+            format!("{} wants to send you", t.peer_name),
+            summary(t, false),
+        )
     };
     show(app, title, body);
 }
@@ -123,12 +127,22 @@ fn notify_received(app: &AppHandle, t: &Transfer) {
     if t.direction != Direction::Receive || t.state != TransferState::Done {
         return;
     }
-    if !app.state::<AppState>().notified.lock().unwrap().insert(t.id.to_string()) || window_in_front(app) {
+    if !app
+        .state::<AppState>()
+        .notified
+        .lock()
+        .unwrap()
+        .insert(t.id.to_string())
+        || window_in_front(app)
+    {
         return;
     }
     let zh = app.state::<AppState>().locale().starts_with("zh");
     let (title, body) = if zh {
-        (format!("已收到来自 {} 的内容", t.peer_name), summary(t, true))
+        (
+            format!("已收到来自 {} 的内容", t.peer_name),
+            summary(t, true),
+        )
     } else {
         (format!("Received from {}", t.peer_name), summary(t, false))
     };
