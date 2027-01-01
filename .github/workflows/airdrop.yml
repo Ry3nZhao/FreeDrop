@@ -93,7 +93,7 @@ jobs:
       - name: Stage
         shell: pwsh
         run: ./installer/airdrop/stage.ps1 -Out "$env:RUNNER_TEMP\freedrop-airdrop"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: freedrop-airdrop-stage
           path: ${{ runner.temp }}/freedrop-airdrop

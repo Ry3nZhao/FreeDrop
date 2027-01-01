@@ -80,7 +80,7 @@ jobs:
           (cd src-tauri/gen/apple && mkdir -p Externals && xcodegen generate --spec project.yml)
           git status --short src-tauri/gen/apple
       - name: Upload the generated project
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ios-gen-apple
           include-hidden-files: true
@@ -146,7 +146,7 @@ jobs:
           xcrun simctl spawn "$device" launchctl list | grep -i freedrop
       - name: Upload simulator results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ios-simulator-run
           path: ${{ runner.temp }}/sim
@@ -160,7 +160,7 @@ jobs:
           find src-tauri/gen/apple/build -name '*.ipa' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           ls -l "$GITHUB_WORKSPACE/out"
           test -n "$(ls "$GITHUB_WORKSPACE/out"/*.ipa)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: FreeDrop-ios-unsigned
           path: out/*.ipa
