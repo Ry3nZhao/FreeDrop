@@ -91,6 +91,9 @@ impl Lang {
     pub fn emoji(self) -> &'static str {
         self.pick("表情", "Emoji")
     }
+    pub fn hide(self) -> &'static str {
+        self.pick("收起键盘", "Hide keyboard")
+    }
     pub fn ime_switch(self) -> &'static str {
         self.pick("切换输入法", "Switch keyboard")
     }

@@ -467,6 +467,7 @@ fn draw_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
         KeyKind::Globe => draw_globe(p, s, &b, ink),
         KeyKind::ImeSwitch => draw_ime_switch(p, s, &b, ink),
         KeyKind::Voice => draw_voice(p, s, &b, ink),
+        KeyKind::Hide => draw_hide(p, s, &b, ink),
         KeyKind::OneHand => {}
     }
 }
@@ -515,6 +516,7 @@ fn draw_strip_key(p: &mut Pen, s: &Scene, i: usize, k: &Key) {
         KeyKind::Globe => draw_globe(p, s, &icon, ink),
         KeyKind::ImeSwitch => draw_ime_switch(p, s, &icon, ink),
         KeyKind::Voice => draw_voice(p, s, &icon, ink),
+        KeyKind::Hide => draw_hide(p, s, &icon, ink),
         _ => {}
     }
 }
@@ -563,6 +565,22 @@ fn draw_ime_switch(p: &mut Pen, s: &Scene, b: &Rect, ink: u32) {
         t + h * 0.76,
         gw,
         ink,
+    );
+}
+
+/// A chevron pointing down: hide the keyboard.
+fn draw_hide(p: &mut Pen, s: &Scene, b: &Rect, ink: u32) {
+    let z = b.w().min(b.h()) * 0.3;
+    let (cx, cy) = (b.cx(), b.cy());
+    p.path(
+        ink,
+        glyph_width(s),
+        &[
+            (cx - z * 0.8, cy - z * 0.35),
+            (cx, cy + z * 0.4),
+            (cx + z * 0.8, cy - z * 0.35),
+        ],
+        false,
     );
 }
 

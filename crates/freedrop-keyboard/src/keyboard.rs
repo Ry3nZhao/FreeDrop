@@ -1341,6 +1341,7 @@ impl Keyboard {
                         KeyKind::Globe => l.globe(self.chinese).into(),
                         KeyKind::Emoji => l.emoji().into(),
                         KeyKind::ImeSwitch => l.ime_switch().into(),
+                        KeyKind::Hide => l.hide().into(),
                         KeyKind::Voice => l.voice(self.voice).into(),
                         KeyKind::OneHand => l.one_hand_expand().into(),
                         KeyKind::Page(Page::Symbols) => l.symbols().into(),
@@ -2435,6 +2436,13 @@ impl Keyboard {
                 out.all();
             }
             KeyKind::ImeSwitch => out.act(Action::ImePicker),
+            KeyKind::Hide => {
+                // Pinyin being typed goes in as it stands, then the system closes the keyboard.
+                if self.composing() {
+                    self.commit_letters(out);
+                }
+                out.act(Action::Hide);
+            }
             KeyKind::OneHand => {
                 if self.composing() {
                     self.commit_letters(out);

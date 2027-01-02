@@ -64,6 +64,8 @@ pub enum KeyKind {
     ImeSwitch,
     /// Voice input (function strip).
     Voice,
+    /// Hides the keyboard (function strip, left end; docs/IME-DESIGN.md 12.11).
+    Hide,
     /// One-handed keyboard: back to full width. Its text is the side the keys are on.
     OneHand,
 }
@@ -126,7 +128,7 @@ impl Key {
     pub fn in_strip(&self) -> bool {
         matches!(
             self.spec.kind,
-            KeyKind::Globe | KeyKind::ImeSwitch | KeyKind::Voice
+            KeyKind::Hide | KeyKind::Globe | KeyKind::ImeSwitch | KeyKind::Voice
         )
     }
     /// The letter `a`..`z` of a letter key.
@@ -671,7 +673,8 @@ fn strip(input: &PlanInput, plan: &mut Plan) {
         .position(|k| k.ghost.is_some())
         .unwrap_or(plan.keys.len());
     let keys = [
-        (KeyKind::Globe, Rect::new(l, t, l + w, b)),
+        (KeyKind::Hide, Rect::new(l, t, l + w, b)),
+        (KeyKind::Globe, Rect::new(l + w, t, l + 2.0 * w, b)),
         (
             KeyKind::ImeSwitch,
             Rect::new(cx - w / 2.0, t, cx + w / 2.0, b),
@@ -874,12 +877,17 @@ mod tests {
         assert!(key(&p, "a").rect.l > key(&p, "q").rect.l + key(&p, "q").rect.w() / 3.0);
         // Bottom row: 123 · emoji · space (5 keys wide) · ， · enter; then the function strip.
         let n = p.keys.len();
-        let strip: Vec<&KeyKind> = p.keys[n - 3..].iter().map(|k| k.kind()).collect();
+        let strip: Vec<&KeyKind> = p.keys[n - 4..].iter().map(|k| k.kind()).collect();
         assert_eq!(
             strip,
-            [&KeyKind::Globe, &KeyKind::ImeSwitch, &KeyKind::Voice]
+            [
+                &KeyKind::Hide,
+                &KeyKind::Globe,
+                &KeyKind::ImeSwitch,
+                &KeyKind::Voice
+            ]
         );
-        let bottom: Vec<&KeyKind> = p.keys[n - 8..n - 3].iter().map(|k| k.kind()).collect();
+        let bottom: Vec<&KeyKind> = p.keys[n - 9..n - 4].iter().map(|k| k.kind()).collect();
         assert_eq!(
             bottom,
             [
@@ -898,7 +906,7 @@ mod tests {
         assert_eq!(p.key_height + p.gap_y, 54.0 * D);
         assert_eq!(space.rect.b + 8.0 * D, p.strip_top);
         assert_eq!(p.strip_top + STRIP_DP * D, p.height);
-        assert!(p.keys[n - 3].rect.l < 20.0 * D && p.keys[n - 1].rect.r > p.width - 20.0 * D);
+        assert!(p.keys[n - 4].rect.l < 20.0 * D && p.keys[n - 1].rect.r > p.width - 20.0 * D);
     }
 
     #[test]

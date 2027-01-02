@@ -764,3 +764,25 @@ fn large_screens_put_undo_redo_paste_after_the_clipboard() {
         ]
     );
 }
+
+#[test]
+fn the_strip_hides_the_keyboard_from_its_left_end() {
+    let mut t = T::new("hide");
+    t.start(TEXT, 0);
+    // Left of 中/英, at the strip's left end.
+    let (hide, globe) = (t.centre("收起键盘"), t.centre("切换到英文"));
+    assert!(hide.0 < globe.0 && (hide.1 - globe.1).abs() < 1.0);
+    assert!(t.tap("收起键盘").contains(&Action::Hide));
+    // Pinyin being typed goes in first.
+    t.type_letters("ni");
+    let a = t.tap("收起键盘");
+    let commit = a.iter().position(|a| matches!(a, Action::Commit(_)));
+    let hidden = a.iter().position(|a| *a == Action::Hide);
+    assert!(
+        commit.is_some() && hidden.is_some() && commit < hidden,
+        "{a:?}"
+    );
+    // Still there over the emoji panel.
+    t.tap("表情");
+    assert!(t.tap("收起键盘").contains(&Action::Hide));
+}
